@@ -19,7 +19,14 @@ interface Separator {
   line: HTMLElement;
 }
 
-let separators: { chat: HTMLElement; lines: Separator[]; frame: number } | null = null;
+interface SeparatorState {
+  chat: HTMLElement;
+  lines: Separator[];
+  frame: number;
+  cleanup: () => void;
+}
+
+let separators: SeparatorState | null = null;
 
 export function listenForPageKeys(): () => void {
   if (Platform.OS !== "web") return () => {};
@@ -105,8 +112,26 @@ function showSeparators(chat: HTMLElement, offsets: number[]) {
     if (separator) viewport.append(separator.line);
     return separator ? [separator] : [];
   });
-  separators = { chat, lines, frame: 0 };
-  followAnchors();
+  const schedule = () => {
+    if (!separators || separators.frame) return;
+    separators.frame = requestAnimationFrame(updateAnchors);
+  };
+  const resizes = new ResizeObserver(schedule);
+  resizes.observe(chat);
+  const mutations = new MutationObserver(schedule);
+  mutations.observe(viewport, { childList: true });
+  chat.addEventListener("scroll", schedule, { passive: true });
+  separators = {
+    chat,
+    lines,
+    frame: 0,
+    cleanup: () => {
+      chat.removeEventListener("scroll", schedule);
+      resizes.disconnect();
+      mutations.disconnect();
+    },
+  };
+  updateAnchors();
 }
 
 function drawSeparator(chat: HTMLElement, x: number, edgeY: number): Separator | undefined {
@@ -135,8 +160,9 @@ function betweenTextLines(x: number, y: number): number {
   return y - textLine.top < textLine.bottom - y ? textLine.top - 1 : textLine.bottom + 1;
 }
 
-function followAnchors() {
+function updateAnchors() {
   if (!separators) return;
+  separators.frame = 0;
   const { chat, lines } = separators;
   if (!chat.isConnected) return removeSeparators();
   if (document.documentElement.hasAttribute(KEYBOARD_MODE)) hideOverlays(chat);
@@ -147,12 +173,12 @@ function followAnchors() {
     line.style.display = !anchor.isConnected || top < 0 || top > chat.clientHeight ? "none" : "";
     line.style.top = `${top}px`;
   }
-  separators.frame = requestAnimationFrame(followAnchors);
 }
 
 function removeSeparators() {
   if (!separators) return;
   cancelAnimationFrame(separators.frame);
+  separators.cleanup();
   for (const { line } of separators.lines) line.remove();
   separators = null;
 }

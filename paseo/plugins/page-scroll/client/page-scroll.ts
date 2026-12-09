@@ -35,8 +35,10 @@ export function covers(overlay: Box, chat: Box): boolean {
   return width > 1 && height > 1;
 }
 
+export const PAGE_OVERLAP_PX = 108;
+
 export function pageStep(viewportHeight: number): number {
-  return Math.max(viewportHeight * 0.875, viewportHeight - 40);
+  return Math.max(viewportHeight * 0.8, viewportHeight - PAGE_OVERLAP_PX);
 }
 
 export function separatorOffset(viewportHeight: number, up: boolean): number {

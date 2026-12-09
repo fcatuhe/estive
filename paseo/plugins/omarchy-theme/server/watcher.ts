@@ -77,7 +77,15 @@ export function createThemeWatcher(currentDir: string = omarchyCurrentDir(), opt
     for (const dir of [dirname(currentDir), currentDir]) {
       try {
         const w = watch(dir, () => scheduleRefresh());
-        w.on("error", () => {});
+        const drop = () => {
+          const index = watchers.indexOf(w);
+          if (index !== -1) watchers.splice(index, 1);
+        };
+        w.on("error", () => {
+          w.close();
+          drop();
+        });
+        w.on("close", drop);
         watchers.push(w);
       } catch {}
     }
@@ -102,7 +110,8 @@ export function createThemeWatcher(currentDir: string = omarchyCurrentDir(), opt
       refresh();
       attachWatchers();
       pollTimer = setInterval(() => {
-        if (watchers.length === 0) attachWatchers();
+        if (watchers.length >= 2) return;
+        attachWatchers();
         refresh();
       }, pollMs);
     },
