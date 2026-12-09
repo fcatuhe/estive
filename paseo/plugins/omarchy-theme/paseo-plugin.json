@@ -1,0 +1,8 @@
+{
+  "id": "omarchy-theme",
+  "requirements": {
+    "paseo": ">=0.20.0"
+  },
+  "name": "Omarchy theme",
+  "description": "Follows the active Omarchy desktop theme live, preserving each theme's palette with readable contrast"
+}
