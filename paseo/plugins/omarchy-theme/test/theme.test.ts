@@ -113,28 +113,45 @@ test("createThemeWatcher detects an atomic swap of the current theme directory w
   writeFileSync(join(current, "theme", "colors.toml"), TOKYO_NIGHT);
 
   const watcher = createThemeWatcher(current, { pollMs: 60_000, debounceMs: 20 });
-  try {
-    watcher.start();
-    assert.equal(watcher.current().themeName, "tokyo-night");
-
-    const updated = new Promise<string | null>((resolve, reject) => {
-      const timeout = setTimeout(() => reject(new Error("timed out waiting for atomic theme swap")), 2_000);
-      watcher.subscribe((snapshot) => {
-        if (snapshot.available && snapshot.themeName === "catppuccin-latte") {
+  const waitForTheme = (themeName: string, label: string) =>
+    new Promise<string | null>((resolve, reject) => {
+      let unsubscribe = () => {};
+      const timeout = setTimeout(() => {
+        unsubscribe();
+        reject(new Error(`timed out waiting for ${label}`));
+      }, 2_000);
+      unsubscribe = watcher.subscribe((snapshot) => {
+        if (snapshot.available && snapshot.themeName === themeName) {
           clearTimeout(timeout);
+          unsubscribe();
           resolve(snapshot.themeName);
         }
       });
     });
+  try {
+    watcher.start();
+    assert.equal(watcher.current().themeName, "tokyo-night");
 
+    // Replace the whole `current` directory.
+    const swapped = waitForTheme("catppuccin-latte", "atomic theme swap");
     mkdirSync(join(next, "theme"), { recursive: true });
     writeFileSync(join(next, "theme.name"), "catppuccin-latte\n");
     writeFileSync(join(next, "theme.generation"), "2\n");
     writeFileSync(join(next, "theme", "colors.toml"), CATPPUCCIN_LATTE);
     renameSync(current, prev);
     renameSync(next, current);
+    assert.equal(await swapped, "catppuccin-latte");
 
-    assert.equal(await updated, "catppuccin-latte");
+    // Then swap `current/theme` inside the new directory the way omarchy-theme-set does. This
+    // only fires if the watcher re-attached to the replacement `current` directory.
+    const followed = waitForTheme("tokyo-night-again", "theme swap inside the replaced directory");
+    mkdirSync(join(current, "next-theme"));
+    writeFileSync(join(current, "next-theme", "colors.toml"), TOKYO_NIGHT);
+    rmSync(join(current, "theme"), { recursive: true, force: true });
+    renameSync(join(current, "next-theme"), join(current, "theme"));
+    writeFileSync(join(current, "theme.name"), "tokyo-night-again\n");
+    assert.equal(await followed, "tokyo-night-again");
+    assert.equal(watcher.current().appearance, "dark");
   } finally {
     watcher.stop();
     rmSync(root, { recursive: true, force: true });
