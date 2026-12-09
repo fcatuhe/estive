@@ -8,6 +8,7 @@ What runs inside [Paseo](https://paseo.sh), the app that hosts these pi sessions
 | [`plugins/agent-chime/`](./plugins/agent-chime/OVERVIEW.md) | Paseo app and daemon | Short chimes when a foreground agent finishes a turn or asks for permission, without notification banners. |
 | [`plugins/omarchy-theme/`](./plugins/omarchy-theme/OVERVIEW.md) | Paseo app and daemon | Follows the active Omarchy desktop theme live, preserving each theme's palette with readable contrast. |
 | [`plugins/page-scroll/`](./plugins/page-scroll/OVERVIEW.md) | Paseo app | Page Up and Page Down scroll the agent chat, even while the message box has focus. |
+| [`plugins/token-rate/`](./plugins/token-rate/OVERVIEW.md) | Paseo app and daemon | Live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries in the chat timeline. |
 | [`plugins/usage-pace/`](./plugins/usage-pace/OVERVIEW.md) | Paseo app and daemon | Paseo's own Usage, rebuilt as a plugin, with a pace marker that says whether each limit lasts until it resets. |
 | [`shortcuts/`](./shortcuts/) | CLI / `mise` tasks | Diff, dump, and apply Paseo desktop keyboard shortcut overrides (`../config/paseo/shortcuts.json`) against Paseo's Local Storage. |
 
