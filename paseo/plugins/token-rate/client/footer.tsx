@@ -1,11 +1,12 @@
 import { type PluginChatFooterItemProps, useAgent, useSubscription } from "@getpaseo/plugin/client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import { formatDuration, formatLiveStatus, formatTimelineDetails } from "../shared/format.ts";
 import { type TurnRate, tokenRateSubscription } from "../shared/rate.ts";
 import { clearInlineLiveStatus, syncInlineLiveStatus } from "./web.ts";
 
 const PREFILL_TICK_MS = 500;
+const useIsomorphicLayoutEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
 
 function quantizePrefillMs(elapsedMs: number): number {
   return Math.floor(Math.max(0, elapsedMs) / PREFILL_TICK_MS) * PREFILL_TICK_MS;
@@ -15,21 +16,37 @@ export function TokenRateChatFooter({ agentId, theme }: PluginChatFooterItemProp
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const [rate, setRate] = useState<TurnRate | null>(null);
   const [now, setNow] = useState(() => Date.now());
-  const localStartRef = useRef<number | null>(null);
-  const sawServerRunningRef = useRef(false);
+  const [localStartAt, setLocalStartAt] = useState<number | null>(null);
+  const [completedDuringRun, setCompletedDuringRun] = useState(false);
 
   useSubscription(tokenRateSubscription, { agentId }, setRate);
 
-  const serverRunning = rate?.phase === "running";
-  if (agentStatus === "running") {
-    if (localStartRef.current === null) localStartRef.current = Date.now();
-    if (serverRunning) sawServerRunningRef.current = true;
-  } else if (!serverRunning) {
-    localStartRef.current = null;
-    sawServerRunningRef.current = false;
-  }
+  useEffect(() => {
+    setRate(null);
+    setLocalStartAt(null);
+    setCompletedDuringRun(false);
+  }, [agentId]);
 
-  const awaitingServer = agentStatus === "running" && !serverRunning && !sawServerRunningRef.current;
+  const serverRunning = rate?.phase === "running";
+  const serverEnded = rate !== null && rate.phase !== "idle" && rate.phase !== "running";
+
+  useEffect(() => {
+    if (agentStatus === "running") {
+      setLocalStartAt((prev) => prev ?? Date.now());
+      if (serverRunning) setCompletedDuringRun(false);
+    } else if (!serverRunning) {
+      setLocalStartAt(null);
+      setCompletedDuringRun(false);
+    }
+  }, [agentStatus, serverRunning]);
+
+  useEffect(() => {
+    if (agentStatus === "running" && serverEnded && localStartAt !== null && rate.startedAt !== null && rate.startedAt >= localStartAt - 2_000) {
+      setCompletedDuringRun(true);
+    }
+  }, [agentStatus, serverEnded, localStartAt, rate?.startedAt]);
+
+  const awaitingServer = agentStatus === "running" && !serverRunning && !completedDuringRun;
   const waitingForFirstToken = awaitingServer || (serverRunning && rate.ttftMs === null);
 
   useEffect(() => {
@@ -41,9 +58,9 @@ export function TokenRateChatFooter({ agentId, theme }: PluginChatFooterItemProp
 
   const anchorId = `token-rate-anchor-${agentId}`;
   const effectiveStart =
-    serverRunning && rate.startedAt !== null && localStartRef.current !== null
-      ? Math.min(rate.startedAt, localStartRef.current)
-      : (serverRunning ? rate.startedAt : null) ?? localStartRef.current;
+    serverRunning && rate.startedAt !== null && localStartAt !== null
+      ? Math.min(rate.startedAt, localStartAt)
+      : (serverRunning ? rate.startedAt : null) ?? localStartAt;
 
   let liveText: string | null = null;
   if (serverRunning && rate) {
@@ -55,7 +72,7 @@ export function TokenRateChatFooter({ agentId, theme }: PluginChatFooterItemProp
 
   const tooltip = serverRunning && rate ? formatTimelineDetails(rate) : "";
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (Platform.OS !== "web") return;
     syncInlineLiveStatus(anchorId, liveText, tooltip);
   }, [anchorId, liveText, tooltip]);

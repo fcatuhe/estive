@@ -10,6 +10,7 @@ const RECONCILE_RETRY_MS = 350;
 interface TrackedAgent {
   meter: AgentMeter;
   unsubscribe: (() => void) | null;
+  ready: Promise<void> | null;
   subscribers: Set<(snapshot: TurnRate) => void>;
   tickTimer: ReturnType<typeof setInterval> | null;
   lastPushedAt: number;
@@ -17,6 +18,14 @@ interface TrackedAgent {
   reasoningBlockId: number;
   assistantBlockId: number;
   lastTimelineType: string | null;
+}
+
+interface InitialAgentInfo {
+  provider?: string | null;
+  model?: string | null;
+  thinking?: string | null;
+  status?: string | null;
+  lastUsage?: UsageLike | null;
 }
 
 function isUnknownAgentError(error: unknown): boolean {
@@ -38,6 +47,7 @@ export function createRateTracker(paseo: PaseoApi) {
     entry = {
       meter: createAgentMeter(calibration),
       unsubscribe: null,
+      ready: null,
       subscribers: new Set(),
       tickTimer: null,
       lastPushedAt: 0,
@@ -80,6 +90,17 @@ export function createRateTracker(paseo: PaseoApi) {
     }
   }
 
+  function startTurnIfNeeded(entry: TrackedAgent, at: number, turnId: string | null): boolean {
+    const started = entry.meter.turnStarted(at, turnId);
+    if (!started) return false;
+    entry.reasoningBlockId = 0;
+    entry.assistantBlockId = 0;
+    entry.lastTimelineType = null;
+    syncTicker(entry);
+    broadcast(entry, true);
+    return true;
+  }
+
   async function appendTimelineRow(agentId: string, turnKey: string, row: TimelineRow): Promise<void> {
     if (disposed) return;
     try {
@@ -107,6 +128,7 @@ export function createRateTracker(paseo: PaseoApi) {
         await ref.refresh();
         const fresh = ref.current();
         if (!fresh) return;
+        entry.meter.setProvider(fresh.provider);
         entry.meter.setModel(fresh.model);
         entry.meter.setThinking(fresh.thinkingOptionId);
         const reconciled = entry.meter.reconcileUsage(fresh.lastUsage);
@@ -123,6 +145,9 @@ export function createRateTracker(paseo: PaseoApi) {
 
   function handleStreamEvent(agentId: string, entry: TrackedAgent, event: AgentStreamEvent): void {
     const now = Date.now();
+    if ("provider" in event && event.provider) {
+      entry.meter.setProvider(event.provider);
+    }
 
     if (event.type === "model_changed") {
       entry.meter.setModel(event.runtimeInfo.model);
@@ -138,23 +163,23 @@ export function createRateTracker(paseo: PaseoApi) {
     }
 
     if (event.type === "turn_started") {
-      entry.reasoningBlockId = 0;
-      entry.assistantBlockId = 0;
-      entry.lastTimelineType = null;
-      entry.meter.turnStarted(now, event.turnId ?? null);
-      syncTicker(entry);
-      broadcast(entry, true);
+      startTurnIfNeeded(entry, now, event.turnId ?? null);
       return;
     }
 
     if (event.type === "timeline") {
       const item = event.item;
-      if (item.type === "assistant_message") {
-        if (entry.lastTimelineType !== "assistant_message") entry.assistantBlockId += 1;
-        entry.lastTimelineType = "assistant_message";
+      if (item.type === "assistant_message" || item.type === "reasoning") {
+        if (!entry.meter.isRunning()) startTurnIfNeeded(entry, now, event.turnId ?? null);
+        const isAssistant = item.type === "assistant_message";
+        if (entry.lastTimelineType !== item.type) {
+          if (isAssistant) entry.assistantBlockId += 1;
+          else entry.reasoningBlockId += 1;
+        }
+        entry.lastTimelineType = item.type;
+        const key = isAssistant ? (item.messageId ? `a:${item.messageId}` : `a:${entry.assistantBlockId}`) : `r:${entry.reasoningBlockId}`;
         const beforeRate = entry.meter.snapshot(now).liveTokPerSec;
         const hadFirst = entry.meter.hasFirstToken();
-        const key = item.messageId ? `a:${item.messageId}` : `a:${entry.assistantBlockId}`;
         entry.meter.textChunk(now, key, item.text);
         const afterRate = entry.meter.snapshot(now).liveTokPerSec;
         const becameActive =
@@ -167,30 +192,17 @@ export function createRateTracker(paseo: PaseoApi) {
         }
         return;
       }
-      if (item.type === "reasoning") {
-        if (entry.lastTimelineType !== "reasoning") entry.reasoningBlockId += 1;
-        entry.lastTimelineType = "reasoning";
-        const beforeRate = entry.meter.snapshot(now).liveTokPerSec;
-        const hadFirst = entry.meter.hasFirstToken();
-        entry.meter.textChunk(now, `r:${entry.reasoningBlockId}`, item.text);
-        const afterRate = entry.meter.snapshot(now).liveTokPerSec;
-        const becameActive =
-          (!hadFirst && entry.meter.hasFirstToken()) || (!(beforeRate && beforeRate > 0) && Boolean(afterRate && afterRate > 0));
-        if (becameActive) {
-          syncTicker(entry);
-          broadcast(entry, true);
-        } else {
-          broadcast(entry, false);
-        }
-        return;
-      }
       if (item.type === "tool_call") {
+        if (item.status === "running" && !entry.meter.isRunning()) {
+          startTurnIfNeeded(entry, now, event.turnId ?? null);
+        }
         entry.lastTimelineType = "tool_call";
         if (item.status === "running") {
           entry.meter.toolStarted(now, item.callId);
         } else {
           entry.meter.toolEnded(now, item.callId);
         }
+        syncTicker(entry);
         broadcast(entry, true);
         return;
       }
@@ -231,7 +243,7 @@ export function createRateTracker(paseo: PaseoApi) {
       syncTicker(entry);
       broadcast(entry, true);
       if (row) void appendTimelineRow(agentId, turnKey, row);
-      if (!event.usage) void reconcileFromAgent(agentId, entry, turnKey);
+      if (!row || row.estimated) void reconcileFromAgent(agentId, entry, turnKey);
       return;
     }
 
@@ -249,29 +261,48 @@ export function createRateTracker(paseo: PaseoApi) {
     }
   }
 
-  function attach(
-    agentId: string,
-    initial?: { model?: string | null; thinking?: string | null; lastUsage?: UsageLike | null },
-  ): TrackedAgent {
+  function seedFromInfo(entry: TrackedAgent, info: InitialAgentInfo): void {
+    if (info.provider) entry.meter.setProvider(info.provider);
+    if (info.model) entry.meter.setModel(info.model);
+    if (info.thinking !== undefined) entry.meter.setThinking(info.thinking);
+    if ("lastUsage" in info && !entry.meter.isRunning()) {
+      entry.meter.seedUsage(info.lastUsage);
+    }
+    if (info.status === "running" && !entry.meter.isRunning()) {
+      startTurnIfNeeded(entry, Date.now(), null);
+    }
+  }
+
+  function attach(agentId: string, initial?: InitialAgentInfo): TrackedAgent {
     const entry = ensureAgent(agentId);
-    if (entry.unsubscribe !== null || disposed) return entry;
+    if (entry.unsubscribe !== null || disposed) {
+      if (initial) seedFromInfo(entry, initial);
+      return entry;
+    }
 
     const ref = paseo.agents.ref(agentId);
     const snapshot = ref.current();
-    const model = initial?.model ?? snapshot?.model;
-    if (model) entry.meter.setModel(model);
-    const thinking = initial?.thinking ?? snapshot?.thinkingOptionId;
-    if (thinking !== undefined) entry.meter.setThinking(thinking);
-    if (initial && "lastUsage" in initial) {
-      entry.meter.seedUsage(initial.lastUsage);
+    if (initial) {
+      seedFromInfo(entry, initial);
     } else if (snapshot) {
-      entry.meter.seedUsage(snapshot.lastUsage);
+      seedFromInfo(entry, {
+        provider: snapshot.provider,
+        model: snapshot.model,
+        thinking: snapshot.thinkingOptionId,
+        status: snapshot.status,
+        lastUsage: snapshot.lastUsage ?? null,
+      });
     }
 
     const sub = ref.timeline.subscribe((payload) => {
       if (disposed) return;
       const ev = payload.event;
-      if (ev.type === "replacement" || ev.type === "rewind" || ev.type === "subscription_restored" || ev.type === "error") {
+      if (ev.type === "subscription_restored") {
+        entry.meter.clearOpenWaits(Date.now());
+        broadcast(entry, true);
+        return;
+      }
+      if (ev.type === "replacement" || ev.type === "rewind" || ev.type === "error") {
         return;
       }
       handleStreamEvent(agentId, entry, ev);
@@ -279,7 +310,7 @@ export function createRateTracker(paseo: PaseoApi) {
     entry.unsubscribe = () => {
       sub();
     };
-    void sub.ready.catch((error) => {
+    entry.ready = sub.ready.catch((error) => {
       if (!disposed && !isUnknownAgentError(error)) {
         console.error("token-rate: timeline.subscribe failed:", error);
       }
@@ -292,11 +323,13 @@ export function createRateTracker(paseo: PaseoApi) {
           if (disposed) return;
           const fresh = ref.current();
           if (!fresh) return;
-          entry.meter.setModel(fresh.model);
-          entry.meter.setThinking(fresh.thinkingOptionId);
-          if (!entry.meter.isRunning()) {
-            entry.meter.seedUsage(fresh.lastUsage);
-          }
+          seedFromInfo(entry, {
+            provider: fresh.provider,
+            model: fresh.model,
+            thinking: fresh.thinkingOptionId,
+            status: fresh.status,
+            lastUsage: fresh.lastUsage ?? null,
+          });
         })
         .catch(() => {});
     }
@@ -307,16 +340,10 @@ export function createRateTracker(paseo: PaseoApi) {
   return {
     attach,
 
-    onTurnBefore(agentId: string, turnId: string | null) {
-      const entry = attach(agentId);
-      if (!entry.meter.isRunning()) {
-        entry.reasoningBlockId = 0;
-        entry.assistantBlockId = 0;
-        entry.lastTimelineType = null;
-        entry.meter.turnStarted(Date.now(), turnId);
-        syncTicker(entry);
-        broadcast(entry, true);
-      }
+    async onTurnBefore(agentId: string, provider: string, turnId: string | null) {
+      const entry = attach(agentId, { provider });
+      startTurnIfNeeded(entry, Date.now(), turnId);
+      if (entry.ready) await entry.ready;
     },
 
     async onTurnAfter(agentId: string, turnId: string | null, outcome: "completed" | "failed" | "canceled") {
@@ -339,6 +366,7 @@ export function createRateTracker(paseo: PaseoApi) {
           await ref.refresh();
           const fresh = ref.current();
           if (fresh) {
+            entry.meter.setProvider(fresh.provider);
             entry.meter.setModel(fresh.model);
             entry.meter.setThinking(fresh.thinkingOptionId);
             latestUsage = fresh.lastUsage ?? null;
@@ -397,8 +425,10 @@ export function createRateTracker(paseo: PaseoApi) {
           const agent = item.agent;
           if (agent.background || agent.status === "closed") continue;
           attach(agent.id, {
+            provider: agent.provider,
             model: agent.model,
             thinking: agent.thinkingOptionId ?? null,
+            status: agent.status,
             lastUsage: agent.lastUsage ?? null,
           });
         }

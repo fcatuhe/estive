@@ -13,12 +13,24 @@ export interface UsageLike {
 }
 
 interface TextState {
-  len: number;
-  last: string;
+  accumulated: string;
 }
 
 function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
+}
+
+function isCumulativeProvider(provider: string | null): boolean {
+  return provider === "codex";
+}
+
+function sameUsageTuple(a: UsageLike | null, b: UsageLike): boolean {
+  if (!a) return false;
+  return (
+    (a.outputTokens ?? null) === (b.outputTokens ?? null) &&
+    (a.inputTokens ?? null) === (b.inputTokens ?? null) &&
+    (a.cachedInputTokens ?? null) === (b.cachedInputTokens ?? null)
+  );
 }
 
 function usageDelta(next: number | undefined, prev: number): { delta: number; nextPrev: number } {
@@ -29,28 +41,30 @@ function usageDelta(next: number | undefined, prev: number): { delta: number; ne
 }
 
 function textGrowth(prev: TextState | undefined, incoming: string): { delta: number; next: TextState } {
-  if (!incoming) return { delta: 0, next: prev ?? { len: 0, last: "" } };
-  if (!prev) return { delta: incoming.length, next: { len: incoming.length, last: incoming } };
-  if (incoming === prev.last) return { delta: 0, next: prev };
-  if (incoming.startsWith(prev.last)) {
-    return { delta: incoming.length - prev.last.length, next: { len: incoming.length, last: incoming } };
+  if (!incoming) return { delta: 0, next: prev ?? { accumulated: "" } };
+  if (!prev) return { delta: incoming.length, next: { accumulated: incoming } };
+  if (prev.accumulated.length >= 4 && incoming.startsWith(prev.accumulated)) {
+    const delta = incoming.length - prev.accumulated.length;
+    return { delta, next: { accumulated: incoming } };
   }
-  if (incoming.length > prev.len) {
-    return { delta: incoming.length - prev.len, next: { len: incoming.length, last: incoming } };
+  if (prev.accumulated.length >= 16 && incoming === prev.accumulated) {
+    return { delta: 0, next: prev };
   }
-  return { delta: 0, next: prev };
+  return { delta: incoming.length, next: { accumulated: prev.accumulated + incoming } };
 }
 
 export interface AgentMeter {
   seedUsage(usage: UsageLike | null | undefined): void;
+  setProvider(provider: string | null | undefined): void;
   setModel(model: string | null | undefined): void;
   setThinking(thinking: string | null | undefined): void;
-  turnStarted(at: number, turnId: string | null): void;
+  turnStarted(at: number, turnId: string | null): boolean;
   textChunk(at: number, key: string, text: string): void;
   toolStarted(at: number, callId: string): void;
   toolEnded(at: number, callId: string): void;
   permissionStarted(at: number, id: string): void;
   permissionEnded(at: number, id: string): void;
+  clearOpenWaits(at: number): void;
   usageUpdated(at: number, usage: UsageLike): void;
   turnEnded(at: number, phase: "completed" | "failed" | "canceled", usage?: UsageLike | null): TimelineRow | null;
   reconcileUsage(usage: UsageLike | null | undefined): TimelineRow | null;
@@ -63,13 +77,15 @@ export interface AgentMeter {
 export function createAgentMeter(calibration: Map<string, number> = new Map()): AgentMeter {
   let phase: TurnPhase = "idle";
   let turnId: string | null = null;
+  let provider: string | null = null;
   let model: string | null = null;
   let thinking: string | null = null;
 
   let startedAt: number | null = null;
   let endedAt: number | null = null;
-  let firstTextAt: number | null = null;
+  let firstTokenAt: number | null = null;
   let lastTextAt: number | null = null;
+  let waitMsAtLastText = 0;
 
   let totalChars = 0;
   let stepChars = 0;
@@ -83,6 +99,8 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
   let prevUsageOut = 0;
   let prevUsageIn = 0;
   let prevUsageCached = 0;
+  let lastAcceptedUsage: UsageLike | null = null;
+  let turnUsageSnapshot: UsageLike | null = null;
   let baselineReady = false;
 
   const activeTools = new Set<string>();
@@ -107,67 +125,112 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
     calibration.set(model, existing === undefined ? ratio : existing * 0.75 + ratio * 0.25);
   }
 
+  function currentWaitMs(at: number): number {
+    const openTool = toolWaitStart !== null ? Math.max(0, at - toolWaitStart) : 0;
+    const openUser = userWaitStart !== null ? Math.max(0, at - userWaitStart) : 0;
+    return toolWaitMs + userWaitMs + openTool + openUser;
+  }
+
   function currentEstimatedTokens(): number {
     const cpt = charsPerToken();
     return exactOutputTokens > 0 ? exactOutputTokens + Math.round(unreportedChars / cpt) : Math.round(totalChars / cpt);
   }
 
   function computeLiveTokPerSec(at: number): number | null {
-    if (phase !== "running" || toolWaitStart !== null || userWaitStart !== null || firstTextAt === null || startedAt === null) {
+    if (phase !== "running" || toolWaitStart !== null || userWaitStart !== null || firstTokenAt === null || startedAt === null) {
       return null;
     }
     if (lastTextAt === null || at - lastTextAt > LIVE_STALE_MS) return 0;
-    if (exactOutputTokens === 0 && totalChars < MIN_LIVE_CHARS) return null;
-    const netModelMs = Math.max(0, lastTextAt - startedAt - toolWaitMs - userWaitMs);
-    if (netModelMs < MIN_WINDOW_MS) return null;
+    if (exactOutputTokens === 0 && totalChars < MIN_LIVE_CHARS) return 0;
+    const netModelMs = Math.max(0, lastTextAt - startedAt - waitMsAtLastText);
+    if (netModelMs < MIN_WINDOW_MS) return 0;
     const tokens = currentEstimatedTokens();
     if (tokens <= 0) return 0;
     const rate = tokens / (netModelMs / 1000);
-    return rate <= MAX_PLAUSIBLE_TOK_PER_SEC ? rate : null;
+    return rate <= MAX_PLAUSIBLE_TOK_PER_SEC ? rate : 0;
   }
 
-  function applyUsage(usage: UsageLike, allowClosedReconcile = false): boolean {
+  function applyUsage(at: number, usage: UsageLike, allowClosedReconcile = false): boolean {
+    const hasCoreNumbers = usage.outputTokens !== undefined || usage.inputTokens !== undefined || usage.cachedInputTokens !== undefined;
+    if (!hasCoreNumbers) return false;
+
+    const cumulative = isCumulativeProvider(provider);
+
     if (!baselineReady) {
       prevUsageOut = usage.outputTokens ?? 0;
       prevUsageIn = usage.inputTokens ?? 0;
       prevUsageCached = usage.cachedInputTokens ?? 0;
+      lastAcceptedUsage = {
+        inputTokens: usage.inputTokens,
+        cachedInputTokens: usage.cachedInputTokens,
+        outputTokens: usage.outputTokens,
+      };
       baselineReady = true;
       if (phase !== "running") return false;
+      if (cumulative) return false;
     }
 
-    const out = usageDelta(usage.outputTokens, prevUsageOut);
-    const inp = usageDelta(usage.inputTokens, prevUsageIn);
-    const cached = usageDelta(usage.cachedInputTokens, prevUsageCached);
+    if (phase !== "running" && !allowClosedReconcile) return false;
 
-    const unchanged =
-      out.delta === 0 &&
-      inp.delta === 0 &&
-      cached.delta === 0 &&
-      (usage.outputTokens ?? prevUsageOut) === prevUsageOut &&
-      (usage.inputTokens ?? prevUsageIn) === prevUsageIn &&
-      (usage.cachedInputTokens ?? prevUsageCached) === prevUsageCached;
+    if (sameUsageTuple(lastAcceptedUsage, usage) || sameUsageTuple(turnUsageSnapshot, usage)) {
+      return false;
+    }
 
-    prevUsageOut = out.nextPrev;
-    prevUsageIn = inp.nextPrev;
-    prevUsageCached = cached.nextPrev;
+    let deltaOut = 0;
+    let deltaIn = 0;
+    let deltaCached = 0;
 
-    if ((phase !== "running" && !allowClosedReconcile) || unchanged) return false;
+    if (cumulative) {
+      const out = usageDelta(usage.outputTokens, prevUsageOut);
+      const inp = usageDelta(usage.inputTokens, prevUsageIn);
+      const cached = usageDelta(usage.cachedInputTokens, prevUsageCached);
+      prevUsageOut = out.nextPrev;
+      prevUsageIn = inp.nextPrev;
+      prevUsageCached = cached.nextPrev;
+      deltaOut = out.delta;
+      deltaIn = inp.delta;
+      deltaCached = cached.delta;
+    } else if (turnUsageSnapshot === null) {
+      deltaOut =
+        typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens) && usage.outputTokens >= 0 ? usage.outputTokens : 0;
+      deltaIn =
+        typeof usage.inputTokens === "number" && Number.isFinite(usage.inputTokens) && usage.inputTokens >= 0 ? usage.inputTokens : 0;
+      deltaCached =
+        typeof usage.cachedInputTokens === "number" && Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens >= 0
+          ? usage.cachedInputTokens
+          : 0;
+    } else {
+      const out = usageDelta(usage.outputTokens, turnUsageSnapshot.outputTokens ?? 0);
+      const inp = usageDelta(usage.inputTokens, turnUsageSnapshot.inputTokens ?? 0);
+      const cached = usageDelta(usage.cachedInputTokens, turnUsageSnapshot.cachedInputTokens ?? 0);
+      deltaOut = out.delta;
+      deltaIn = inp.delta;
+      deltaCached = cached.delta;
+    }
+
+    lastAcceptedUsage = {
+      inputTokens: usage.inputTokens,
+      cachedInputTokens: usage.cachedInputTokens,
+      outputTokens: usage.outputTokens,
+    };
+    turnUsageSnapshot = lastAcceptedUsage;
 
     if (usage.inputTokens !== undefined || usage.cachedInputTokens !== undefined) {
       sawInputUsage = true;
-      turnInputTokens += inp.delta;
-      turnCachedTokens += cached.delta;
+      turnInputTokens += deltaIn;
+      turnCachedTokens += deltaCached;
     }
 
-    if (out.delta > 0) {
-      exactOutputTokens += out.delta;
+    if (deltaOut > 0) {
+      if (firstTokenAt === null) firstTokenAt = at;
+      exactOutputTokens += deltaOut;
       steps += 1;
-      recordCalibration(stepChars, out.delta);
+      recordCalibration(stepChars, deltaOut);
       stepChars = 0;
       unreportedChars = 0;
     }
 
-    return out.delta > 0 || inp.delta > 0 || cached.delta > 0;
+    return deltaOut > 0 || deltaIn > 0 || deltaCached > 0;
   }
 
   function closeOpenWaits(at: number): void {
@@ -190,7 +253,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
     const totalToolWait = toolWaitMs + (toolWaitStart !== null ? Math.max(0, at - toolWaitStart) : 0);
     const totalUserWait = userWaitMs + (userWaitStart !== null ? Math.max(0, at - userWaitStart) : 0);
 
-    const ttftMs = startedAt !== null && firstTextAt !== null ? Math.max(0, firstTextAt - startedAt) : null;
+    const ttftMs = startedAt !== null && firstTokenAt !== null ? Math.max(0, firstTokenAt - startedAt) : null;
     const netModelMs = Math.max(0, durationMs - totalToolWait - totalUserWait);
     const decodeMs = ttftMs !== null ? Math.max(0, netModelMs - ttftMs) : netModelMs;
 
@@ -230,8 +293,17 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
         prevUsageOut = usage.outputTokens ?? 0;
         prevUsageIn = usage.inputTokens ?? 0;
         prevUsageCached = usage.cachedInputTokens ?? 0;
+        lastAcceptedUsage = {
+          inputTokens: usage.inputTokens,
+          cachedInputTokens: usage.cachedInputTokens,
+          outputTokens: usage.outputTokens,
+        };
       }
       baselineReady = true;
+    },
+
+    setProvider(next) {
+      if (next) provider = next;
     },
 
     setModel(next) {
@@ -245,14 +317,15 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
     turnStarted(at, nextTurnId) {
       if (phase === "running") {
         if (turnId === null && nextTurnId !== null) turnId = nextTurnId;
-        if (nextTurnId === null || turnId === null || turnId === nextTurnId) return;
+        return false;
       }
       phase = "running";
       turnId = nextTurnId;
       startedAt = at;
       endedAt = null;
-      firstTextAt = null;
+      firstTokenAt = null;
       lastTextAt = null;
+      waitMsAtLastText = 0;
 
       totalChars = 0;
       stepChars = 0;
@@ -262,6 +335,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       turnCachedTokens = 0;
       sawInputUsage = false;
       steps = 0;
+      turnUsageSnapshot = null;
 
       activeTools.clear();
       toolWaitStart = null;
@@ -272,6 +346,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       userWaitMs = 0;
 
       textStates.clear();
+      return true;
     },
 
     textChunk(at, key, text) {
@@ -280,8 +355,9 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       textStates.set(key, next);
       if (delta <= 0) return;
 
-      if (firstTextAt === null) firstTextAt = at;
+      if (firstTokenAt === null) firstTokenAt = at;
       lastTextAt = at;
+      waitMsAtLastText = currentWaitMs(at);
 
       totalChars += delta;
       stepChars += delta;
@@ -290,6 +366,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
 
     toolStarted(at, callId) {
       if (phase !== "running" || activeTools.has(callId)) return;
+      if (firstTokenAt === null) firstTokenAt = at;
       activeTools.add(callId);
       if (toolWaitStart === null) toolWaitStart = at;
     },
@@ -316,14 +393,22 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       }
     },
 
+    clearOpenWaits(at) {
+      if (phase !== "running") return;
+      closeOpenWaits(at);
+    },
+
     usageUpdated(at, usage) {
-      applyUsage(usage);
-      if (phase === "running" && firstTextAt !== null) lastTextAt = at;
+      const changed = applyUsage(at, usage);
+      if (changed && phase === "running" && firstTokenAt !== null) {
+        lastTextAt = at;
+        waitMsAtLastText = currentWaitMs(at);
+      }
     },
 
     turnEnded(at, outcome, usage) {
       if (phase !== "running") return null;
-      if (usage) applyUsage(usage);
+      if (usage) applyUsage(at, usage);
       closeOpenWaits(at);
       endedAt = at;
       phase = outcome;
@@ -334,7 +419,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
 
     reconcileUsage(usage) {
       if (phase !== "completed" || endedAt === null || !usage) return null;
-      if (!applyUsage(usage, true)) return null;
+      if (!applyUsage(endedAt, usage, true)) return null;
       const row = buildRow(endedAt);
       return row.outputTokens > 0 ? row : null;
     },
@@ -357,7 +442,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
     },
 
     hasFirstToken() {
-      return firstTextAt !== null;
+      return firstTokenAt !== null;
     },
 
     currentTurnId() {

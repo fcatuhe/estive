@@ -37,12 +37,11 @@ export function formatLiveStatus(current: TurnRate, now?: number): string | null
     parts.push(`TTFT ${formatDuration(Math.max(0, now - current.startedAt))}`);
   }
 
-  if (current.waiting) {
-    parts.push("wait");
-  } else if (current.tooling) {
-    parts.push("tool");
-  } else if (current.liveTokPerSec !== null) {
-    parts.push(formatRate(current.liveTokPerSec, current.liveTokPerSec > 0 && current.estimated));
+  if (current.waiting || current.tooling) {
+    parts.push(formatRate(0, false), current.waiting ? "wait" : "tool");
+  } else if (current.ttftMs !== null || current.toolWaitMs > 0 || current.userWaitMs > 0 || current.steps > 0) {
+    const rate = current.liveTokPerSec ?? 0;
+    parts.push(formatRate(rate, rate > 0 && current.estimated));
   }
 
   return parts.length > 0 ? parts.join(" · ") : null;

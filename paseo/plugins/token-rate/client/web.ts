@@ -6,10 +6,12 @@ interface DomElement {
   textContent: string | null;
   title: string;
   parentElement: DomElement | null;
+  firstElementChild: DomElement | null;
   nextElementSibling: DomElement | null;
   style: Record<string, string>;
   setAttribute(name: string, value: string): void;
   matches(selector: string): boolean;
+  closest(selector: string): DomElement | null;
   querySelector(selector: string): DomElement | null;
   appendChild(child: DomElement): DomElement;
   insertBefore(child: DomElement, reference: DomElement | null): DomElement;
@@ -84,10 +86,17 @@ function alignTrailingDotGap(badge: DomElement, container: DomElement, g: WebGlo
   badge.style.marginRight = Number.isFinite(gap) && gap > SPACE_PX ? `${SPACE_PX - gap}px` : "0px";
 }
 
-function findScopeRoot(anchor: DomElement, body: DomElement | null, selector: string): DomElement | null {
+function findChatContainer(anchor: DomElement, body: DomElement | null): DomElement | null {
+  const footerHost = anchor.closest('[data-testid="plugin-chat-footer-items"]');
+  if (footerHost?.parentElement && footerHost.parentElement !== body) {
+    return footerHost.parentElement;
+  }
+  const scroll = anchor.closest('[data-testid="agent-chat-scroll"]');
+  if (scroll && scroll !== body) return scroll;
+
   let node = anchor.parentElement;
-  for (let depth = 0; depth < 14 && node && node !== body; depth += 1) {
-    if (node.querySelector(selector)) {
+  for (let depth = 0; depth < 8 && node && node !== body; depth += 1) {
+    if (node.querySelector('[data-testid="turn-footer"]')) {
       return node;
     }
     node = node.parentElement;
@@ -135,7 +144,7 @@ function applyLiveMount(anchorId: string, state: LiveMount, g: WebGlobals): void
   const anchor = doc.getElementById(anchorId);
   if (!anchor) return;
 
-  const root = findScopeRoot(anchor, doc.body, '[data-testid="turn-working-indicator"]');
+  const root = findChatContainer(anchor, doc.body);
   if (!root) return;
 
   if (state.observedRoot !== root) {
@@ -155,9 +164,9 @@ function applyLiveMount(anchorId: string, state: LiveMount, g: WebGlobals): void
   const indicator = root.querySelector('[data-testid="turn-working-indicator"]');
   if (!indicator) return;
   const elapsed = indicator.querySelector('[data-testid="turn-working-elapsed"]');
-  const row = elapsed?.parentElement ?? indicator;
+  const row = elapsed?.parentElement ?? indicator.firstElementChild ?? indicator;
 
-  const existing = row.querySelector(`[${LIVE_ATTR}="${anchorId}"]`);
+  const existing = indicator.querySelector(`[${LIVE_ATTR}="${anchorId}"]`);
   let badge = existing ?? state.badge;
   if (!badge) {
     badge = doc.createElement("span");
@@ -197,7 +206,7 @@ function applyDoneMount(anchorId: string, state: DoneMount, g: WebGlobals): bool
   const timingButton = timingLabel?.parentElement ?? null;
   const container = timingButton?.parentElement ?? footer;
 
-  const existing = container.querySelector(`[${DONE_ATTR}="${anchorId}"]`);
+  const existing = footer.querySelector(`[${DONE_ATTR}="${anchorId}"]`);
   let badge = existing ?? state.badge;
   if (!badge) {
     badge = doc.createElement("span");
@@ -268,7 +277,7 @@ export function syncInlineCompletedStatus(anchorId: string, summary: string, det
 
   if (!state.observer && g.MutationObserver) {
     const anchor = g.document.getElementById(anchorId);
-    const root = anchor ? findScopeRoot(anchor, g.document.body, '[data-testid="turn-footer"]') : g.document.body;
+    const root = anchor ? findChatContainer(anchor, g.document.body) : g.document.body;
     if (!root) return;
     const obs = new g.MutationObserver(() => {
       const current = doneMounts.get(anchorId);

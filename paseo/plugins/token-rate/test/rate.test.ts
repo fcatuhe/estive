@@ -12,13 +12,14 @@ import {
 } from "../shared/format.ts";
 
 describe("token-rate meter", () => {
-  it("measures end-to-end model rate (TTFT included), TTFT, and cache hit ratio with cumulative usage", () => {
+  it("measures end-to-end model rate, TTFT, and cache hit ratio with cumulative usage (codex)", () => {
     const meter = createAgentMeter();
-    meter.setModel("gemini-4-neon");
+    meter.setProvider("codex");
+    meter.setModel("gpt-6.2-sol");
     meter.setThinking("high");
     meter.seedUsage({ inputTokens: 10_000, cachedInputTokens: 50_000, outputTokens: 2_000 });
 
-    meter.turnStarted(1_000, "t1");
+    assert.equal(meter.turnStarted(1_000, "t1"), true);
     assert.equal(meter.snapshot(1_500).startedAt, 1_000);
     assert.equal(meter.hasFirstToken(), false);
 
@@ -49,27 +50,95 @@ describe("token-rate meter", () => {
     assert.equal(row.cachedTokens, 9_000);
     assert.equal(row.cacheHitRatio, 0.9);
     assert.equal(row.steps, 1);
-    assert.equal(row.model, "gemini-4-neon");
+    assert.equal(row.model, "gpt-6.2-sol");
     assert.equal(row.thinking, "high");
   });
 
-  it("handles providers that reset usage counters between turns", () => {
+  it("accumulates incremental delta chunks even when later chunks are shorter than earlier ones", () => {
     const meter = createAgentMeter();
-    meter.seedUsage({ inputTokens: 5_000, outputTokens: 800 });
+    meter.setProvider("antigravity");
+    meter.seedUsage(null);
 
-    meter.turnStarted(0, "t2");
-    meter.textChunk(500, "a:1", "Short");
-    meter.textChunk(1_500, "a:1", "Short reply generated cleanly.");
-    const row = meter.turnEnded(1_500, "completed", { inputTokens: 1_200, outputTokens: 60 });
+    meter.turnStarted(0, "t-delta");
+    meter.textChunk(1_000, "a:1", "First long chunk of text ");
+    meter.textChunk(1_400, "a:1", "and ");
+    meter.textChunk(1_800, "a:1", "short ");
+    meter.textChunk(2_200, "a:1", "ones!");
+
+    const live = meter.snapshot(2_500);
+    assert.equal(live.ttftMs, 1_000);
+    assert.ok(live.liveTokPerSec !== null && live.liveTokPerSec > 0);
+    assert.equal(live.outputTokens, Math.round(("First long chunk of text " + "and " + "short " + "ones!").length / 3.6));
+  });
+
+  it("uses per-turn usage directly on antigravity without subtracting the previous turn", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("antigravity");
+    meter.setModel("gemini-4-neon");
+    meter.seedUsage({ inputTokens: 4_000, cachedInputTokens: 793_530, outputTokens: 258 });
+
+    meter.turnStarted(0, "t-per-turn");
+    meter.usageUpdated(500, { inputTokens: 4_000, cachedInputTokens: 793_530, outputTokens: 258 });
+    meter.textChunk(1_000, "a:1", "Hello ");
+    meter.textChunk(2_000, "a:1", "world!");
+
+    const row = meter.turnEnded(4_000, "completed", {
+      inputTokens: 4_587,
+      cachedInputTokens: 804_230,
+      outputTokens: 266,
+    });
 
     assert.ok(row);
-    assert.equal(row.outputTokens, 60);
-    assert.equal(row.inputTokens, 1_200);
-    assert.equal(Math.round(row.tokPerSec ?? 0), 40);
+    assert.equal(row.estimated, false);
+    assert.equal(row.outputTokens, 266);
+    assert.equal(row.inputTokens, 4_587 + 804_230);
+    assert.equal(row.cachedTokens, 804_230);
+    assert.equal(Math.round(row.tokPerSec ?? 0), 67);
+  });
+
+  it("freezes TTFT on a tool-first turn and keeps tok/s visible after the tool ends", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("antigravity");
+    meter.seedUsage(null);
+
+    meter.turnStarted(0, "t-tool-first");
+    meter.toolStarted(2_000, "call-1");
+    assert.equal(meter.hasFirstToken(), true);
+    assert.equal(meter.snapshot(3_000).ttftMs, 2_000);
+    assert.equal(formatLiveStatus(meter.snapshot(3_000), 3_000), "TTFT 2.0s · 0.0 tok/s · tool");
+
+    meter.toolEnded(4_000, "call-1");
+    const afterTool = meter.snapshot(6_000);
+    assert.equal(afterTool.ttftMs, 2_000);
+    assert.equal(formatLiveStatus(afterTool, 6_000), "TTFT 2.0s · 0.0 tok/s");
+
+    meter.textChunk(9_000, "a:1", "Finished checking the system.");
+    const row = meter.turnEnded(10_000, "completed", { outputTokens: 200 });
+    assert.ok(row);
+    assert.equal(row.ttftMs, 2_000);
+    assert.equal(row.toolWaitMs, 2_000);
+    assert.equal(row.decodeMs, 6_000);
+    assert.equal(row.ttftMs! + row.decodeMs + row.toolWaitMs, row.durationMs);
+    assert.equal(Math.round(row.tokPerSec ?? 0), 25);
+  });
+
+  it("does not corrupt live rate when a fast tool finishes shortly after text", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("antigravity");
+    meter.seedUsage(null);
+
+    meter.turnStarted(0, "t-fast-tool");
+    meter.textChunk(800, "a:1", "Running a quick command now");
+    meter.toolStarted(800, "call-1");
+    meter.toolEnded(1_550, "call-1");
+
+    const live = meter.snapshot(1_550);
+    assert.ok(live.liveTokPerSec !== null && live.liveTokPerSec > 5 && live.liveTokPerSec < 20);
   });
 
   it("excludes tool execution and permission wait time from model rate", () => {
     const meter = createAgentMeter();
+    meter.setProvider("codex");
     meter.seedUsage(null);
 
     meter.turnStarted(0, "t3");
@@ -101,6 +170,7 @@ describe("token-rate meter", () => {
 
   it("reconciles post-turn usage for reasoning models consistently with net model time", () => {
     const meter = createAgentMeter();
+    meter.setProvider("antigravity");
     meter.setModel("gemini-4-neon");
     meter.seedUsage({ inputTokens: 95_996, cachedInputTokens: 1_170_619, outputTokens: 12_498 });
 
@@ -109,7 +179,7 @@ describe("token-rate meter", () => {
     meter.toolStarted(4_500, "call-1");
     meter.toolEnded(5_813, "call-1");
     meter.textChunk(15_483, "a:1", "First chunk of final reply. ");
-    meter.textChunk(16_061, "a:1", "First chunk of final reply. Rest of the short visible reply here.");
+    meter.textChunk(16_061, "a:1", "Rest of the short visible reply here.");
 
     const initial = meter.turnEnded(16_061, "completed");
     assert.ok(initial);
@@ -166,22 +236,24 @@ describe("token-rate meter", () => {
     assert.equal(meter.snapshot(1_000).phase, "canceled");
   });
 
-  it("does not reset TTFT or streamed text when a duplicate turn_started arrives without turnId", () => {
+  it("ignores duplicate turn_started events mid-turn even with a different turnId", () => {
     const meter = createAgentMeter();
     meter.seedUsage(null);
 
-    meter.turnStarted(1_000, "acp:msg_1");
+    assert.equal(meter.turnStarted(1_000, "acp:msg_1"), true);
     meter.textChunk(2_000, "a:1", "First words already streaming");
-    meter.turnStarted(2_200, null);
+    assert.equal(meter.turnStarted(2_200, null), false);
+    assert.equal(meter.turnStarted(2_400, "provider:step_2"), false);
 
-    const live = meter.snapshot(2_200);
+    const live = meter.snapshot(2_400);
     assert.equal(live.startedAt, 1_000);
     assert.equal(live.ttftMs, 1_000);
     assert.ok(live.liveTokPerSec !== null && live.liveTokPerSec > 0);
   });
 
-  it("absorbs historical baseline if usage arrives before seeding", () => {
+  it("absorbs historical baseline on cumulative providers if usage arrives before seeding", () => {
     const meter = createAgentMeter();
+    meter.setProvider("codex");
     meter.turnStarted(0, "t7");
     meter.textChunk(500, "a:1", "Hello");
     meter.usageUpdated(1_000, { outputTokens: 9_000 });
@@ -259,6 +331,8 @@ describe("token-rate formatting", () => {
           ...row,
           ttftMs: null,
           tokPerSec: null,
+          toolWaitMs: 0,
+          steps: 0,
           outputTokens: 0,
           turnId: "t1",
           phase: "running",
@@ -303,6 +377,20 @@ describe("token-rate formatting", () => {
     assert.equal(
       formatLiveStatus({
         ...row,
+        estimated: true,
+        turnId: "t1",
+        phase: "running",
+        startedAt: 1_000,
+        liveTokPerSec: null,
+        tooling: false,
+        waiting: false,
+      }),
+      "TTFT 1.4s · 0.0 tok/s",
+    );
+
+    assert.equal(
+      formatLiveStatus({
+        ...row,
         turnId: "t1",
         phase: "running",
         startedAt: 1_000,
@@ -310,7 +398,20 @@ describe("token-rate formatting", () => {
         tooling: true,
         waiting: false,
       }),
-      "TTFT 1.4s · tool",
+      "TTFT 1.4s · 0.0 tok/s · tool",
+    );
+
+    assert.equal(
+      formatLiveStatus({
+        ...row,
+        turnId: "t1",
+        phase: "running",
+        startedAt: 1_000,
+        liveTokPerSec: null,
+        tooling: false,
+        waiting: true,
+      }),
+      "TTFT 1.4s · 0.0 tok/s · wait",
     );
   });
 });
