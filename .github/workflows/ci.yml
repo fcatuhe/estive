@@ -20,7 +20,7 @@ jobs:
       - run: npm ci
       # two-space formatting, the one style every file shares
       - run: npx biome ci .
+      # each Paseo plugin is its own npm project, installed and typechecked before npm test imports its dependencies
+      - run: for plugin in paseo/plugins/*/; do (cd "$plugin" && npm ci && npm run typecheck) || exit 1; done
       # the wares' self-checks; node strips the types, so the @earendil-works peers are not needed
       - run: npm test
-      # each Paseo plugin is its own npm project, typechecked against the Paseo SDK it pins
-      - run: for plugin in paseo/plugins/*/; do (cd "$plugin" && npm ci && npm run typecheck) || exit 1; done
