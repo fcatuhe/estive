@@ -16,6 +16,6 @@ Where the plugin differs from Paseo, because the plugin API has no way to match 
 - Text is in English only.
 - Plugins get no `surface3`, `surface4`, extra-muted or popover colors, so the plugin blends them from the theme colors it does get, with weights that rebuild Paseo's built-in light and dark themes.
 
-The plugin reads the same reports as Paseo's Usage, through `paseo usage --json` on the daemon host (and `--host` for connected peer hosts, falling back to the client SDK when hosts are not peered), and subscribes to `status.usage_report_changed` for live Claude and Codex updates. Preferences (host pick, pins, source visibility, card order, used/remaining) are stored per device and shared across hosts.
+The plugin reads the same reports as Paseo's Usage, through `paseo usage --json` on the daemon host (and `--host` for connected peer hosts, falling back to the client SDK when hosts are not peered), and subscribes to `status.usage_report_changed` for live Claude and Codex updates. Antigravity, which Paseo marks manual-only, is auto-refreshed on the daemon at most once every 15 minutes (matching Claude's cache window), deduplicated in flight and backed off on errors. Preferences (host pick, pins, source visibility, card order, used/remaining) are stored per device and shared across hosts.
 
 Hide Paseo's own Usage row in Settings, Sidebar, so the footer shows one usage line.

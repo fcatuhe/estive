@@ -11,6 +11,7 @@ import {
 import { blend } from "../client/palette.ts";
 import { choosePinnedUsageLayout, compactShortLabel, resolvePinnedUsage, resolveUsageSidebarItem } from "../client/pinned.ts";
 import { moveUsageCard, setUsageCardOn, toggleUsagePin } from "../client/preferences.ts";
+import { ANTIGRAVITY_REFRESH_TTL_MS, shouldAutoRefreshAntigravity } from "../server/usage.ts";
 import { DEFAULT_USAGE_PREFERENCES, type UsagePreferences } from "../shared/preferences.ts";
 import { type UsageEntry, type UsageWindow, usageEntries } from "../shared/usage.ts";
 
@@ -231,6 +232,32 @@ test("applies pushed live usage updates and schedules next poll respecting manua
     errorIntervalMs: 60_000,
   });
   assert.equal(delay, 300_000);
+});
+
+test("auto-refreshes Antigravity safely at most once every 15 minutes", () => {
+  const base = {
+    sourceId: "antigravity",
+    refresh: "manual" as const,
+    fetchedAt: new Date(now - 5 * 60_000).toISOString(),
+    report: { status: "available" as const, windows: [] },
+  };
+  assert.equal(shouldAutoRefreshAntigravity(base, now), false);
+  assert.equal(shouldAutoRefreshAntigravity({ ...base, fetchedAt: new Date(now - ANTIGRAVITY_REFRESH_TTL_MS).toISOString() }, now), true);
+  assert.equal(shouldAutoRefreshAntigravity({ ...base, report: { status: "not_fetched" } }, now), true);
+  assert.equal(shouldAutoRefreshAntigravity({ ...base, report: { status: "not_fetched" } }, now, now + 60_000), false);
+  assert.equal(shouldAutoRefreshAntigravity({ ...base, defaultEnabled: false, report: { status: "not_fetched" } }, now), false);
+  assert.equal(
+    shouldAutoRefreshAntigravity(
+      {
+        ...base,
+        fetchedAt: new Date(now - ANTIGRAVITY_REFRESH_TTL_MS).toISOString(),
+        report: { status: "error", error: "429", retryAt: new Date(now + 60_000).toISOString() },
+      },
+      now,
+    ),
+    false,
+  );
+  assert.equal(shouldAutoRefreshAntigravity({ ...base, sourceId: "other", report: { status: "not_fetched" } }, now), false);
 });
 
 test("blends the surfaces Paseo keeps from plugins out of the ones it shares", () => {

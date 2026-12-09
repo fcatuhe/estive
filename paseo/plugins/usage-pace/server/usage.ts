@@ -2,9 +2,35 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
-import { type listUsage, type readReport, usageEntries, usageEntry } from "../shared/usage.ts";
+import { type listUsage, type readReport, type UsageEntry, usageEntries, usageEntry } from "../shared/usage.ts";
 
 const run = promisify(execFile);
+
+export const ANTIGRAVITY_REFRESH_TTL_MS = 15 * 60_000;
+
+const inFlightAntigravity = new Map<string, Promise<UsageEntry | null>>();
+const antigravityCooldown = new Map<string, number>();
+
+/**
+ * Antigravity registers as `refresh: "manual"` in Paseo, so it never auto-updates on its own.
+ * Refresh it at most once per 15 minutes (matching Claude's cache TTL), skipping disabled reports,
+ * active rate-limit backoffs, and recent failures.
+ */
+export function shouldAutoRefreshAntigravity(
+  entry: Pick<UsageEntry, "sourceId" | "refresh" | "defaultEnabled" | "fetchedAt" | "report" | "refreshDeferred">,
+  now: number,
+  cooldownUntil = 0,
+): boolean {
+  if (entry.sourceId !== "antigravity" || entry.refresh !== "manual") return false;
+  if (entry.defaultEnabled === false) return false;
+  if (cooldownUntil > now) return false;
+  if (entry.report.status === "error" && entry.report.retryAt && Date.parse(entry.report.retryAt) > now) return false;
+  if (entry.refreshDeferred && Date.parse(entry.refreshDeferred.retryAt) > now) return false;
+  if (entry.report.status === "not_fetched") return true;
+  const fetchedAt = Date.parse(entry.fetchedAt);
+  if (!Number.isFinite(fetchedAt)) return true;
+  return now - fetchedAt >= ANTIGRAVITY_REFRESH_TTL_MS;
+}
 
 // INFO: fc 30oct26 the plugin SDK only exposes the legacy provider usage list, so we read the current reports through the documented `paseo usage --json` CLI
 export async function listReports(
@@ -12,8 +38,13 @@ export async function listReports(
   { paseo: api }: PluginHandlerContext,
 ): Promise<RpcOutput<typeof listUsage>> {
   const hostArgs = await hostCliArgs(serverId, api);
+  const hostKey = serverId ?? "local";
+  if (refresh) clearHostCooldowns(hostKey);
   const stdout = await paseo([...hostArgs, "usage", "--json", ...(refresh ? ["--refresh"] : [])]);
-  return { entries: usageEntries.parse(JSON.parse(stdout)) };
+  const entries = usageEntries.parse(JSON.parse(stdout));
+  if (refresh) return { entries };
+  const refreshed = await refreshStaleAntigravity(entries, hostArgs, hostKey);
+  return { entries: refreshed };
 }
 
 export async function refreshReport(
@@ -21,12 +52,59 @@ export async function refreshReport(
   { paseo: api }: PluginHandlerContext,
 ): Promise<RpcOutput<typeof readReport>> {
   const hostArgs = await hostCliArgs(serverId, api);
+  const hostKey = serverId ?? "local";
+  antigravityCooldown.delete(`${hostKey}:${id}`);
   try {
     const stdout = await paseo([...hostArgs, "usage", "inspect", id, "--refresh", "--json"]);
     return { entry: usageEntry.parse(JSON.parse(stdout)) };
   } catch (error) {
     if (error instanceof CliError && error.code === "REPORT_NOT_FOUND") return { entry: null };
     throw error;
+  }
+}
+
+async function refreshStaleAntigravity(entries: UsageEntry[], hostArgs: string[], hostKey: string): Promise<UsageEntry[]> {
+  const now = Date.now();
+  return Promise.all(
+    entries.map(async (entry) => {
+      const key = `${hostKey}:${entry.id}`;
+      if (!shouldAutoRefreshAntigravity(entry, now, antigravityCooldown.get(key) ?? 0)) return entry;
+      const updated = await deduplicatedInspect(key, hostArgs, entry.id);
+      return updated ?? entry;
+    }),
+  );
+}
+
+function deduplicatedInspect(key: string, hostArgs: string[], id: string): Promise<UsageEntry | null> {
+  const existing = inFlightAntigravity.get(key);
+  if (existing) return existing;
+  const pending = (async () => {
+    try {
+      const stdout = await paseo([...hostArgs, "usage", "inspect", id, "--refresh", "--json"]);
+      const updated = usageEntry.parse(JSON.parse(stdout));
+      if (updated.report.status === "available") {
+        antigravityCooldown.delete(key);
+      } else {
+        const retryAt = updated.report.status === "error" && updated.report.retryAt ? Date.parse(updated.report.retryAt) : Number.NaN;
+        const floor = Date.now() + ANTIGRAVITY_REFRESH_TTL_MS;
+        antigravityCooldown.set(key, Number.isFinite(retryAt) ? Math.max(floor, retryAt) : floor);
+      }
+      return updated;
+    } catch {
+      antigravityCooldown.set(key, Date.now() + ANTIGRAVITY_REFRESH_TTL_MS);
+      return null;
+    } finally {
+      inFlightAntigravity.delete(key);
+    }
+  })();
+  inFlightAntigravity.set(key, pending);
+  return pending;
+}
+
+function clearHostCooldowns(hostKey: string): void {
+  const prefix = `${hostKey}:`;
+  for (const key of antigravityCooldown.keys()) {
+    if (key.startsWith(prefix)) antigravityCooldown.delete(key);
   }
 }
 
@@ -43,11 +121,11 @@ async function hostCliArgs(serverId: string | undefined, api: PluginHandlerConte
 }
 
 class CliError extends Error {
-  constructor(
-    message: string,
-    readonly code: string | undefined,
-  ) {
+  readonly code: string | undefined;
+
+  constructor(message: string, code: string | undefined) {
     super(message);
+    this.code = code;
   }
 }
 
