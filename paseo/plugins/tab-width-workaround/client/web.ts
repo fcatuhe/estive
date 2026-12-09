@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import { naturalWidth, tabWidths } from "./tab-width";
+import { naturalWidth, tabWidths } from "./tab-width.ts";
 
 const TABS_SCROLL = '[data-testid="workspace-tabs-scroll"]';
 const AGENT_TAB_CHIP = '[data-testid^="workspace-tab-agent_"][aria-selected]';

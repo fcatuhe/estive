@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import { covers, nearestTo, pageStep, separatorOffsets } from "./page-scroll";
+import { covers, nearestTo, pageStep, separatorOffsets } from "./page-scroll.ts";
 
 const CHAT_SCROLLER = '[data-testid="agent-chat-scroll"]';
 const OWN_PAGING_KEYS = ".xterm, .cm-editor";

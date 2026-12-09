@@ -1,6 +1,7 @@
 {
   "name": "usage-pace",
   "private": true,
+  "type": "module",
   "version": "0.0.0",
   "files": [
     "paseo-plugin.json",
