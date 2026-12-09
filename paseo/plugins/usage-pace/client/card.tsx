@@ -1,27 +1,42 @@
 import { useCallback, useMemo } from "react";
 import { type StyleProp, Text, type TextStyle, View } from "react-native";
-import type { UsageEntry, UsageReport, UsageWindow } from "../shared/usage.ts";
+import type { UsageBalance, UsageEntry, UsageReport, UsageWindow } from "../shared/usage.ts";
 import { UsageBalanceBar } from "./balance-bar.tsx";
 import { Badge, ToolbarButton, TooltipText, UsageSourceIcon } from "./chrome.tsx";
 import type { UsageDisplay } from "./display.ts";
-import { formatAgo } from "./format.ts";
+import { formatAgo, formatProviderUsageLabel, formatRetryLabel } from "./format.ts";
 import { resolveUsageReport } from "./model.ts";
+import { canPinBalance } from "./pinned.ts";
 import { useReportRefresh } from "./queries.ts";
 import { useRelativeTimeTick, useSurface } from "./surface.tsx";
 import { UsageWindowBar } from "./window-bar.tsx";
 
 function statusText(report: UsageReport): string | null {
-  if (report.status === "available") return null;
+  if (report.status === "available" || report.status === "not_fetched") return null;
   return report.status === "error" ? "Error" : "Unavailable";
 }
 
-export function UsageCard({ entry, display }: { entry: UsageEntry; display: UsageDisplay }) {
+export function UsageCard({
+  serverId,
+  entry,
+  display,
+}: {
+  serverId: string;
+  entry: UsageEntry;
+  display: UsageDisplay;
+}) {
   const { colors, compact, native } = useSurface();
-  const { refresh, refreshState } = useReportRefresh(entry.id);
-  const showsFreshnessInline = native || compact;
+  const { refresh, refreshState } = useReportRefresh(serverId, entry);
+  const showsFreshnessInline = (native || compact) && entry.report.status !== "not_fetched";
   const usage = entry.report;
   const status = statusText(usage);
-  const { windows, balances, details, planLabel, successfulAt, retained, messages } = resolveUsageReport(entry);
+  const now = useRelativeTimeTick({
+    enabled:
+      usage.status === "error" ||
+      (usage.status === "available" && entry.refreshDeferred != null && Boolean(entry.deferredRefreshAcknowledged)),
+  });
+  const { windows, balances, details, planLabel, successfulAt, retained, forecastAt, messages, deferredRetryAt, notice } =
+    resolveUsageReport(entry, now);
   const styles = useMemo(() => cardStyles(colors), [colors]);
   const dotColor =
     usage.status === "available" ? colors.statusSuccess : usage.status === "error" ? colors.statusDanger : colors.foregroundMuted;
@@ -46,22 +61,31 @@ export function UsageCard({ entry, display }: { entry: UsageEntry; display: Usag
           label={`Refresh ${entry.sourceLabel}`}
           icon="RotateCw"
           busy={refreshState === "pending"}
-          tooltip={<UsageFreshness successfulAt={successfulAt} retained={retained} />}
+          tooltip={<UsageFreshness successfulAt={successfulAt} retained={retained} deferredRetryAt={deferredRetryAt} />}
           tooltipSide="top"
           onPress={refresh}
           style={{ marginRight: -overhang, marginVertical: -overhang }}
         />
       </View>
 
+      {notice ? <Text style={styles.notice}>{notice}</Text> : null}
+
       {messages.length > 0 ? <Text style={styles.error}>{messages.join("\n")}</Text> : null}
 
       {windows.length > 0 || balances.length > 0 ? (
         <View style={{ gap: 4 }}>
           {windows.map((window) => (
-            <CardWindowBar key={window.id} entry={entry} window={window} retained={retained} display={display} />
+            <CardWindowBar
+              key={window.id}
+              entry={entry}
+              window={window}
+              retained={retained}
+              forecastAt={forecastAt}
+              display={display}
+            />
           ))}
           {balances.map((balance) => (
-            <UsageBalanceBar key={balance.id} balance={balance} retained={retained} />
+            <CardBalanceBar key={balance.id} entry={entry} balance={balance} retained={retained} display={display} />
           ))}
         </View>
       ) : null}
@@ -87,7 +111,12 @@ export function UsageCard({ entry, display }: { entry: UsageEntry; display: Usag
             {entry.account.label ?? null}
           </Text>
           {showsFreshnessInline ? (
-            <UsageFreshness successfulAt={successfulAt} retained={retained} style={[styles.muted, { flexShrink: 0 }]} />
+            <UsageFreshness
+              successfulAt={successfulAt}
+              retained={retained}
+              deferredRetryAt={deferredRetryAt}
+              style={[styles.muted, { flexShrink: 0 }]}
+            />
           ) : null}
         </View>
       ) : null}
@@ -102,8 +131,10 @@ function CardWindowBar({
   window,
   display,
   retained,
+  forecastAt,
 }: {
   retained: boolean;
+  forecastAt: string | null;
   entry: UsageEntry;
   window: UsageWindow;
   display: UsageDisplay;
@@ -115,24 +146,63 @@ function CardWindowBar({
     <UsageWindowBar
       window={window}
       retained={retained}
+      forecastAt={forecastAt}
       displayAs={display.displayAs}
       pinnable
       pinned={display.isPinned(pin)}
       onTogglePin={toggle}
-      pinLabel={`Pin ${entry.sourceLabel} ${window.label}`}
+      pinLabel={`Pin ${entry.sourceLabel} ${formatProviderUsageLabel(window.id, window.label)}`}
+    />
+  );
+}
+
+function CardBalanceBar({
+  entry,
+  balance,
+  display,
+  retained,
+}: {
+  entry: UsageEntry;
+  balance: UsageBalance;
+  display: UsageDisplay;
+  retained: boolean;
+}) {
+  const pin = useMemo(() => ({ sourceId: entry.sourceId, balanceId: balance.id }), [entry.sourceId, balance.id]);
+  const { togglePin } = display;
+  const toggle = useCallback(() => togglePin(pin), [pin, togglePin]);
+  return (
+    <UsageBalanceBar
+      balance={balance}
+      retained={retained}
+      pinnable={canPinBalance(balance)}
+      pinned={display.isPinned(pin)}
+      onTogglePin={toggle}
+      pinLabel={`Pin ${entry.sourceLabel} ${formatProviderUsageLabel(balance.id, balance.label)}`}
     />
   );
 }
 
 /** Its own component so the relative-time clock re-renders one `<Text>`, not the card. */
-function UsageFreshness({ successfulAt, retained, style }: { successfulAt: string | null; retained: boolean; style?: StyleProp<TextStyle> }) {
-  const now = useRelativeTimeTick({ enabled: successfulAt != null });
+function UsageFreshness({
+  successfulAt,
+  retained,
+  deferredRetryAt,
+  style,
+}: {
+  successfulAt: string | null;
+  retained: boolean;
+  deferredRetryAt: string | null;
+  style?: StyleProp<TextStyle>;
+}) {
+  const now = useRelativeTimeTick({ enabled: successfulAt != null || deferredRetryAt != null });
   const relativeTime = formatAgo(successfulAt, now);
   const freshness = relativeTime ? `${retained ? "Last updated" : "Updated"} ${relativeTime}` : "No successful update";
-  if (!style) return <TooltipText text={freshness} />;
+  const retryLabel = deferredRetryAt ? formatRetryLabel(deferredRetryAt, now) : null;
+  const text = retryLabel ? `${freshness} · ${retryLabel}` : freshness;
+  if (!style) return <TooltipText text={text} />;
   return (
     <Text style={style} numberOfLines={1}>
-      {freshness}
+      {text}
     </Text>
   );
 }
@@ -145,6 +215,7 @@ function cardStyles(colors: ReturnType<typeof useSurface>["colors"]) {
     statusRow: { flexDirection: "row" as const, alignItems: "center" as const, gap: 6 },
     statusDot: { width: 8, height: 8, borderRadius: 4 },
     muted: { color: colors.foregroundMuted, fontSize: 12 },
+    notice: { color: colors.foregroundMuted, fontSize: 12, lineHeight: 12 * 1.4 },
     detailRow: { flexDirection: "row" as const, justifyContent: "space-between" as const, gap: 8 },
     detailValue: { color: colors.foreground, fontSize: 12 },
     error: { color: colors.statusDanger, fontSize: 12, lineHeight: 12 * 1.4 },

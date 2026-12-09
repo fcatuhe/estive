@@ -1,22 +1,38 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolveUsageReport } from "../client/model.ts";
+import {
+  acknowledgeDeferredRefresh,
+  applyPushedReport,
+  nextUsagePollDelayMs,
+  resolveUsageHostId,
+  resolveUsageModalHostId,
+  resolveUsageReport,
+} from "../client/model.ts";
 import { blend } from "../client/palette.ts";
-import { choosePinnedUsageLayout, resolvePinnedUsage } from "../client/pinned.ts";
-import { toggleUsagePin } from "../client/preferences.ts";
-import type { UsagePreferences } from "../shared/preferences.ts";
-import type { UsageEntry, UsageWindow } from "../shared/usage.ts";
+import { choosePinnedUsageLayout, compactShortLabel, resolvePinnedUsage, resolveUsageSidebarItem } from "../client/pinned.ts";
+import { moveUsageCard, setUsageCardOn, toggleUsagePin } from "../client/preferences.ts";
+import { DEFAULT_USAGE_PREFERENCES, type UsagePreferences } from "../shared/preferences.ts";
+import { type UsageEntry, type UsageWindow, usageEntries } from "../shared/usage.ts";
 
 const now = Date.parse("2026-10-30T12:00:00Z");
 
-function report(input: { sourceId: string; sourceLabel: string; account?: string; windows: UsageWindow[] }): UsageEntry {
+function report(input: {
+  sourceId: string;
+  sourceLabel: string;
+  account?: string;
+  defaultEnabled?: boolean;
+  windows: UsageWindow[];
+  balances?: NonNullable<Extract<UsageEntry["report"], { status: "available" }>["balances"]>;
+}): UsageEntry {
   return {
     id: `${input.sourceId}:${input.account ?? "default"}`,
     account: input.account ? { label: input.account } : {},
-    fetchedAt: "2026-01-01T00:00:00.000Z",
+    fetchedAt: "2026-10-30T11:55:00.000Z",
+    successfulAt: "2026-10-30T11:55:00.000Z",
     sourceId: input.sourceId,
     sourceLabel: input.sourceLabel,
-    report: { status: "available", windows: input.windows },
+    ...(input.defaultEnabled !== undefined ? { defaultEnabled: input.defaultEnabled } : {}),
+    report: { status: "available", windows: input.windows, balances: input.balances },
   };
 }
 
@@ -24,29 +40,44 @@ const claude = report({
   sourceId: "claude",
   sourceLabel: "Claude",
   windows: [
-    { id: "five-hour", label: "Session", shortLabel: "5h", usedPct: 31 },
+    { id: "five_hour", label: "Session", shortLabel: "5h", usedPct: 31 },
     { id: "weekly", label: "Weekly", shortLabel: "wk", usedPct: 80 },
   ],
+  balances: [{ id: "extra", label: "Extra usage", shortLabel: "extra", used: 14, limit: 50, unit: "usd" }],
 });
 const codex = report({ sourceId: "codex", sourceLabel: "Codex", windows: [{ id: "weekly", label: "Weekly", remainingPct: 88 }] });
 
-function preferences(pins: UsagePreferences["pins"], displayAs: UsagePreferences["displayAs"] = "used"): UsagePreferences {
-  return { displayAs, pins };
+function preferences(
+  pins: UsagePreferences["pins"],
+  displayAs: UsagePreferences["displayAs"] = "used",
+  extra: Partial<UsagePreferences> = {},
+): UsagePreferences {
+  return { ...DEFAULT_USAGE_PREFERENCES, displayAs, pins, ...extra };
 }
 
 function keys(reports: UsageEntry[], prefs: UsagePreferences): string[] {
-  return resolvePinnedUsage(reports, prefs, now).flatMap((source) => source.windows.map((window) => window.key));
+  return resolvePinnedUsage(reports, prefs, now).flatMap((source) => source.values.map((value) => value.key));
 }
 
-test("shows meters only when every window's meter fits beside the labels, and drops labels before overflowing", () => {
-  const widths = { labelsWidth: 200, percentsWidth: 120, windowCount: 2 };
+test("chooses the richest layout that fits on one line, then wraps onto two lines", () => {
+  const widths = { labelsWidth: 200, compactWidth: 160, valuesWidth: 120, meterCount: 2 };
   assert.equal(choosePinnedUsageLayout({ ...widths, available: 240 }), "meters");
   assert.equal(choosePinnedUsageLayout({ ...widths, available: 239 }), "labels");
-  assert.equal(choosePinnedUsageLayout({ ...widths, available: 199 }), "percents");
-  assert.equal(choosePinnedUsageLayout({ ...widths, available: null }), "labels");
+  assert.equal(choosePinnedUsageLayout({ ...widths, available: 160 }), "compact");
+  assert.equal(choosePinnedUsageLayout({ ...widths, available: 120 }), "values");
+  assert.equal(choosePinnedUsageLayout({ ...widths, available: 119 }), "wrapped");
+  assert.equal(choosePinnedUsageLayout({ ...widths, available: null }), null);
 });
 
-test("defaults to source-wide pins collected from each account", () => {
+test("extracts compact period shorthands for scoped window labels like Gemini wk", () => {
+  assert.equal(compactShortLabel("Gemini wk"), "wk");
+  assert.equal(compactShortLabel("Gemini 5h"), "5h");
+  assert.equal(compactShortLabel("wk Fable"), "wk");
+  assert.equal(compactShortLabel("5h"), "5h");
+  assert.equal(compactShortLabel("extra"), "");
+});
+
+test("defaults to source-wide pins collected from each account and respects defaultEnabled", () => {
   const work = report({
     sourceId: "claude",
     sourceLabel: "Claude",
@@ -56,16 +87,25 @@ test("defaults to source-wide pins collected from each account", () => {
       { id: "weekly", label: "Weekly", usedPct: 90 },
     ],
   });
-  const sources = resolvePinnedUsage([claude, codex, work], preferences(null), now);
+  const copilot = report({
+    sourceId: "copilot",
+    sourceLabel: "GitHub Copilot",
+    defaultEnabled: false,
+    windows: [{ id: "premium_interactions", label: "Premium requests", usedPct: 100 }],
+  });
+  const sources = resolvePinnedUsage([claude, codex, work, copilot], preferences(null), now);
   assert.deepEqual(
-    sources.flatMap((source) => source.windows.map((window) => [window.key, window.percentText])),
+    sources.flatMap((source) => source.values.map((value) => [value.key, value.valueText])),
     [
-      ["claude:default/five-hour", "31%"],
+      ["claude:default/five_hour", "31%"],
       ["claude:default/weekly", "80%"],
       ["claude:work/weekly", "90%"],
       ["codex:default/weekly", "12%"],
     ],
   );
+  // Explicitly turning Copilot on shows it.
+  const withCopilot = setUsageCardOn(preferences(null), "copilot:default", true);
+  assert.ok(keys([claude, copilot], withCopilot).includes("copilot:default/premium_interactions"));
 });
 
 test("defaults to every window the source marks as summary, when it marks any", () => {
@@ -81,24 +121,73 @@ test("defaults to every window the source marks as summary, when it marks any", 
   assert.deepEqual(keys([marked], preferences(null)), ["claude:default/five_hour", "claude:default/weekly"]);
 });
 
-test("the first pin edit snapshots the defaults, and pins replace them", () => {
+test("supports pinning balances alongside windows and moving cards", () => {
   const reports = [claude, codex];
-  const edited = toggleUsagePin({ preferences: preferences(null), pin: { sourceId: "codex", windowId: "weekly" }, reports });
-  assert.deepEqual(edited.pins, [{ sourceId: "claude", windowId: "five-hour" }]);
-  assert.deepEqual(keys(reports, edited), ["claude:default/five-hour"]);
-  assert.deepEqual(keys(reports, preferences([])), []);
+  const withBalance = toggleUsagePin({
+    preferences: preferences(null),
+    pin: { sourceId: "claude", balanceId: "extra" },
+    reports,
+  });
+  const sources = resolvePinnedUsage(reports, withBalance, now);
+  assert.deepEqual(
+    sources[0].values.map((v) => [v.key, v.valueText, v.meter !== null]),
+    [
+      ["claude:default/five_hour", "31%", true],
+      ["claude:default/balance/extra", "$14/$50", false],
+    ],
+  );
+  const moved = moveUsageCard(withBalance, ["claude:default", "codex:default"], "codex:default", -1);
+  assert.deepEqual(
+    resolvePinnedUsage(reports, moved, now).map((s) => s.key),
+    ["codex:default", "claude:default"],
+  );
 });
 
 test("formats the share left when the user reads usage as remaining", () => {
-  const [window] = resolvePinnedUsage([codex], preferences(null, "remaining"), now)[0].windows;
-  assert.equal(window.percentText, "88%");
-  assert.equal(window.label, "Codex Weekly 88% left");
+  const [value] = resolvePinnedUsage([codex], preferences(null, "remaining"), now)[0].values;
+  assert.equal(value.valueText, "88%");
+  assert.equal(value.label, "Codex Weekly 88% left");
 });
 
-test("a failed report keeps its last successful windows and names each login's problem", () => {
+test("parses Paseo 0.20 wire payloads including not_fetched, durationSeconds, and refreshDeferred", () => {
+  const parsed = usageEntries.parse([
+    {
+      id: "antigravity:abc",
+      sourceId: "antigravity",
+      sourceLabel: "Antigravity",
+      account: {},
+      fetchedAt: "2026-12-09T11:54:36.004Z",
+      refresh: "manual",
+      report: { status: "not_fetched" },
+    },
+    {
+      id: "claude:def",
+      sourceId: "claude",
+      sourceLabel: "Claude",
+      account: { label: "francois@ridecell.com" },
+      fetchedAt: "2026-12-09T11:51:03.797Z",
+      successfulAt: "2026-12-09T11:51:04.158Z",
+      refreshDeferred: { reason: "rate_limited", retryAt: "2026-12-09T12:10:00.000Z" },
+      report: {
+        status: "available",
+        planLabel: "Team 5x",
+        windows: [{ id: "five_hour", label: "Session", shortLabel: "5h", usedPct: 2, durationSeconds: 18000 }],
+      },
+    },
+  ]);
+  const notFetched = resolveUsageReport(parsed[0], now);
+  assert.equal(notFetched.notice, "Not checked yet. Antigravity usage updates only when you refresh it.");
+  assert.deepEqual(notFetched.messages, []);
+
+  const deferred = acknowledgeDeferredRefresh(parsed[1]);
+  const deferredResolved = resolveUsageReport(deferred, Date.parse("2026-12-09T12:00:00.000Z"));
+  assert.equal(deferredResolved.notice, "Rate limited · retrying in 10m");
+});
+
+test("a failed report keeps its last successful windows in the sidebar with hasError", () => {
   const entry: UsageEntry = {
     ...codex,
-    report: { status: "error", error: "timeout" },
+    report: { status: "error", error: "Rate limited.", retryAt: new Date(now + 10 * 60_000).toISOString() },
     lastSuccessful: {
       fetchedAt: "2026-10-30T11:00:00Z",
       report: { status: "available", windows: [{ id: "weekly", label: "Weekly", usedPct: 20 }] },
@@ -109,16 +198,42 @@ test("a failed report keeps its last successful windows and names each login's p
   };
   const resolved = resolveUsageReport(entry, now);
   assert.equal(resolved.retained, true);
-  assert.equal(resolved.successfulAt, "2026-10-30T11:00:00Z");
+  assert.equal(resolved.forecastAt, null);
   assert.deepEqual(resolved.messages, ["Codex: Login rejected (HTTP 401). Run codex to refresh it."]);
-  assert.deepEqual(
-    resolved.windows.map((window) => window.id),
-    ["weekly"],
-  );
+  const pinned = resolvePinnedUsage([entry], preferences(null), now);
+  assert.equal(pinned.length, 1);
+  assert.equal(pinned[0].hasError, true);
+});
+
+test("resolves multi-host choice: picked host, else active host, else first online host", () => {
+  const hosts = [
+    { serverId: "srv_agents", label: "fc-agents", isConnected: true, isConnecting: false },
+    { serverId: "srv_thinkpad", label: "fc-thinkpad", isConnected: true, isConnecting: false },
+  ];
+  assert.equal(resolveUsageHostId({ pickedServerId: "srv_thinkpad", activeServerId: "srv_agents", hosts }), "srv_thinkpad");
+  assert.equal(resolveUsageHostId({ pickedServerId: null, activeServerId: "srv_agents", hosts }), "srv_agents");
+  assert.equal(resolveUsageModalHostId({ pickedServerId: "srv_offline", activeServerId: "srv_thinkpad", hosts }), "srv_thinkpad");
+  assert.equal(resolveUsageSidebarItem({ hostPending: true, reportsSettled: false, sources: [] }).kind, "loading");
+  assert.equal(resolveUsageSidebarItem({ hostPending: false, reportsSettled: true, sources: [] }).kind, "entry");
+});
+
+test("applies pushed live usage updates and schedules next poll respecting manual and retryAt", () => {
+  const pushed: UsageEntry = { ...claude, fetchedAt: "2026-10-30T11:59:00.000Z" };
+  const updated = applyPushedReport([claude], pushed);
+  assert.equal(updated?.[0].fetchedAt, "2026-10-30T11:59:00.000Z");
+
+  const manual: UsageEntry = { ...claude, refresh: "manual", report: { status: "error", error: "boom" } };
+  const delay = nextUsagePollDelayMs({
+    reports: [manual],
+    updatedAt: now,
+    now,
+    intervalMs: 300_000,
+    errorIntervalMs: 60_000,
+  });
+  assert.equal(delay, 300_000);
 });
 
 test("blends the surfaces Paseo keeps from plugins out of the ones it shares", () => {
-  // Paseo's dark theme: surface2 #272A29 and foregroundMuted #A1A5A4 give surface3 #434645.
   assert.equal(blend("#272A29", "#A1A5A4", 0.23), "#434645");
   assert.equal(blend("rgb(0, 0, 0)", "#A1A5A4", 0.23), null);
 });

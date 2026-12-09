@@ -4,8 +4,19 @@ import type { UsageDisplayAs } from "../shared/preferences.ts";
 import type { UsageTone } from "../shared/usage.ts";
 import { clampPct } from "./format.ts";
 import { type Pace, paceTone } from "./pace.ts";
-import { paceColor, toneColor } from "./palette.ts";
+import { paceColor } from "./palette.ts";
 import { useSurface } from "./surface.tsx";
+
+function meterToneColor(colors: ReturnType<typeof useSurface>["colors"], tone: UsageTone): string {
+  switch (tone) {
+    case "warning":
+      return colors.statusWarning;
+    case "danger":
+      return colors.statusDanger;
+    default:
+      return colors.statusSuccess;
+  }
+}
 
 /**
  * A window's share as a bar, coloured by its tone. `quiet` fills it with a surface colour instead,
@@ -31,7 +42,7 @@ export function UsageMeter({
   const { colors } = useSurface();
   const fillWidth = clampPct(percent);
   const styles = useMemo(() => {
-    const fill = pace ? paceColor(colors, paceTone(pace)) : quiet ? colors.surface4 : toneColor(colors, tone);
+    const fill = pace ? paceColor(colors, paceTone(pace)) : quiet ? colors.surface4 : meterToneColor(colors, tone);
     const tickAt = pace ? clampPct(displayAs === "used" ? pace.expectedPct : 100 - pace.expectedPct) : null;
     return {
       frame: { height: 6 },
