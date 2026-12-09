@@ -1,0 +1,8 @@
+{
+  "id": "agent-chime",
+  "requirements": {
+    "paseo": ">=0.20.0"
+  },
+  "name": "Agent chime",
+  "description": "Short chimes when a foreground agent finishes a turn or asks for permission, without notification banners"
+}
