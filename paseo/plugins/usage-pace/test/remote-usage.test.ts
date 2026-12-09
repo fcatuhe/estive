@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isHostRouteError, resolveUsageSetting } from "../client/model.ts";
-import { CliError, cliHostArgs, inspectArgs, isDialableTarget, parseCliError, remoteCliError } from "../server/host-target.ts";
+import { CliError, cliHostArgs, inspectArgs, parseCliError, remoteCliError } from "../server/host-target.ts";
 
 function directory(targetDescription: string, status = "online") {
   return {
@@ -25,21 +25,9 @@ test("the daemon's own host and no host need no --host", () => {
   assert.deepEqual(cliHostArgs(directory("tcp://10.0.0.2:6767"), "self"), []);
 });
 
-test("a dialable peer passes its target to --host", () => {
+test("a connected peer passes its target to --host", () => {
   assert.deepEqual(cliHostArgs(directory("tcp://10.0.0.2:6767"), "peer"), ["--host", "tcp://10.0.0.2:6767"]);
   assert.deepEqual(cliHostArgs(directory("wss://box.example:443"), "peer"), ["--host", "wss://box.example:443"]);
-});
-
-test("relay and SSH descriptions are not dialed and fall back to the client", () => {
-  assert.equal(isDialableTarget("relay://relay.paseo.sh:443/srv_123"), false);
-  assert.equal(isDialableTarget("ssh://box:22 (daemon port 6767)"), false);
-  assert.equal(isDialableTarget(""), false);
-  assert.equal(isDialableTarget("tcp://10.0.0.2:6767"), true);
-  for (const target of ["relay://relay.paseo.sh:443/srv_123", "ssh://box:22 (daemon port 6767)"]) {
-    const error = hostError(() => cliHostArgs(directory(target), "peer"));
-    assert.match(error.message, /^HOST_UNREACHABLE: /);
-    assert.equal(isHostRouteError(error), true);
-  }
 });
 
 test("unlinked and offline peers raise HOST_* errors in the message", () => {

@@ -208,9 +208,9 @@ export function errorMessage(error: unknown): string {
 }
 
 /**
- * Whether the daemon could not reach a peer host through its CLI (not linked, offline, a relay or
- * SSH target it cannot dial, or a connection failure there), so the app should read that host's
- * usage over its own connection instead.
+ * Whether the daemon could not reach a peer host through its CLI (not linked, offline, or a
+ * connection failure there), so the app should read that host's usage over its own connection
+ * instead.
  */
 export function isHostRouteError(error: unknown): boolean {
   const message = errorMessage(error);

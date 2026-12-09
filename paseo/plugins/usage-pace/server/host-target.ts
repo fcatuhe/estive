@@ -25,18 +25,6 @@ interface HostDirectory {
   hosts: ReadonlyArray<{ serverId: string | null; label: string | null; status: string; targetDescription: string }>;
 }
 
-/**
- * `targetDescription` is display text with credentials stripped: relay hosts read
- * `relay://<endpoint>/<serverId>` without the pairing key and SSH hosts read
- * `ssh://host:port (daemon port N)`, neither of which the CLI can dial.
- */
-export function isDialableTarget(description: string): boolean {
-  const target = description.trim();
-  if (!target) return false;
-  if (/^relay:\/\//i.test(target) || target.includes("#")) return false;
-  return !/\s/.test(target);
-}
-
 /** The root CLI args that select `serverId`, or a `HOST_*` error when the daemon cannot reach it. */
 export function cliHostArgs(directory: HostDirectory, serverId: string | undefined): string[] {
   if (!serverId || directory.self.serverId === serverId) return [];
@@ -44,9 +32,6 @@ export function cliHostArgs(directory: HostDirectory, serverId: string | undefin
   if (!remote) throw hostRouteError("HOST_NOT_LINKED", "Host is not linked to this daemon.");
   const label = remote.label ?? serverId;
   if (remote.status !== "online" || !remote.targetDescription) throw hostRouteError("HOST_OFFLINE", `Host ${label} is offline.`);
-  if (!isDialableTarget(remote.targetDescription)) {
-    throw hostRouteError("HOST_UNREACHABLE", `Host ${label} is not reachable from the daemon's CLI.`);
-  }
   return ["--host", remote.targetDescription];
 }
 
