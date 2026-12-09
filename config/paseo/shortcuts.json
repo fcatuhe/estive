@@ -1,4 +1,10 @@
 {
+  "workspace-navigate-relative-ctrl-left-non-mac": "Alt+ArrowUp",
+  "workspace-navigate-relative-ctrl-right-non-mac": "Alt+ArrowDown",
+  "workspace-tab-close-current-ctrl-w-non-mac": "Alt+W",
   "workspace-tab-navigate-relative-alt-shift-left": "Alt+ArrowLeft",
-  "workspace-tab-navigate-relative-alt-shift-right": "Alt+ArrowRight"
+  "workspace-tab-navigate-relative-alt-shift-right": "Alt+ArrowRight",
+  "workspace-tab-target-agent-ctrl-shift-a-non-mac": "Alt+A",
+  "workspace-tab-target-browser-ctrl-shift-b-non-mac": "Alt+B",
+  "workspace-terminal-new-ctrl-shift-t-non-mac": "Alt+T"
 }
