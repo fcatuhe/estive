@@ -12,9 +12,9 @@ import {
 } from "../shared/format.ts";
 
 describe("token-rate meter", () => {
-  it("measures end-to-end model rate, TTFT, and cache hit ratio with cumulative usage (codex)", () => {
+  it("measures end-to-end model rate, TTFT, and cache hit ratio with session totals (pi)", () => {
     const meter = createAgentMeter();
-    meter.setProvider("codex");
+    meter.setProvider("pi");
     meter.setModel("gpt-6.2-sol");
     meter.setThinking("high");
     meter.seedUsage({ inputTokens: 10_000, cachedInputTokens: 50_000, outputTokens: 2_000 });
@@ -52,6 +52,124 @@ describe("token-rate meter", () => {
     assert.equal(row.steps, 1);
     assert.equal(row.model, "gpt-6.2-sol");
     assert.equal(row.thinking, "high");
+  });
+
+  it("sums each call's usage for codex and opencode, which report the latest call alone", () => {
+    for (const provider of ["opencode", "codex"]) {
+      const meter = createAgentMeter();
+      meter.setProvider(provider);
+      meter.seedUsage({ inputTokens: 900, cachedInputTokens: 60_000, outputTokens: 100 });
+
+      meter.turnStarted(0, "t-calls");
+      meter.textChunk(1_000, "a:1", "Reading the files now.");
+      meter.usageUpdated(2_000, { inputTokens: 1_000, cachedInputTokens: 20_000, outputTokens: 200 });
+      meter.usageUpdated(2_000, { inputTokens: 1_000, cachedInputTokens: 20_000, outputTokens: 200 });
+      meter.usageUpdated(4_000, { inputTokens: 500, cachedInputTokens: 21_000, outputTokens: 300 });
+      const row = meter.turnEnded(6_000, "completed", { inputTokens: 500, cachedInputTokens: 22_000, outputTokens: 400 });
+
+      assert.ok(row, provider);
+      assert.equal(row.outputTokens, 900, provider);
+      assert.equal(row.cachedTokens, 63_000, provider);
+      if (provider === "opencode") {
+        assert.equal(row.inputTokens, 2_000 + 63_000);
+      }
+      assert.equal(row.steps, 3, provider);
+      assert.equal(row.estimated, false, provider);
+    }
+  });
+
+  it("reads codex input as already holding its cached tokens", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("codex");
+    meter.seedUsage(null);
+    meter.turnStarted(0, "t-codex-cache");
+    meter.textChunk(1_000, "a:1", "Looking at the repository layout.");
+    const row = meter.turnEnded(4_000, "completed", { inputTokens: 80_000, cachedInputTokens: 72_000, outputTokens: 300 });
+    assert.ok(row);
+    assert.equal(row.inputTokens, 80_000);
+    assert.equal(row.cachedTokens, 72_000);
+    assert.equal(row.cacheHitRatio, 0.9);
+  });
+
+  it("tells opencode's 2.x session totals from 1.x per-step numbers by the step's context", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("opencode");
+    meter.seedUsage({ inputTokens: 400_000, cachedInputTokens: 2_000_000, outputTokens: 30_000 });
+
+    meter.turnStarted(0, "t-oc2");
+    meter.textChunk(1_000, "a:1", "Looking into the failing test.");
+    meter.usageUpdated(2_000, {
+      inputTokens: 402_000,
+      cachedInputTokens: 2_040_000,
+      outputTokens: 30_200,
+      contextWindowUsedTokens: 45_000,
+    });
+    meter.usageUpdated(4_000, {
+      inputTokens: 403_000,
+      cachedInputTokens: 2_085_000,
+      outputTokens: 30_500,
+      contextWindowUsedTokens: 47_000,
+    });
+    const row = meter.turnEnded(5_000, "completed");
+    assert.ok(row);
+    assert.equal(row.outputTokens, 500);
+    assert.equal(row.cachedTokens, 85_000);
+    assert.equal(row.inputTokens, 3_000 + 85_000);
+  });
+
+  it("does not count a restored pi session's history when its baseline is unknown", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("pi");
+    meter.turnStarted(0, "t-restored");
+    meter.textChunk(1_000, "a:1", "Picking up where we left off.");
+    meter.usageUpdated(3_000, { inputTokens: 900_000, cachedInputTokens: 600_000, outputTokens: 40_000 });
+    const row = meter.turnEnded(6_000, "completed", { inputTokens: 905_000, cachedInputTokens: 630_000, outputTokens: 40_250 });
+    assert.ok(row);
+    assert.equal(row.outputTokens, 250);
+  });
+
+  it("keeps the stream's base provider over a profile id from hooks", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("codex", true);
+    meter.setProvider("codex-work-profile");
+    meter.seedUsage(null);
+    meter.turnStarted(0, "t-profile");
+    meter.textChunk(1_000, "a:1", "Checking the profile setup.");
+    const row = meter.turnEnded(3_000, "completed", { inputTokens: 50_000, cachedInputTokens: 45_000, outputTokens: 100 });
+    assert.ok(row);
+    assert.equal(row.inputTokens, 50_000);
+  });
+
+  it("counts only this turn's share of pi session totals, turn after turn", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("pi");
+    meter.seedUsage({ inputTokens: 1_000_000, cachedInputTokens: 700_000, outputTokens: 50_000 });
+
+    meter.turnStarted(0, "t-a");
+    meter.textChunk(1_000, "a:1", "First answer streamed here.");
+    meter.usageUpdated(3_000, { inputTokens: 1_010_000, cachedInputTokens: 740_000, outputTokens: 50_300 });
+    const first = meter.turnEnded(4_000, "completed");
+    assert.ok(first);
+    assert.equal(first.outputTokens, 300);
+    assert.equal(first.inputTokens, 50_000);
+
+    meter.turnStarted(10_000, "t-b");
+    meter.textChunk(11_000, "a:1", "Second answer streamed here.");
+    const second = meter.turnEnded(13_000, "completed", { inputTokens: 1_020_000, cachedInputTokens: 780_000, outputTokens: 50_500 });
+    assert.ok(second);
+    assert.equal(second.outputTokens, 200);
+    assert.ok(second.tokPerSec !== null);
+  });
+
+  it("keeps a turn's only usage when no baseline was seeded (Claude reports once, at the end)", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("claude");
+    meter.turnStarted(0, "t-unseeded");
+    meter.textChunk(1_000, "a:1", "An answer without a seeded baseline.");
+    const row = meter.turnEnded(5_000, "completed", { inputTokens: 10, cachedInputTokens: 30_000, outputTokens: 400 });
+    assert.ok(row);
+    assert.equal(row.estimated, false);
+    assert.equal(row.outputTokens, 400);
   });
 
   it("accumulates incremental delta chunks even when later chunks are shorter than earlier ones", () => {
@@ -105,12 +223,12 @@ describe("token-rate meter", () => {
     meter.toolStarted(2_000, "call-1");
     assert.equal(meter.hasFirstToken(), true);
     assert.equal(meter.snapshot(3_000).ttftMs, 2_000);
-    assert.equal(formatLiveStatus(meter.snapshot(3_000), 3_000), "TTFT 2.0s · 0.0 tok/s · tool");
+    assert.equal(formatLiveStatus(meter.snapshot(3_000), 3_000), "TTFT 2.0s · 0.0 tok/s · tool 1.0s");
 
     meter.toolEnded(4_000, "call-1");
     const afterTool = meter.snapshot(6_000);
     assert.equal(afterTool.ttftMs, 2_000);
-    assert.equal(formatLiveStatus(afterTool, 6_000), "TTFT 2.0s · 0.0 tok/s");
+    assert.equal(formatLiveStatus(afterTool, 6_000), "TTFT 2.0s · 0.0 tok/s · tool 2.0s");
 
     meter.textChunk(9_000, "a:1", "Finished checking the system.");
     const row = meter.turnEnded(10_000, "completed", { outputTokens: 200 });
@@ -157,7 +275,7 @@ describe("token-rate meter", () => {
 
     meter.textChunk(9_000, "a:2", "Done");
     meter.textChunk(10_000, "a:2", "Done applying the change cleanly.");
-    const row = meter.turnEnded(10_000, "completed", { outputTokens: 120 });
+    const row = meter.turnEnded(10_000, "completed", { outputTokens: 70 });
 
     assert.ok(row);
     assert.equal(row.outputTokens, 120);
@@ -166,6 +284,31 @@ describe("token-rate meter", () => {
     assert.equal(row.decodeMs, 2_500);
     assert.equal(row.steps, 2);
     assert.equal(Math.round(row.tokPerSec ?? 0), 40);
+  });
+
+  it("takes a tool waiting on a permission prompt out of model time once", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("claude");
+    meter.seedUsage(null);
+
+    meter.turnStarted(0, "t-perm");
+    meter.textChunk(1_000, "a:1", "Let me edit that file.");
+    meter.toolStarted(2_000, "call-1");
+    meter.permissionStarted(2_100, "perm-1");
+    const asking = meter.snapshot(20_000);
+    assert.equal(asking.waiting, true);
+    assert.equal(formatLiveStatus(asking, 20_000), "TTFT 1.0s · 0.0 tok/s · tool 18.0s");
+    meter.permissionEnded(32_000, "perm-1");
+    meter.toolEnded(33_000, "call-1");
+    meter.textChunk(35_000, "a:2", "Done editing the file as requested.");
+
+    const row = meter.turnEnded(36_000, "completed", { outputTokens: 700 });
+    assert.ok(row);
+    assert.equal(row.toolWaitMs, 31_000);
+    assert.equal(row.userWaitMs, 0);
+    assert.equal(row.ttftMs! + row.decodeMs + row.toolWaitMs + row.userWaitMs, row.durationMs);
+    assert.equal(Math.round(row.tokPerSec ?? 0), 140);
+    assert.ok(!formatTimelineDetails(row).includes("wait"));
   });
 
   it("reconciles post-turn usage for reasoning models consistently with net model time", () => {
@@ -251,9 +394,9 @@ describe("token-rate meter", () => {
     assert.ok(live.liveTokPerSec !== null && live.liveTokPerSec > 0);
   });
 
-  it("absorbs historical baseline on cumulative providers if usage arrives before seeding", () => {
+  it("absorbs the session baseline for session totals if usage arrives before seeding", () => {
     const meter = createAgentMeter();
-    meter.setProvider("codex");
+    meter.setProvider("omp");
     meter.turnStarted(0, "t7");
     meter.textChunk(500, "a:1", "Hello");
     meter.usageUpdated(1_000, { outputTokens: 9_000 });
@@ -357,7 +500,7 @@ describe("token-rate formatting", () => {
         tooling: false,
         waiting: false,
       }),
-      "TTFT 1.4s · ≈62.4 tok/s",
+      "TTFT 1.4s · ≈62.4 tok/s · tool 1.3s",
     );
 
     assert.equal(
@@ -371,7 +514,7 @@ describe("token-rate formatting", () => {
         tooling: false,
         waiting: false,
       }),
-      "TTFT 1.4s · 0.0 tok/s",
+      "TTFT 1.4s · 0.0 tok/s · tool 1.3s",
     );
 
     assert.equal(
@@ -385,7 +528,7 @@ describe("token-rate formatting", () => {
         tooling: false,
         waiting: false,
       }),
-      "TTFT 1.4s · 0.0 tok/s",
+      "TTFT 1.4s · 0.0 tok/s · tool 1.3s",
     );
 
     assert.equal(
@@ -398,7 +541,7 @@ describe("token-rate formatting", () => {
         tooling: true,
         waiting: false,
       }),
-      "TTFT 1.4s · 0.0 tok/s · tool",
+      "TTFT 1.4s · 0.0 tok/s · tool 1.3s",
     );
 
     assert.equal(
@@ -411,7 +554,7 @@ describe("token-rate formatting", () => {
         tooling: false,
         waiting: true,
       }),
-      "TTFT 1.4s · 0.0 tok/s · wait",
+      "TTFT 1.4s · 0.0 tok/s · tool 1.3s",
     );
   });
 });

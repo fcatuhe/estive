@@ -18,6 +18,12 @@ interface TrackedAgent {
   reasoningBlockId: number;
   assistantBlockId: number;
   lastTimelineType: string | null;
+  /** The running turn was started by a stray stream event, not by Paseo saying a turn began. */
+  inferredTurn: boolean;
+  /** The last turn that ended, so its late chunks do not start another. */
+  endedTurnId: string | null;
+  /** Recently ended turns, so a late end event for one does not end the turn running now. */
+  endedTurnIds: Set<string>;
 }
 
 interface InitialAgentInfo {
@@ -26,6 +32,8 @@ interface InitialAgentInfo {
   thinking?: string | null;
   status?: string | null;
   lastUsage?: UsageLike | null;
+  /** Just created, so no usage means none yet; otherwise it means unknown (a restored agent). */
+  fresh?: boolean;
 }
 
 function isUnknownAgentError(error: unknown): boolean {
@@ -55,6 +63,9 @@ export function createRateTracker(paseo: PaseoApi) {
       reasoningBlockId: 0,
       assistantBlockId: 0,
       lastTimelineType: null,
+      inferredTurn: false,
+      endedTurnId: null,
+      endedTurnIds: new Set(),
     };
     agents.set(agentId, entry);
     return entry;
@@ -90,15 +101,50 @@ export function createRateTracker(paseo: PaseoApi) {
     }
   }
 
-  function startTurnIfNeeded(entry: TrackedAgent, at: number, turnId: string | null): boolean {
+  function startTurnIfNeeded(entry: TrackedAgent, at: number, turnId: string | null, inferred = false): boolean {
+    if (entry.meter.isRunning() && !inferred && entry.inferredTurn) {
+      // Paseo says a turn began while a guessed one runs: a new id means the guess was a stray
+      // event, so drop it and measure the real turn; the same id confirms the guess.
+      if (turnId !== null && turnId !== entry.meter.currentTurnId()) {
+        markTurnEnded(entry, null);
+        entry.meter.turnEnded(at, "canceled");
+      } else {
+        entry.inferredTurn = false;
+      }
+    }
     const started = entry.meter.turnStarted(at, turnId);
     if (!started) return false;
+    entry.inferredTurn = inferred;
     entry.reasoningBlockId = 0;
     entry.assistantBlockId = 0;
     entry.lastTimelineType = null;
     syncTicker(entry);
     broadcast(entry, true);
     return true;
+  }
+
+  /** A stream event seen with no turn running starts one, unless it belongs to the turn that just ended. */
+  function inferTurn(entry: TrackedAgent, at: number, turnId: string | null): void {
+    if (entry.meter.isRunning()) return;
+    if (turnId === null || turnId === entry.endedTurnId) return;
+    startTurnIfNeeded(entry, at, turnId, true);
+  }
+
+  function markTurnEnded(entry: TrackedAgent, turnId: string | null): void {
+    entry.endedTurnId = turnId ?? entry.meter.currentTurnId();
+    entry.inferredTurn = false;
+    for (const id of [turnId, entry.meter.currentTurnId()]) {
+      if (id !== null) entry.endedTurnIds.add(id);
+    }
+    while (entry.endedTurnIds.size > 32) {
+      const [oldest] = entry.endedTurnIds;
+      entry.endedTurnIds.delete(oldest);
+    }
+  }
+
+  /** An end event for a turn already ended arrived late, after the next turn began. */
+  function isStaleEnd(entry: TrackedAgent, turnId: string | null | undefined): boolean {
+    return turnId != null && entry.endedTurnIds.has(turnId) && entry.meter.currentTurnId() !== turnId;
   }
 
   async function appendTimelineRow(agentId: string, turnKey: string, row: TimelineRow): Promise<void> {
@@ -146,7 +192,7 @@ export function createRateTracker(paseo: PaseoApi) {
   function handleStreamEvent(agentId: string, entry: TrackedAgent, event: AgentStreamEvent): void {
     const now = Date.now();
     if ("provider" in event && event.provider) {
-      entry.meter.setProvider(event.provider);
+      entry.meter.setProvider(event.provider, true);
     }
 
     if (event.type === "model_changed") {
@@ -170,7 +216,7 @@ export function createRateTracker(paseo: PaseoApi) {
     if (event.type === "timeline") {
       const item = event.item;
       if (item.type === "assistant_message" || item.type === "reasoning") {
-        if (!entry.meter.isRunning()) startTurnIfNeeded(entry, now, event.turnId ?? null);
+        inferTurn(entry, now, event.turnId ?? null);
         const isAssistant = item.type === "assistant_message";
         if (entry.lastTimelineType !== item.type) {
           if (isAssistant) entry.assistantBlockId += 1;
@@ -193,9 +239,7 @@ export function createRateTracker(paseo: PaseoApi) {
         return;
       }
       if (item.type === "tool_call") {
-        if (item.status === "running" && !entry.meter.isRunning()) {
-          startTurnIfNeeded(entry, now, event.turnId ?? null);
-        }
+        if (item.status === "running") inferTurn(entry, now, event.turnId ?? null);
         entry.lastTimelineType = "tool_call";
         if (item.status === "running") {
           entry.meter.toolStarted(now, item.callId);
@@ -237,7 +281,9 @@ export function createRateTracker(paseo: PaseoApi) {
     }
 
     if (event.type === "turn_completed") {
+      if (isStaleEnd(entry, event.turnId)) return;
       const turnKey = event.turnId ?? entry.meter.currentTurnId() ?? String(now);
+      markTurnEnded(entry, event.turnId ?? null);
       const row = entry.meter.turnEnded(now, "completed", event.usage);
       entry.lastCompletedTurnKey = turnKey;
       syncTicker(entry);
@@ -248,6 +294,8 @@ export function createRateTracker(paseo: PaseoApi) {
     }
 
     if (event.type === "turn_failed") {
+      if (isStaleEnd(entry, event.turnId)) return;
+      markTurnEnded(entry, event.turnId ?? null);
       entry.meter.turnEnded(now, "failed");
       syncTicker(entry);
       broadcast(entry, true);
@@ -255,6 +303,8 @@ export function createRateTracker(paseo: PaseoApi) {
     }
 
     if (event.type === "turn_canceled") {
+      if (isStaleEnd(entry, event.turnId)) return;
+      markTurnEnded(entry, event.turnId ?? null);
       entry.meter.turnEnded(now, "canceled");
       syncTicker(entry);
       broadcast(entry, true);
@@ -265,7 +315,8 @@ export function createRateTracker(paseo: PaseoApi) {
     if (info.provider) entry.meter.setProvider(info.provider);
     if (info.model) entry.meter.setModel(info.model);
     if (info.thinking !== undefined) entry.meter.setThinking(info.thinking);
-    if ("lastUsage" in info && !entry.meter.isRunning()) {
+    // A restored agent starts with no usage until its next turn: that is unknown, not zero.
+    if ("lastUsage" in info && (info.lastUsage || info.fresh) && !entry.meter.isRunning()) {
       entry.meter.seedUsage(info.lastUsage);
     }
     if (info.status === "running" && !entry.meter.isRunning()) {
@@ -375,9 +426,10 @@ export function createRateTracker(paseo: PaseoApi) {
           latestUsage = null;
         }
       }
-      if (!entry.meter.isRunning()) return;
+      if (!entry.meter.isRunning() || isStaleEnd(entry, turnId)) return;
       const now = Date.now();
       const turnKey = turnId ?? entry.meter.currentTurnId() ?? String(now);
+      markTurnEnded(entry, turnId);
       const row = entry.meter.turnEnded(now, outcome, latestUsage);
       if (outcome === "completed") entry.lastCompletedTurnKey = turnKey;
       syncTicker(entry);

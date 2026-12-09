@@ -10,6 +10,7 @@ export interface UsageLike {
   inputTokens?: number;
   cachedInputTokens?: number;
   outputTokens?: number;
+  contextWindowUsedTokens?: number;
 }
 
 interface TextState {
@@ -20,8 +21,39 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, value));
 }
 
-function isCumulativeProvider(provider: string | null): boolean {
+/**
+ * What a provider's usage numbers count, per Paseo 0.20's adapters:
+ * - `session`: running totals for the whole session (pi and omp poll `getSessionStats()`);
+ * - `call`: the latest model call alone (codex reads `tokenUsage.last`, opencode 1.x each step;
+ *   opencode's 2.x client sends session totals instead, told apart by `looksLikeSessionTotals`);
+ * - `turn`: running totals for the current turn (Claude's result, ACP, plugin providers).
+ */
+export type UsageKind = "session" | "call" | "turn";
+
+export function usageKind(provider: string | null): UsageKind {
+  if (provider === "pi" || provider === "omp") return "session";
+  if (provider === "codex" || provider === "opencode") return "call";
+  return "turn";
+}
+
+/**
+ * A call's tokens fit in the context window it used; totals bigger than the step's context are
+ * the session's (opencode's 2.x client), with a little slack for cache writes left uncounted.
+ */
+export function looksLikeSessionTotals(usage: UsageLike): boolean {
+  const used = usage.contextWindowUsedTokens;
+  if (typeof used !== "number" || !Number.isFinite(used) || used <= 0) return false;
+  const total = count(usage.inputTokens) + count(usage.cachedInputTokens) + count(usage.outputTokens);
+  return total > used * 1.1 + 1_000;
+}
+
+/** Codex counts cached tokens inside its input, as OpenAI does; the others count them apart. */
+function inputIncludesCached(provider: string | null): boolean {
   return provider === "codex";
+}
+
+function count(value: number | undefined): number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 ? value : 0;
 }
 
 function sameUsageTuple(a: UsageLike | null, b: UsageLike): boolean {
@@ -55,7 +87,8 @@ function textGrowth(prev: TextState | undefined, incoming: string): { delta: num
 
 export interface AgentMeter {
   seedUsage(usage: UsageLike | null | undefined): void;
-  setProvider(provider: string | null | undefined): void;
+  /** Stream events name the base provider; hooks may name a profile built on it, so they never override the stream. */
+  setProvider(provider: string | null | undefined, fromStream?: boolean): void;
   setModel(model: string | null | undefined): void;
   setThinking(thinking: string | null | undefined): void;
   turnStarted(at: number, turnId: string | null): boolean;
@@ -78,6 +111,9 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
   let phase: TurnPhase = "idle";
   let turnId: string | null = null;
   let provider: string | null = null;
+  let providerFromStream = false;
+  /** Sticky once seen: this agent's "call" provider actually sends session totals. */
+  let sessionTotals = false;
   let model: string | null = null;
   let thinking: string | null = null;
 
@@ -108,8 +144,10 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
   let toolWaitMs = 0;
 
   const activePermissions = new Set<string>();
-  let userWaitStart: number | null = null;
-  let userWaitMs = 0;
+
+  /** Open while any tool or permission prompt is, so overlapping ones are only taken out once. */
+  let pausedStart: number | null = null;
+  let pausedMs = 0;
 
   const textStates = new Map<string, TextState>();
 
@@ -125,10 +163,18 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
     calibration.set(model, existing === undefined ? ratio : existing * 0.75 + ratio * 0.25);
   }
 
-  function currentWaitMs(at: number): number {
-    const openTool = toolWaitStart !== null ? Math.max(0, at - toolWaitStart) : 0;
-    const openUser = userWaitStart !== null ? Math.max(0, at - userWaitStart) : 0;
-    return toolWaitMs + userWaitMs + openTool + openUser;
+  function currentPausedMs(at: number): number {
+    return pausedMs + (pausedStart !== null ? Math.max(0, at - pausedStart) : 0);
+  }
+
+  function syncPause(at: number): void {
+    const open = activeTools.size > 0 || activePermissions.size > 0;
+    if (open && pausedStart === null) {
+      pausedStart = at;
+    } else if (!open && pausedStart !== null) {
+      pausedMs += Math.max(0, at - pausedStart);
+      pausedStart = null;
+    }
   }
 
   function currentEstimatedTokens(): number {
@@ -137,7 +183,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
   }
 
   function computeLiveTokPerSec(at: number): number | null {
-    if (phase !== "running" || toolWaitStart !== null || userWaitStart !== null || firstTokenAt === null || startedAt === null) {
+    if (phase !== "running" || pausedStart !== null || firstTokenAt === null || startedAt === null) {
       return null;
     }
     if (lastTextAt === null || at - lastTextAt > LIVE_STALE_MS) return 0;
@@ -154,20 +200,27 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
     const hasCoreNumbers = usage.outputTokens !== undefined || usage.inputTokens !== undefined || usage.cachedInputTokens !== undefined;
     if (!hasCoreNumbers) return false;
 
-    const cumulative = isCumulativeProvider(provider);
+    let kind = usageKind(provider);
+    if (kind === "call" && (sessionTotals || looksLikeSessionTotals(usage))) {
+      sessionTotals = true;
+      kind = "session";
+    }
 
     if (!baselineReady) {
-      prevUsageOut = usage.outputTokens ?? 0;
-      prevUsageIn = usage.inputTokens ?? 0;
-      prevUsageCached = usage.cachedInputTokens ?? 0;
-      lastAcceptedUsage = {
-        inputTokens: usage.inputTokens,
-        cachedInputTokens: usage.cachedInputTokens,
-        outputTokens: usage.outputTokens,
-      };
       baselineReady = true;
-      if (phase !== "running") return false;
-      if (cumulative) return false;
+      // Outside a turn, or for session totals, the first numbers seen are the baseline; a call's
+      // or a turn's numbers seen during a turn belong to it.
+      if (phase !== "running" || kind === "session") {
+        prevUsageOut = usage.outputTokens ?? 0;
+        prevUsageIn = usage.inputTokens ?? 0;
+        prevUsageCached = usage.cachedInputTokens ?? 0;
+        lastAcceptedUsage = {
+          inputTokens: usage.inputTokens,
+          cachedInputTokens: usage.cachedInputTokens,
+          outputTokens: usage.outputTokens,
+        };
+        return false;
+      }
     }
 
     if (phase !== "running" && !allowClosedReconcile) return false;
@@ -180,7 +233,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
     let deltaIn = 0;
     let deltaCached = 0;
 
-    if (cumulative) {
+    if (kind === "session") {
       const out = usageDelta(usage.outputTokens, prevUsageOut);
       const inp = usageDelta(usage.inputTokens, prevUsageIn);
       const cached = usageDelta(usage.cachedInputTokens, prevUsageCached);
@@ -190,15 +243,10 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       deltaOut = out.delta;
       deltaIn = inp.delta;
       deltaCached = cached.delta;
-    } else if (turnUsageSnapshot === null) {
-      deltaOut =
-        typeof usage.outputTokens === "number" && Number.isFinite(usage.outputTokens) && usage.outputTokens >= 0 ? usage.outputTokens : 0;
-      deltaIn =
-        typeof usage.inputTokens === "number" && Number.isFinite(usage.inputTokens) && usage.inputTokens >= 0 ? usage.inputTokens : 0;
-      deltaCached =
-        typeof usage.cachedInputTokens === "number" && Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens >= 0
-          ? usage.cachedInputTokens
-          : 0;
+    } else if (kind === "call" || turnUsageSnapshot === null) {
+      deltaOut = count(usage.outputTokens);
+      deltaIn = count(usage.inputTokens);
+      deltaCached = count(usage.cachedInputTokens);
     } else {
       const out = usageDelta(usage.outputTokens, turnUsageSnapshot.outputTokens ?? 0);
       const inp = usageDelta(usage.inputTokens, turnUsageSnapshot.inputTokens ?? 0);
@@ -208,6 +256,12 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       deltaCached = cached.delta;
     }
 
+    if (kind !== "session") {
+      // Kept for every kind, so a provider found to send session totals mid-turn has its baseline.
+      prevUsageOut = count(usage.outputTokens);
+      prevUsageIn = count(usage.inputTokens);
+      prevUsageCached = count(usage.cachedInputTokens);
+    }
     lastAcceptedUsage = {
       inputTokens: usage.inputTokens,
       cachedInputTokens: usage.cachedInputTokens,
@@ -239,22 +293,18 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       toolWaitStart = null;
     }
     activeTools.clear();
-
-    if (userWaitStart !== null) {
-      userWaitMs += Math.max(0, at - userWaitStart);
-      userWaitStart = null;
-    }
     activePermissions.clear();
+    syncPause(at);
   }
 
   function buildRow(at: number): TimelineRow {
     const end = endedAt ?? at;
     const durationMs = startedAt !== null ? Math.max(0, end - startedAt) : 0;
     const totalToolWait = toolWaitMs + (toolWaitStart !== null ? Math.max(0, at - toolWaitStart) : 0);
-    const totalUserWait = userWaitMs + (userWaitStart !== null ? Math.max(0, at - userWaitStart) : 0);
+    const totalPaused = currentPausedMs(at);
 
     const ttftMs = startedAt !== null && firstTokenAt !== null ? Math.max(0, firstTokenAt - startedAt) : null;
-    const netModelMs = Math.max(0, durationMs - totalToolWait - totalUserWait);
+    const netModelMs = Math.max(0, durationMs - totalPaused);
     const decodeMs = ttftMs !== null ? Math.max(0, netModelMs - ttftMs) : netModelMs;
 
     const estimated = exactOutputTokens === 0;
@@ -266,7 +316,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       if (rate <= MAX_PLAUSIBLE_TOK_PER_SEC) tokPerSec = rate;
     }
 
-    const totalInput = turnInputTokens + turnCachedTokens;
+    const totalInput = inputIncludesCached(provider) ? Math.max(turnInputTokens, turnCachedTokens) : turnInputTokens + turnCachedTokens;
     const cacheHitRatio = sawInputUsage && totalInput > 0 ? turnCachedTokens / totalInput : null;
 
     return {
@@ -274,7 +324,8 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       ttftMs,
       decodeMs,
       toolWaitMs: totalToolWait,
-      userWaitMs: totalUserWait,
+      // Permission time outside any tool, so TTFT + decode + tool + this adds up to the duration.
+      userWaitMs: Math.max(0, totalPaused - totalToolWait),
       durationMs,
       outputTokens,
       inputTokens: sawInputUsage ? totalInput : null,
@@ -302,8 +353,10 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       baselineReady = true;
     },
 
-    setProvider(next) {
-      if (next) provider = next;
+    setProvider(next, fromStream = false) {
+      if (!next || (providerFromStream && !fromStream)) return;
+      provider = next;
+      if (fromStream) providerFromStream = true;
     },
 
     setModel(next) {
@@ -342,8 +395,8 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       toolWaitMs = 0;
 
       activePermissions.clear();
-      userWaitStart = null;
-      userWaitMs = 0;
+      pausedStart = null;
+      pausedMs = 0;
 
       textStates.clear();
       return true;
@@ -357,7 +410,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
 
       if (firstTokenAt === null) firstTokenAt = at;
       lastTextAt = at;
-      waitMsAtLastText = currentWaitMs(at);
+      waitMsAtLastText = currentPausedMs(at);
 
       totalChars += delta;
       stepChars += delta;
@@ -369,6 +422,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       if (firstTokenAt === null) firstTokenAt = at;
       activeTools.add(callId);
       if (toolWaitStart === null) toolWaitStart = at;
+      syncPause(at);
     },
 
     toolEnded(at, callId) {
@@ -377,20 +431,18 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
         toolWaitMs += Math.max(0, at - toolWaitStart);
         toolWaitStart = null;
       }
+      syncPause(at);
     },
 
     permissionStarted(at, id) {
       if (phase !== "running" || activePermissions.has(id)) return;
       activePermissions.add(id);
-      if (userWaitStart === null) userWaitStart = at;
+      syncPause(at);
     },
 
     permissionEnded(at, id) {
       if (phase !== "running" || !activePermissions.delete(id)) return;
-      if (activePermissions.size === 0 && userWaitStart !== null) {
-        userWaitMs += Math.max(0, at - userWaitStart);
-        userWaitStart = null;
-      }
+      syncPause(at);
     },
 
     clearOpenWaits(at) {
@@ -402,7 +454,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       const changed = applyUsage(at, usage);
       if (changed && phase === "running" && firstTokenAt !== null) {
         lastTextAt = at;
-        waitMsAtLastText = currentWaitMs(at);
+        waitMsAtLastText = currentPausedMs(at);
       }
     },
 
@@ -433,7 +485,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
         startedAt,
         liveTokPerSec: computeLiveTokPerSec(at),
         tooling: toolWaitStart !== null,
-        waiting: userWaitStart !== null,
+        waiting: activePermissions.size > 0,
       };
     },
 

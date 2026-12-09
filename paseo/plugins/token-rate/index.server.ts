@@ -29,7 +29,7 @@ export default function contribute(server: PluginServerContext) {
   const cleanups = [
     server.addHook("agent.create.after", async ({ agent }, { paseo }) => {
       if (agent.background) return;
-      ensureTracker(paseo).attach(agent.id, { provider: agent.provider, lastUsage: null });
+      ensureTracker(paseo).attach(agent.id, { provider: agent.provider, lastUsage: null, fresh: true });
     }),
     server.addHook("agent.turn.before", async ({ agent, turnId }, { paseo }) => {
       if (agent.background) return;

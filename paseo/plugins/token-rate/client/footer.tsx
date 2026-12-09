@@ -1,5 +1,5 @@
 import { type PluginChatFooterItemProps, useAgent, useSubscription } from "@getpaseo/plugin/client";
-import { useEffect, useLayoutEffect, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useState } from "react";
 import { Platform, Text, View } from "react-native";
 import { formatDuration, formatLiveStatus, formatTimelineDetails } from "../shared/format.ts";
 import { type TurnRate, tokenRateSubscription } from "../shared/rate.ts";
@@ -8,6 +8,11 @@ import { clearInlineLiveStatus, syncInlineLiveStatus } from "./web.ts";
 const PREFILL_TICK_MS = 500;
 const useIsomorphicLayoutEffect = Platform.OS === "web" ? useLayoutEffect : useEffect;
 
+/** The turn's tool time now: the server's figure, plus the time since it arrived while a tool still runs. */
+export function liveToolMs(rate: Pick<TurnRate, "toolWaitMs" | "tooling">, receivedAt: number, now: number): number {
+  return rate.toolWaitMs + (rate.tooling ? Math.max(0, now - receivedAt) : 0);
+}
+
 function quantizePrefillMs(elapsedMs: number): number {
   return Math.floor(Math.max(0, elapsedMs) / PREFILL_TICK_MS) * PREFILL_TICK_MS;
 }
@@ -15,11 +20,16 @@ function quantizePrefillMs(elapsedMs: number): number {
 export function TokenRateChatFooter({ agentId, theme }: PluginChatFooterItemProps) {
   const agentStatus = useAgent(agentId, (agent) => agent.status);
   const [rate, setRate] = useState<TurnRate | null>(null);
+  const [receivedAt, setReceivedAt] = useState(() => Date.now());
   const [now, setNow] = useState(() => Date.now());
   const [localStartAt, setLocalStartAt] = useState<number | null>(null);
   const [completedDuringRun, setCompletedDuringRun] = useState(false);
 
-  useSubscription(tokenRateSubscription, { agentId }, setRate);
+  const receive = useCallback((next: TurnRate) => {
+    setRate(next);
+    setReceivedAt(Date.now());
+  }, []);
+  useSubscription(tokenRateSubscription, { agentId }, receive);
 
   useEffect(() => {
     setRate(null);
@@ -48,13 +58,14 @@ export function TokenRateChatFooter({ agentId, theme }: PluginChatFooterItemProp
 
   const awaitingServer = agentStatus === "running" && !serverRunning && !completedDuringRun;
   const waitingForFirstToken = awaitingServer || (serverRunning && rate.ttftMs === null);
+  const ticking = agentStatus === "running" && (waitingForFirstToken || (serverRunning && rate.tooling));
 
   useEffect(() => {
-    if (!waitingForFirstToken) return;
+    if (!ticking) return;
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), PREFILL_TICK_MS);
     return () => clearInterval(timer);
-  }, [waitingForFirstToken]);
+  }, [ticking]);
 
   const anchorId = `token-rate-anchor-${agentId}`;
   const effectiveStart =
@@ -63,9 +74,11 @@ export function TokenRateChatFooter({ agentId, theme }: PluginChatFooterItemProp
       : (serverRunning ? rate.startedAt : null) ?? localStartAt;
 
   let liveText: string | null = null;
-  if (serverRunning && rate) {
+  // The server can lag an idle agent by a stray event; trust Paseo's own status for what shows.
+  if (serverRunning && rate && agentStatus === "running") {
     const quantizedNow = effectiveStart !== null ? effectiveStart + quantizePrefillMs(now - effectiveStart) : now;
-    liveText = formatLiveStatus({ ...rate, startedAt: effectiveStart }, quantizedNow);
+    const toolWaitMs = rate.tooling ? quantizePrefillMs(liveToolMs(rate, receivedAt, now)) : rate.toolWaitMs;
+    liveText = formatLiveStatus({ ...rate, startedAt: effectiveStart, toolWaitMs }, quantizedNow);
   } else if (awaitingServer && effectiveStart !== null) {
     liveText = `TTFT ${formatDuration(quantizePrefillMs(now - effectiveStart))}`;
   }
