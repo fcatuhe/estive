@@ -8,7 +8,6 @@ What runs inside [Paseo](https://paseo.sh), the app that hosts these pi sessions
 | [`plugins/agent-chime/`](./plugins/agent-chime/OVERVIEW.md) | Paseo app and daemon | Short chimes when a foreground agent finishes a turn or asks for permission, without notification banners. |
 | [`plugins/omarchy-theme/`](./plugins/omarchy-theme/OVERVIEW.md) | Paseo app and daemon | Follows the active Omarchy desktop theme live, preserving each theme's palette with readable contrast. |
 | [`plugins/page-scroll/`](./plugins/page-scroll/OVERVIEW.md) | Paseo app | Page Up and Page Down scroll the agent chat, even while the message box has focus. |
-| [`plugins/tab-width-workaround/`](./plugins/tab-width-workaround/OVERVIEW.md) | Paseo app | Workaround: agent tabs grow to show up to 30 characters of their name instead of stopping at 160 pixels. |
 | [`plugins/usage-pace/`](./plugins/usage-pace/OVERVIEW.md) | Paseo app and daemon | Paseo's own Usage, rebuilt as a plugin, with a pace marker that says whether each limit lasts until it resets. |
 | [`shortcuts/`](./shortcuts/) | CLI / `mise` tasks | Diff, dump, and apply Paseo desktop keyboard shortcut overrides (`../config/paseo/shortcuts.json`) against Paseo's Local Storage. |
 
@@ -24,12 +23,11 @@ mise run paseo:shortcuts:apply   # quit Paseo first, then write config/paseo/sho
 
 ## Workarounds
 
-Two wares only cover a bug that an upstream pull request fixes. Remove each once a release ships its fix.
+One ware only covers a bug that an upstream pull request fixes. Remove it once a release ships its fix.
 
 | Ware | Upstream fix | Remove when |
 |---|---|---|
 | [`../pi-token-refresher/`](../pi-token-refresher/) | [earendil-works/pi#11812](https://github.com/earendil-works/pi/pull/11812) and [#11752](https://github.com/earendil-works/pi/pull/11752), shipped in pi 1.5.1 | Paseo no longer kills pi two seconds after it asks it to stop |
-| [`plugins/tab-width-workaround/`](./plugins/tab-width-workaround/OVERVIEW.md) | [getpaseo/paseo#7385](https://github.com/getpaseo/paseo/pull/7385), open, tracked in [#7393](https://github.com/getpaseo/paseo/issues/7393) | a Paseo release sizes tabs to their labels |
 
 ## Install a plugin
 

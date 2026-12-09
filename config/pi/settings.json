@@ -1,11 +1,6 @@
 {
   "packages": [
-    {
-      "source": "~/fcode/estive",
-      "extensions": [
-        "-extensions/tab-title/index.ts"
-      ]
-    }
+    "~/fcode/estive"
   ],
   "defaultProvider": "anthropic",
   "defaultModel": "claude-opus-5-5",

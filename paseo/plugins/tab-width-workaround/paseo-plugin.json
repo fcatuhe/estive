@@ -1,8 +1,0 @@
-{
-  "id": "tab-width-workaround",
-  "requirements": {
-    "paseo": ">=0.15.0"
-  },
-  "name": "Tab width workaround",
-  "description": "Agent tabs grow to show up to 30 characters of their name instead of stopping at 160 pixels"
-}
