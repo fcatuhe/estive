@@ -4,6 +4,7 @@ import {
   chatForFocus,
   covers,
   type FocusScope,
+  isAtBottom,
   pageStep,
   separatorOffset,
   separatorOffsets,
@@ -159,6 +160,15 @@ test("hides an overlay that sits over the chat", () => {
 test("keeps what only touches the edge of the chat", () => {
   assert.equal(covers({ top: 900, right: 800, bottom: 1000, left: 0 }, chatBox), false);
   assert.equal(covers({ top: 0, right: 800, bottom: 100.5, left: 0 }, chatBox), false);
+});
+
+test("detects when the chat is on its last page", () => {
+  assert.equal(isAtBottom({ viewportHeight: 800, scrollTop: 4200, scrollHeight: 5000 }), true);
+  assert.equal(isAtBottom({ viewportHeight: 800, scrollTop: 4198.5, scrollHeight: 5000 }), true);
+  assert.equal(isAtBottom({ viewportHeight: 800, scrollTop: 0, scrollHeight: 600 }), true);
+  assert.equal(isAtBottom({ viewportHeight: 800, scrollTop: 4100, scrollHeight: 5000 }), false);
+  assert.deepEqual(separatorOffsets({ viewportHeight: 800, scrollTop: 0, scrollHeight: 600, scrolled: 0, up: true }), []);
+  assert.deepEqual(separatorOffsets({ viewportHeight: 800, scrollTop: 4198.5, scrollHeight: 5000, scrolled: 300, up: false }), [452, 48]);
 });
 
 test("pages no chat from a message box outside its pane", () => {

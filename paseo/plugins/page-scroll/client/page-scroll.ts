@@ -77,10 +77,17 @@ export function separatorOffset(viewportHeight: number, up: boolean): number {
   return up ? overlap / 2 : viewportHeight - overlap / 2;
 }
 
-export interface PageTurn {
+export interface ScrollBounds {
   viewportHeight: number;
   scrollTop: number;
   scrollHeight: number;
+}
+
+export function isAtBottom({ viewportHeight, scrollTop, scrollHeight }: ScrollBounds): boolean {
+  return scrollTop + viewportHeight >= scrollHeight - 2;
+}
+
+export interface PageTurn extends ScrollBounds {
   scrolled: number;
   up: boolean;
 }
@@ -89,6 +96,6 @@ export function separatorOffsets({ viewportHeight, scrollTop, scrollHeight, scro
   const offsets: number[] = [];
   if (scrolled !== 0) offsets.push(separatorOffset(viewportHeight, up) - scrolled);
   if (scrollTop > 0) offsets.push(separatorOffset(viewportHeight, true));
-  if (scrollTop + viewportHeight < scrollHeight - 1) offsets.push(separatorOffset(viewportHeight, false));
+  if (!isAtBottom({ viewportHeight, scrollTop, scrollHeight })) offsets.push(separatorOffset(viewportHeight, false));
   return offsets.filter((offset, index) => offsets.findIndex((other) => Math.abs(other - offset) < 2) === index);
 }

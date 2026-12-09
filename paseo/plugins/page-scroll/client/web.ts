@@ -1,5 +1,5 @@
 import { Platform } from "react-native";
-import { chatForFocus, covers, type FocusScope, pageStep, separatorOffsets, type TreeNode } from "./page-scroll.ts";
+import { chatForFocus, covers, type FocusScope, isAtBottom, pageStep, separatorOffsets, type TreeNode } from "./page-scroll.ts";
 
 const CHAT_SCROLLER = '[data-testid="agent-chat-scroll"]';
 const COMPOSER = '[data-testid="message-input-root"]';
@@ -46,6 +46,8 @@ interface SeparatorState {
 }
 
 let separators: SeparatorState | null = null;
+let keyboardMode = false;
+let overlayScrollCleanup: (() => void) | null = null;
 
 export function listenForPageKeys(): () => void {
   if (Platform.OS !== "web") return () => {};
@@ -62,6 +64,7 @@ export function listenForPageKeys(): () => void {
     window.removeEventListener("pointermove", enterMouseMode, true);
     window.removeEventListener("wheel", enterMouseMode, true);
     document.documentElement.removeAttribute(KEYBOARD_MODE);
+    keyboardMode = false;
     showOverlays();
     style.remove();
     removeSeparators();
@@ -70,15 +73,21 @@ export function listenForPageKeys(): () => void {
 
 function enterKeyboardMode(event: KeyboardEvent) {
   if (!event.isTrusted) return;
-  document.documentElement.setAttribute(KEYBOARD_MODE, "");
+  if (!keyboardMode) {
+    document.documentElement.setAttribute(KEYBOARD_MODE, "");
+    keyboardMode = true;
+  }
   if (!scrollChatByPage(event)) removeSeparators();
 }
 
 function enterMouseMode(event: PointerEvent | WheelEvent) {
   if (event.type === "pointermove" && event.movementX === 0 && event.movementY === 0) return;
-  document.documentElement.removeAttribute(KEYBOARD_MODE);
-  showOverlays();
-  if (event.type === "wheel") removeSeparators();
+  if (keyboardMode) {
+    document.documentElement.removeAttribute(KEYBOARD_MODE);
+    keyboardMode = false;
+  }
+  if (overlayScrollCleanup) showOverlays();
+  if (event.type === "wheel" && separators) removeSeparators();
 }
 
 function scrollChatByPage(event: KeyboardEvent): boolean {
@@ -95,8 +104,8 @@ function scrollChatByPage(event: KeyboardEvent): boolean {
   // INFO: fc 25oct26 Paseo snaps the chat back to the bottom unless its own PageUp listener sees the key first
   if (up) chat.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
   const scrollTopBefore = chat.scrollTop;
-  chat.scrollBy({ top: (up ? -1 : 1) * pageStep(chat.clientHeight) });
-  hideOverlays(chat);
+  chat.scrollBy({ top: (up ? -1 : 1) * pageStep(chat.clientHeight), behavior: "instant" });
+  syncOverlays(chat);
 
   removeSeparators();
   const { clientHeight: viewportHeight, scrollTop, scrollHeight } = chat;
@@ -131,6 +140,18 @@ function focusScope(): FocusScope<HTMLElement> {
   };
 }
 
+function chatIsAtBottom(chat: HTMLElement): boolean {
+  return isAtBottom({ viewportHeight: chat.clientHeight, scrollTop: chat.scrollTop, scrollHeight: chat.scrollHeight });
+}
+
+function syncOverlays(chat: HTMLElement) {
+  if (chatIsAtBottom(chat)) {
+    showOverlays();
+  } else {
+    hideOverlays(chat);
+  }
+}
+
 // INFO: fc 15nov26 Paseo draws its overlays after the chat in the DOM, so only later siblings that cover it are hidden, never backgrounds drawn before it
 function hideOverlays(chat: HTMLElement) {
   const chatBox = chat.getBoundingClientRect();
@@ -141,9 +162,18 @@ function hideOverlays(chat: HTMLElement) {
       if (covers(sibling.getBoundingClientRect(), chatBox)) sibling.setAttribute(HIDDEN_OVERLAY, "");
     }
   }
+  if (!overlayScrollCleanup) {
+    const onScroll = () => {
+      if (chatIsAtBottom(chat)) showOverlays();
+    };
+    chat.addEventListener("scroll", onScroll, { passive: true });
+    overlayScrollCleanup = () => chat.removeEventListener("scroll", onScroll);
+  }
 }
 
 function showOverlays() {
+  overlayScrollCleanup?.();
+  overlayScrollCleanup = null;
   for (const overlay of document.querySelectorAll(`[${HIDDEN_OVERLAY}]`)) overlay.removeAttribute(HIDDEN_OVERLAY);
 }
 
@@ -159,7 +189,7 @@ function showSeparators(chat: HTMLElement, offsets: number[]) {
   if (lines.length === 0) return;
   const schedule = () => {
     if (!separators || separators.frame) return;
-    separators.frame = requestAnimationFrame(updateAnchors);
+    separators.frame = requestAnimationFrame(() => updateAnchors(true));
   };
   const resizes = new ResizeObserver(schedule);
   resizes.observe(chat);
@@ -176,7 +206,7 @@ function showSeparators(chat: HTMLElement, offsets: number[]) {
       mutations.disconnect();
     },
   };
-  updateAnchors();
+  updateAnchors(false);
 }
 
 function drawSeparator(chat: HTMLElement, chatRect: DOMRect, edgeY: number): Separator | undefined {
@@ -209,12 +239,14 @@ function betweenTextLines(chatRect: DOMRect, y: number): number {
   return y;
 }
 
-function updateAnchors() {
+function updateAnchors(resyncOverlays: boolean) {
   if (!separators) return;
   separators.frame = 0;
   const { chat, lines } = separators;
   if (!chat.isConnected) return removeSeparators();
-  if (document.documentElement.hasAttribute(KEYBOARD_MODE)) hideOverlays(chat);
+  if (resyncOverlays && overlayScrollCleanup && keyboardMode) {
+    syncOverlays(chat);
+  }
 
   const chatTop = chat.getBoundingClientRect().top;
   for (const { anchor, offset, line } of lines) {
