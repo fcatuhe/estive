@@ -433,6 +433,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       if (phase !== "running") return null;
       if (usage) applyUsage(at, usage);
       closeOpenWaits(at);
+      textStates.clear();
       endedAt = at;
       phase = outcome;
 

@@ -3,6 +3,7 @@ import { Platform } from "react-native";
 interface DomElement {
   id: string;
   tagName: string;
+  isConnected: boolean;
   textContent: string | null;
   title: string;
   parentElement: DomElement | null;
@@ -48,6 +49,8 @@ interface LiveMount {
   text: string | null;
   tooltip: string;
   badge: DomElement | null;
+  row: DomElement | null;
+  elapsed: DomElement | null;
   observer: DomObserver | null;
   observedRoot: DomElement | null;
 }
@@ -135,9 +138,18 @@ function applyLiveMount(anchorId: string, state: LiveMount, g: WebGlobals): void
   if (!state.text) {
     state.badge?.remove();
     state.badge = null;
+    state.row = null;
+    state.elapsed = null;
     state.observer?.disconnect();
     state.observer = null;
     state.observedRoot = null;
+    return;
+  }
+
+  if (state.badge?.isConnected && state.row?.isConnected && (!state.elapsed || state.badge.nextElementSibling === state.elapsed)) {
+    const label = state.elapsed ? `${state.text} ·` : state.text;
+    if (state.badge.textContent !== label) state.badge.textContent = label;
+    if (state.badge.title !== state.tooltip) state.badge.title = state.tooltip;
     return;
   }
 
@@ -154,7 +166,15 @@ function applyLiveMount(anchorId: string, state: LiveMount, g: WebGlobals): void
     if (g.MutationObserver) {
       const obs = new g.MutationObserver(() => {
         const current = liveMounts.get(anchorId);
-        if (current) applyLiveMount(anchorId, current, g);
+        if (!current) return;
+        if (
+          current.badge?.isConnected &&
+          current.row?.isConnected &&
+          (!current.elapsed || current.badge.nextElementSibling === current.elapsed)
+        ) {
+          return;
+        }
+        applyLiveMount(anchorId, current, g);
       });
       obs.observe(root, { childList: true, subtree: true });
       state.observer = obs;
@@ -179,8 +199,8 @@ function applyLiveMount(anchorId: string, state: LiveMount, g: WebGlobals): void
   if (badge.title !== state.tooltip) badge.title = state.tooltip;
 
   if (elapsed) {
-    alignTrailingDotGap(badge, row, g);
     if (badge.parentElement !== row || badge.nextElementSibling !== elapsed) {
+      alignTrailingDotGap(badge, row, g);
       row.insertBefore(badge, elapsed);
     }
   } else {
@@ -190,6 +210,8 @@ function applyLiveMount(anchorId: string, state: LiveMount, g: WebGlobals): void
     }
   }
   state.badge = badge;
+  state.row = row;
+  state.elapsed = elapsed;
 }
 
 function applyDoneMount(anchorId: string, state: DoneMount, g: WebGlobals): boolean {
@@ -239,7 +261,7 @@ export function syncInlineLiveStatus(anchorId: string, text: string | null, tool
   let state = liveMounts.get(anchorId);
   if (!state) {
     if (!text) return;
-    state = { text, tooltip, badge: null, observer: null, observedRoot: null };
+    state = { text, tooltip, badge: null, row: null, elapsed: null, observer: null, observedRoot: null };
     liveMounts.set(anchorId, state);
   } else {
     state.text = text;
