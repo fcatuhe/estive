@@ -8,10 +8,12 @@ import {
   acknowledgeDeferredRefresh,
   applyPushedReport,
   legacyToUsageEntries,
+  isHostRouteError,
   markUsageRefreshFailure,
   nextUsagePollDelayMs,
   replaceReport,
   resolveUsageRefresh,
+  resolveUsageSetting,
   resolveUsageView,
   settleReports,
   type UsageRefresh,
@@ -32,8 +34,12 @@ function settingKey(serverId: string) {
   return ["usage-pace", serverId, "setting"] as const;
 }
 
-function isHostNotLinked(error: unknown): boolean {
-  return error instanceof Error && error.message.includes("HOST_NOT_LINKED");
+/**
+ * Reads a peer host's reports over the app's own connection. The SDK only offers the legacy usage
+ * list, which reads the host's cache: it has no refresh option, so refreshes there re-read the cache.
+ */
+async function listClientUsage(serverId: string): Promise<UsageEntry[]> {
+  return legacyToUsageEntries(await getPaseoClient(serverId).providers.listUsage());
 }
 
 function useTargetHost(serverId: string | null) {
@@ -82,9 +88,10 @@ export function useUsageSetting(serverId: string | null) {
   });
   const { mutate } = mutation;
   const turnOn = useCallback(() => mutate(true), [mutate]);
+  const { enabled, ready } = resolveUsageSetting(query);
   return {
-    enabled: query.data === true,
-    ready: query.isSuccess,
+    enabled,
+    ready,
     error: query.error ?? mutation.error,
     setEnabled: mutate,
     turnOn,
@@ -150,16 +157,18 @@ function useListHostReports() {
     async (serverId: string, refresh: boolean): Promise<UsageEntry[]> => {
       const key = reportsKey(serverId);
       const attempted = queryClient.getQueryData<UsageEntry[]>(key) ?? [];
+      const isOwnHost = serverId === ownHost.id;
       try {
-        const rpcInput = serverId === ownHost.id ? { refresh } : { refresh, serverId };
-        const { entries } = await list(rpcInput);
+        let entries: UsageEntry[];
+        try {
+          entries = (await list(isOwnHost ? { refresh } : { refresh, serverId })).entries;
+        } catch (error) {
+          if (isOwnHost || !isHostRouteError(error)) throw error;
+          return settleReports(queryClient.getQueryData<UsageEntry[]>(key), await listClientUsage(serverId));
+        }
         const normalized = refresh ? entries.map(acknowledgeDeferredRefresh) : entries;
         return settleReports(queryClient.getQueryData<UsageEntry[]>(key), normalized);
       } catch (error) {
-        if (serverId !== ownHost.id && isHostNotLinked(error)) {
-          const remoteEntries = legacyToUsageEntries(await getPaseoClient(serverId).providers.listUsage());
-          return settleReports(queryClient.getQueryData<UsageEntry[]>(key), remoteEntries);
-        }
         const { dataUpdatedAt } = queryClient.getQueryState(key) ?? {};
         queryClient.setQueryData<UsageEntry[]>(key, (current) => markUsageRefreshFailure(current, attempted), {
           updatedAt: dataUpdatedAt,
@@ -188,8 +197,9 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: { serverId
   settled: boolean;
 } {
   const setting = useUsageSetting(serverId);
-  const query = useReportsQuery({ serverId, enabled: setting.enabled, poll: shouldPoll });
-  useLiveUsageReports(serverId, setting.enabled);
+  const usageOn = setting.ready && setting.enabled;
+  const query = useReportsQuery({ serverId, enabled: usageOn, poll: shouldPoll });
+  useLiveUsageReports(serverId, usageOn);
   if (serverId === null || !setting.ready) {
     return { reports: NO_REPORTS, settled: serverId === null };
   }
@@ -204,8 +214,9 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: { serverId
 export function useHostUsage(serverId: string): { view: UsageView; refresh: () => void } {
   const { isConnected, label: hostLabel } = useTargetHost(serverId);
   const setting = useUsageSetting(serverId);
-  const query = useReportsQuery({ serverId, enabled: isConnected && setting.enabled, poll: false });
-  useLiveUsageReports(serverId, isConnected && setting.enabled);
+  const usageOn = isConnected && setting.ready && setting.enabled;
+  const query = useReportsQuery({ serverId, enabled: usageOn, poll: false });
+  useLiveUsageReports(serverId, usageOn);
   const fetchReports = useListHostReports();
   const queryClient = useQueryClient();
   const refreshAll = useMutation({
@@ -235,18 +246,23 @@ export function useReportRefresh(serverId: string, entry: UsageEntry): { refresh
       try {
         return (await read(rpcInput)).entry;
       } catch (error) {
-        if (serverId !== ownHost.id && isHostNotLinked(error)) {
-          const all = legacyToUsageEntries(await getPaseoClient(serverId).providers.listUsage());
+        if (serverId !== ownHost.id && isHostRouteError(error)) {
+          const all = await listClientUsage(serverId);
           return all.find((item) => item.id === attempted.id) ?? null;
         }
         throw error;
       }
     },
     onSuccess: (refreshed, attempted) => {
+      const key = reportsKey(serverId);
+      if (!refreshed && serverId !== ownHost.id) {
+        // A peer's CLI and SDK paths name reports differently, so a miss there may only mean the
+        // card came from the other path: re-read the list rather than drop the card.
+        void queryClient.invalidateQueries({ queryKey: key });
+        return;
+      }
       const next = refreshed ? acknowledgeDeferredRefresh(refreshed) : null;
-      queryClient.setQueryData<UsageEntry[]>(reportsKey(serverId), (reports) =>
-        reports ? replaceReport(reports, attempted.id, next) : reports,
-      );
+      queryClient.setQueryData<UsageEntry[]>(key, (reports) => (reports ? replaceReport(reports, attempted.id, next) : reports));
     },
     onError: (_error, attempted) => {
       const key = reportsKey(serverId);

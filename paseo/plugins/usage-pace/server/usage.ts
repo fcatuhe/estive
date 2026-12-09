@@ -3,13 +3,21 @@ import { promisify } from "node:util";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { type listUsage, type readReport, type UsageEntry, usageEntries, usageEntry } from "../shared/usage.ts";
+import { CliError, cliHostArgs, inspectArgs, parseCliError, remoteCliError } from "./host-target.ts";
 
 const run = promisify(execFile);
 
 export const ANTIGRAVITY_REFRESH_TTL_MS = 15 * 60_000;
 
-const inFlightAntigravity = new Map<string, Promise<UsageEntry | null>>();
+const inFlightInspect = new Map<string, Promise<UsageEntry>>();
 const antigravityCooldown = new Map<string, number>();
+/**
+ * How long one RPC may spend in the CLI. Paseo gives a plugin RPC 30 s; stopping before that lets
+ * a slow peer surface as a routing error the app can fall back from, not an RPC timeout.
+ */
+const RPC_BUDGET_MS = 25_000;
+/** Too little time left for an automatic Antigravity refresh to finish. */
+const MIN_REFRESH_MS = 3_000;
 
 /**
  * Antigravity registers as `refresh: "manual"` in Paseo, so it never auto-updates on its own.
@@ -37,13 +45,21 @@ export async function listReports(
   { refresh, serverId }: RpcInput<typeof listUsage>,
   { paseo: api }: PluginHandlerContext,
 ): Promise<RpcOutput<typeof listUsage>> {
+  const deadline = Date.now() + RPC_BUDGET_MS;
   const hostArgs = await hostCliArgs(serverId, api);
   const hostKey = serverId ?? "local";
   if (refresh) clearHostCooldowns(hostKey);
-  const stdout = await paseo([...hostArgs, "usage", "--json", ...(refresh ? ["--refresh"] : [])]);
+  let stdout: string;
+  try {
+    stdout = await paseo([...hostArgs, "usage", "--json", ...(refresh ? ["--refresh"] : [])], deadline - Date.now());
+  } catch (error) {
+    throw remoteCliError(error, hostArgs);
+  }
   const entries = usageEntries.parse(JSON.parse(stdout));
   if (refresh) return { entries };
-  const refreshed = await refreshStaleAntigravity(entries, hostArgs, hostKey);
+  const remaining = deadline - Date.now();
+  if (remaining < MIN_REFRESH_MS) return { entries };
+  const refreshed = await refreshStaleAntigravity(entries, hostArgs, hostKey, remaining);
   return { entries: refreshed };
 }
 
@@ -53,34 +69,44 @@ export async function refreshReport(
 ): Promise<RpcOutput<typeof readReport>> {
   const hostArgs = await hostCliArgs(serverId, api);
   const hostKey = serverId ?? "local";
-  antigravityCooldown.delete(`${hostKey}:${id}`);
+  const key = `${hostKey}:${id}`;
+  antigravityCooldown.delete(key);
   try {
-    const stdout = await paseo([...hostArgs, "usage", "inspect", id, "--refresh", "--json"]);
-    return { entry: usageEntry.parse(JSON.parse(stdout)) };
+    return { entry: await deduplicatedInspect(key, hostArgs, id, RPC_BUDGET_MS) };
   } catch (error) {
     if (error instanceof CliError && error.code === "REPORT_NOT_FOUND") return { entry: null };
-    throw error;
+    throw remoteCliError(error, hostArgs);
   }
 }
 
-async function refreshStaleAntigravity(entries: UsageEntry[], hostArgs: string[], hostKey: string): Promise<UsageEntry[]> {
+async function refreshStaleAntigravity(
+  entries: UsageEntry[],
+  hostArgs: string[],
+  hostKey: string,
+  timeoutMs: number,
+): Promise<UsageEntry[]> {
   const now = Date.now();
   return Promise.all(
     entries.map(async (entry) => {
       const key = `${hostKey}:${entry.id}`;
       if (!shouldAutoRefreshAntigravity(entry, now, antigravityCooldown.get(key) ?? 0)) return entry;
-      const updated = await deduplicatedInspect(key, hostArgs, entry.id);
+      const updated = await deduplicatedInspect(key, hostArgs, entry.id, timeoutMs).catch(() => null);
       return updated ?? entry;
     }),
   );
 }
 
-function deduplicatedInspect(key: string, hostArgs: string[], id: string): Promise<UsageEntry | null> {
-  const existing = inFlightAntigravity.get(key);
+/**
+ * Refreshes one report, joining a refresh of the same report already in flight (an automatic
+ * Antigravity refresh and a manual card refresh share one CLI call). Records the Antigravity
+ * backoff and rejects on failure.
+ */
+function deduplicatedInspect(key: string, hostArgs: string[], id: string, timeoutMs: number): Promise<UsageEntry> {
+  const existing = inFlightInspect.get(key);
   if (existing) return existing;
   const pending = (async () => {
     try {
-      const stdout = await paseo([...hostArgs, "usage", "inspect", id, "--refresh", "--json"]);
+      const stdout = await paseo(inspectArgs(hostArgs, id), timeoutMs);
       const updated = usageEntry.parse(JSON.parse(stdout));
       if (updated.report.status === "available") {
         antigravityCooldown.delete(key);
@@ -90,14 +116,14 @@ function deduplicatedInspect(key: string, hostArgs: string[], id: string): Promi
         antigravityCooldown.set(key, Number.isFinite(retryAt) ? Math.max(floor, retryAt) : floor);
       }
       return updated;
-    } catch {
+    } catch (error) {
       antigravityCooldown.set(key, Date.now() + ANTIGRAVITY_REFRESH_TTL_MS);
-      return null;
+      throw error;
     } finally {
-      inFlightAntigravity.delete(key);
+      inFlightInspect.delete(key);
     }
   })();
-  inFlightAntigravity.set(key, pending);
+  inFlightInspect.set(key, pending);
   return pending;
 }
 
@@ -110,44 +136,19 @@ function clearHostCooldowns(hostKey: string): void {
 
 async function hostCliArgs(serverId: string | undefined, api: PluginHandlerContext["paseo"]): Promise<string[]> {
   if (!serverId) return [];
-  const directory = await api.hosts.list();
-  if (directory.self.serverId === serverId) return [];
-  const remote = directory.hosts.find((host) => host.serverId === serverId);
-  if (!remote) throw new CliError("HOST_NOT_LINKED: Host is not linked to this daemon.", "HOST_NOT_LINKED");
-  if (remote.status !== "online" || !remote.targetDescription) {
-    throw new CliError(`Host ${remote.label ?? serverId} is offline.`, "HOST_OFFLINE");
-  }
-  return ["--host", remote.targetDescription];
+  return cliHostArgs(await api.hosts.list(), serverId);
 }
 
-class CliError extends Error {
-  readonly code: string | undefined;
-
-  constructor(message: string, code: string | undefined) {
-    super(message);
-    this.code = code;
-  }
-}
-
-async function paseo(args: string[]): Promise<string> {
+async function paseo(args: string[], timeoutMs: number): Promise<string> {
   const cli = process.env.PASEO_CLI ?? "paseo";
   try {
-    const { stdout } = await run(cli, args, { timeout: 60_000, maxBuffer: 16 * 1024 * 1024 });
+    const { stdout } = await run(cli, args, { timeout: Math.max(1_000, timeoutMs), maxBuffer: 16 * 1024 * 1024 });
     return stdout;
   } catch (error) {
-    const reported = cliError(error);
+    // `--json` errors go to stderr with a non-zero exit; older CLIs printed them on stdout.
+    const output = (stream: "stdout" | "stderr") => (error instanceof Error && stream in error ? Reflect.get(error, stream) : null);
+    const reported = parseCliError(output("stderr")) ?? parseCliError(output("stdout"));
     if (reported) throw new CliError(reported.message, reported.code);
     throw error;
   }
-}
-
-function cliError(error: unknown): { message: string; code?: string } | null {
-  const stdout = error instanceof Error && "stdout" in error ? error.stdout : null;
-  if (typeof stdout !== "string" || !stdout.trim().startsWith("{")) return null;
-  const parsed: unknown = JSON.parse(stdout);
-  const body = typeof parsed === "object" && parsed !== null ? Reflect.get(parsed, "error") : null;
-  const message = typeof body === "object" && body !== null ? Reflect.get(body, "message") : null;
-  if (typeof message !== "string") return null;
-  const code = Reflect.get(body, "code");
-  return { message, code: typeof code === "string" ? code : undefined };
 }

@@ -207,6 +207,25 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/**
+ * Whether the daemon could not reach a peer host through its CLI (not linked, offline, a relay or
+ * SSH target it cannot dial, or a connection failure there), so the app should read that host's
+ * usage over its own connection instead.
+ */
+export function isHostRouteError(error: unknown): boolean {
+  const message = errorMessage(error);
+  return /\bHOST_[A-Z_]+\b/.test(message) || message.includes("invalid_connection");
+}
+
+/**
+ * The host's `usage.enabled` setting as the queries use it. Derived from the data rather than the
+ * query status, because a failed refetch keeps the last value but leaves react-query in `error`.
+ * A setting that could not be read counts as on and settled, so reports still load.
+ */
+export function resolveUsageSetting(query: { data: boolean | undefined; isError: boolean }): { enabled: boolean; ready: boolean } {
+  return { enabled: query.data !== false, ready: query.data !== undefined || query.isError };
+}
+
 export interface UsageHost {
   serverId: string;
   label: string;
