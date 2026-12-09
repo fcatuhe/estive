@@ -4,13 +4,14 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test extensions/*/test.ts extensions/policies/*/test.ts skills/*/test.ts paseo/extensions/*/test.ts paseo/plugins/*/test/*.test.ts lib/test.ts pi-token-refresher/test.ts",
+    "test": "node --test extensions/*/test.ts extensions/policies/*/test.ts skills/*/test.ts paseo/extensions/*/test.ts paseo/plugins/*/test/*.test.ts paseo/shortcuts/test.ts lib/test.ts pi-token-refresher/test.ts",
     "format": "biome format --write ."
   },
   "dependencies": {
     "@mixmark-io/domino": "^2.2.0",
     "@ogulcancelik/pi-codex-subagents": "^0.3.5",
     "@ogulcancelik/pi-herdr-worktree-jump": "^0.1.0",
+    "classic-level": "^3.0.0",
     "turndown": "^7.2.5",
     "turndown-plugin-gfm": "^1.0.2"
   },

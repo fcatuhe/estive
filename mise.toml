@@ -36,3 +36,15 @@ if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>
   systemctl --user enable --now pi-token-refresher.timer
 fi
 """
+
+[tasks."paseo:shortcuts:diff"]
+description = "Show the diff between Paseo's live keyboard shortcut overrides and config/paseo/shortcuts.json"
+run = "node paseo/shortcuts/cli.ts diff"
+
+[tasks."paseo:shortcuts:dump"]
+description = "Snapshot Paseo's live keyboard shortcut overrides into config/paseo/shortcuts.json"
+run = "node paseo/shortcuts/cli.ts dump"
+
+[tasks."paseo:shortcuts:apply"]
+description = "Write config/paseo/shortcuts.json into Paseo's Local Storage, effective at next launch"
+run = "node paseo/shortcuts/cli.ts apply"

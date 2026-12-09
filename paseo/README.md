@@ -8,6 +8,17 @@ What runs inside [Paseo](https://paseo.sh), the app that hosts these pi sessions
 | [`plugins/page-scroll/`](./plugins/page-scroll/OVERVIEW.md) | Paseo app | Page Up and Page Down scroll the agent chat, even while the message box has focus. |
 | [`plugins/tab-width-workaround/`](./plugins/tab-width-workaround/OVERVIEW.md) | Paseo app | Workaround: agent tabs grow to show up to 30 characters of their name instead of stopping at 160 pixels. |
 | [`plugins/usage-pace/`](./plugins/usage-pace/OVERVIEW.md) | Paseo app and daemon | Paseo's own Usage, rebuilt as a plugin, with a pace marker that says whether each limit lasts until it resets. |
+| [`shortcuts/`](./shortcuts/) | CLI / `mise` tasks | Diff, dump, and apply Paseo desktop keyboard shortcut overrides (`../config/paseo/shortcuts.json`) against Paseo's Local Storage. |
+
+## Keyboard shortcuts
+
+Paseo saves Settings → Shortcuts overrides in Electron's Local Storage (`@paseo:keyboard-shortcut-overrides`), outside `~/.paseo/config.json`. The tracked diff lives in [`../config/paseo/shortcuts.json`](../config/paseo/shortcuts.json):
+
+```bash
+mise run paseo:shortcuts:diff    # compare Paseo's live overrides against estive (works while Paseo is open)
+mise run paseo:shortcuts:dump    # snapshot Paseo's live overrides into config/paseo/shortcuts.json
+mise run paseo:shortcuts:apply   # quit Paseo first, then write config/paseo/shortcuts.json into Paseo
+```
 
 ## Workarounds
 
