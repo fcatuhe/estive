@@ -108,10 +108,11 @@ function showSeparators(chat: HTMLElement, offsets: number[]) {
   if (!viewport) return;
   const chatRect = chat.getBoundingClientRect();
   const lines = offsets.flatMap((offset) => {
-    const separator = drawSeparator(chat, chatRect.left + chat.clientWidth / 2, chatRect.top + offset);
+    const separator = drawSeparator(chat, chatRect, chatRect.top + offset);
     if (separator) viewport.append(separator.line);
     return separator ? [separator] : [];
   });
+  if (lines.length === 0) return;
   const schedule = () => {
     if (!separators || separators.frame) return;
     separators.frame = requestAnimationFrame(updateAnchors);
@@ -134,10 +135,10 @@ function showSeparators(chat: HTMLElement, offsets: number[]) {
   updateAnchors();
 }
 
-function drawSeparator(chat: HTMLElement, x: number, edgeY: number): Separator | undefined {
-  const y = betweenTextLines(x, edgeY);
-  const anchor = document.elementsFromPoint(x, y).find((element) => element !== chat && chat.contains(element)) ?? chat.firstElementChild;
+function drawSeparator(chat: HTMLElement, chatRect: DOMRect, edgeY: number): Separator | undefined {
+  const anchor = chat.firstElementChild;
   if (!anchor) return;
+  const y = betweenTextLines(chatRect, edgeY);
 
   const line = document.createElement("div");
   line.setAttribute("aria-hidden", "true");
@@ -145,19 +146,23 @@ function drawSeparator(chat: HTMLElement, x: number, edgeY: number): Separator |
   Object.assign(line.style, {
     position: "absolute",
     left: `${SEPARATOR_INSET}px`,
-    width: `${chat.clientWidth - 2 * SEPARATOR_INSET}px`,
-    borderTop: "1px dashed",
-    color: getComputedStyle(anchor).color,
-    opacity: "0.5",
+    right: `${SEPARATOR_INSET}px`,
+    borderTop: "1px dashed var(--colors-foreground-muted, currentColor)",
+    opacity: "0.7",
+    zIndex: "1",
     pointerEvents: "none",
   });
   return { anchor, offset: y - anchor.getBoundingClientRect().top, line };
 }
 
-function betweenTextLines(x: number, y: number): number {
-  const textLine = document.caretPositionFromPoint(x, y)?.getClientRect();
-  if (!textLine || y < textLine.top || y > textLine.bottom) return y;
-  return y - textLine.top < textLine.bottom - y ? textLine.top - 1 : textLine.bottom + 1;
+function betweenTextLines(chatRect: DOMRect, y: number): number {
+  for (const ratio of [0.35, 0.5, 0.25]) {
+    const x = chatRect.left + chatRect.width * ratio;
+    const textLine = document.caretPositionFromPoint(x, y)?.getClientRect();
+    if (!textLine || y < textLine.top || y > textLine.bottom) continue;
+    return y - textLine.top < textLine.bottom - y ? textLine.top - 1 : textLine.bottom + 1;
+  }
+  return y;
 }
 
 function updateAnchors() {

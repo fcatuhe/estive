@@ -4,4 +4,4 @@ Each page shares about two lines with the one before. After a page key, a dashed
 
 The keys keep their own meaning in terminals and code editors, and with Shift, Ctrl, Alt or Cmd held. In the message box, they no longer move the cursor. The plugin does nothing on iOS and Android.
 
-The plugin finds the chat and the jump-to-bottom button through Paseo's `agent-chat-scroll` and `scroll-to-bottom-button` test IDs. It finds the other overlays as the elements Paseo puts after the chat in the page that cover it, and leaves alone the one that holds the focus. None of this is a public plugin API, so a Paseo update can break it.
+The plugin finds the chat, the jump-to-bottom button, the prompt outline and the scrollbar through Paseo's `agent-chat-scroll`, `scroll-to-bottom-button`, `chat-outline-rail` and `workspace-overlay-scrollbar` test IDs. It finds the other overlays as the elements Paseo puts after the chat in the page that cover it, and leaves alone the one that holds the focus. None of this is a public plugin API, so a Paseo update can break it.
