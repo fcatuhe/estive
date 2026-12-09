@@ -1,0 +1,38 @@
+[settings]
+experimental = true
+
+[dotfiles]
+# Shared skills for every agent; symlink-each keeps Paseo's own paseo* skills in ~/.agents/skills intact
+"~/.agents/skills" = { source = "skills", mode = "symlink-each" }
+
+# Antigravity
+"~/.gemini/config/skills.json" = { source = "config/antigravity/skills.json" }
+
+# Pi
+"~/.pi/agent/settings.json" = { source = "config/pi/settings.json" }
+"~/.pi/agent/model-shortcuts/config.json" = { source = "config/pi/model-shortcuts/config.json" }
+"~/.pi/agent/pi-codex-subagents/config.json" = { source = "config/pi/pi-codex-subagents/config.json" }
+"~/.pi/agent/pi-codex-subagents/agents/rails-review.md" = { source = "config/pi/pi-codex-subagents/agents/rails-review.md" }
+"~/.pi/agent/policy-byline/config.json" = { source = "config/pi/policy-byline/config.json" }
+
+# Paseo
+"~/.paseo/config.json" = { source = "config/paseo/config.json" }
+
+# Run by mise bootstrap, once the dotfiles are in place
+[tasks.bootstrap]
+depends = ["setup:*"]
+
+[tasks."setup:npm"]
+description = "Install npm dependencies for Pi extensions"
+run = "npm install --no-audit --no-fund"
+
+[tasks."setup:pi-token-refresher"]
+description = "Link and enable pi-token-refresher.timer on Linux hosts with systemd"
+run = """
+if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>&1; then
+  systemctl --user disable pi-token-refresher.timer 2>/dev/null || true
+  rm -f "$HOME/.config/systemd/user/pi-token-refresher.service" "$HOME/.config/systemd/user/pi-token-refresher.timer"
+  systemctl --user link "$PWD/pi-token-refresher/pi-token-refresher.service" "$PWD/pi-token-refresher/pi-token-refresher.timer"
+  systemctl --user enable --now pi-token-refresher.timer
+fi
+"""

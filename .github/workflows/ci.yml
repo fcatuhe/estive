@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+jobs:
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      # bang-zsh's self-check runs its escaping through a real zsh, which the runner image lacks
+      - run: sudo apt-get install -y --no-install-recommends zsh
+      # catches broken lockfiles and yanked packages in dependabot PRs
+      - run: npm ci
+      # two-space formatting, the one style every file shares
+      - run: npx biome ci .
+      # the wares' self-checks; node strips the types, so the @earendil-works peers are not needed
+      - run: npm test
+      # each Paseo plugin is its own npm project, typechecked against the Paseo SDK it pins
+      - run: for plugin in paseo/plugins/*/; do (cd "$plugin" && npm ci && npm run typecheck) || exit 1; done

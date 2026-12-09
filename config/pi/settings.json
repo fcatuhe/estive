@@ -1,0 +1,34 @@
+{
+  "packages": [
+    {
+      "source": "~/fcode/estive",
+      "extensions": [
+        "-extensions/tab-title/index.ts"
+      ]
+    }
+  ],
+  "defaultProvider": "anthropic",
+  "defaultModel": "claude-opus-5-5",
+  "defaultThinkingLevel": "high",
+  "tuiMode": "fullscreen",
+  "treeFilterMode": "no-tools",
+  "warnings": {
+    "anthropicExtraUsage": false
+  },
+  "enabledModels": [
+    "anthropic/claude-opus-5-5",
+    "anthropic/claude-fable-5-1",
+    "anthropic/claude-sonnet-5-5",
+    "anthropic/claude-haiku-5-5",
+    "openai/gpt-6.2-sol"
+  ],
+  "compaction": {
+    "enabled": true
+  },
+  "notices": {
+    "cacheMisses": true,
+    "cacheWarming": true,
+    "compactionCosts": true,
+    "reasoningDrops": true
+  }
+}
