@@ -1,8 +1,27 @@
 import { Platform } from "react-native";
-import { covers, nearestTo, pageStep, separatorOffsets } from "./page-scroll.ts";
+import { chatForFocus, covers, type FocusScope, pageStep, separatorOffsets, type TreeNode } from "./page-scroll.ts";
 
 const CHAT_SCROLLER = '[data-testid="agent-chat-scroll"]';
-const KEEP_OVERLAYS = '[data-testid="chat-outline-rail"], [data-testid="workspace-overlay-scrollbar"]';
+const COMPOSER = '[data-testid="message-input-root"]';
+const PANE = '[data-testid^="workspace-pane-"]';
+const DIALOG = '[role="dialog"], [aria-modal="true"]';
+const MODAL = '[aria-modal="true"]';
+const EDITABLE = "input, textarea, select";
+const KEEP_OVERLAYS = [
+  '[data-testid="chat-outline-rail"]',
+  '[data-testid="workspace-overlay-scrollbar"]',
+  '[role="alert"]',
+  '[role="alertdialog"]',
+  '[role="status"]',
+  "[aria-live]",
+  DIALOG,
+  '[data-testid="agent-timeline-sync-error"]',
+  '[data-testid="agent-history-overlay"]',
+  '[data-testid="agent-initial-fill"]',
+  '[data-testid="agent-archiving-overlay"]',
+  '[data-testid="agent-load-error"]',
+  '[data-testid$="-toast"]',
+].join(", ");
 const OWN_PAGING_KEYS = ".xterm, .cm-editor";
 const KEYBOARD_MODE = "data-page-scroll-keyboard";
 const SEPARATOR = "data-page-scroll-separator";
@@ -64,12 +83,11 @@ function enterMouseMode(event: PointerEvent | WheelEvent) {
 
 function scrollChatByPage(event: KeyboardEvent): boolean {
   if (event.key !== "PageUp" && event.key !== "PageDown") return false;
-  if (event.isComposing) return false;
+  if (event.isComposing || event.defaultPrevented) return false;
   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
   if (event.target instanceof Element && event.target.closest(OWN_PAGING_KEYS)) return false;
 
-  const visibleChats = [...document.querySelectorAll<HTMLElement>(CHAT_SCROLLER)].filter((chat) => chat.getClientRects().length > 0);
-  const chat = nearestTo(visibleChats, document.activeElement);
+  const chat = chatForFocus(document.activeElement, focusScope());
   if (!chat) return false;
 
   event.preventDefault();
@@ -85,6 +103,32 @@ function scrollChatByPage(event: KeyboardEvent): boolean {
   const offsets = separatorOffsets({ viewportHeight, scrollTop, scrollHeight, scrolled: scrollTop - scrollTopBefore, up });
   showSeparators(chat, offsets);
   return true;
+}
+
+function isVisible(element: Element): boolean {
+  return element.getClientRects().length > 0;
+}
+
+function visibleIn(node: TreeNode, selector: string): HTMLElement[] {
+  if (!(node instanceof Element || node instanceof Document)) return [];
+  return [...node.querySelectorAll<HTMLElement>(selector)].filter(isVisible);
+}
+
+function matcher(selector: string) {
+  return (node: TreeNode) => node instanceof Element && node.matches(selector);
+}
+
+function focusScope(): FocusScope<HTMLElement> {
+  return {
+    isChat: (node): node is HTMLElement => node instanceof HTMLElement && node.matches(CHAT_SCROLLER),
+    isComposer: matcher(COMPOSER),
+    isEditable: (node) => node instanceof HTMLElement && (node.matches(EDITABLE) || node.isContentEditable),
+    isDialog: matcher(DIALOG),
+    isPane: matcher(PANE),
+    chatsIn: (node) => visibleIn(node, CHAT_SCROLLER),
+    composersIn: (node) => visibleIn(node, COMPOSER),
+    openModals: visibleIn(document, MODAL),
+  };
 }
 
 // INFO: fc 15nov26 Paseo draws its overlays after the chat in the DOM, so only later siblings that cover it are hidden, never backgrounds drawn before it
