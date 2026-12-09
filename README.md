@@ -36,6 +36,7 @@ mise -C ~/fcode/estive dot apply    # re-apply symlinks
 
 | Skill | What it does |
 | --- | --- |
+| [`worktree/`](./skills/worktree/SKILL.md) | Paseo worktree creation, branch naming, and new-worktree setup. |
 | [`pull-request/`](./skills/pull-request/SKILL.md) | Branch name, title convention, body structure, and `refs/assets/github` screenshots for a PR. |
 | [`land/`](./skills/land/SKILL.md) | Watches merge-commit CI/deploy runs, checks the app, cleans worktree and branch, and archives the Paseo session. |
 | [`agent-browser/`](./skills/agent-browser/SKILL.md) | Headed Chrome on a shared logged-in profile, one tab per agent, for the `agent-browser` CLI. |
