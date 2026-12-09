@@ -1,38 +1,31 @@
-import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { createChimePlayer } from "./client/player.ts";
-import { chimeEvents } from "./shared/chime.ts";
-
-const RECONNECT_MS = 2_000;
+import { createAgentChimeTracker } from "./client/tracker.ts";
 
 export default function contribute(client: PluginClientContext) {
   const play = createChimePlayer((source) => client.playAudio(source));
+  const tracker = createAgentChimeTracker();
   let stopped = false;
-  let handle: PluginSubscriptionHandle | null = null;
-  let timer: ReturnType<typeof setTimeout> | null = null;
 
-  function connect() {
+  const unsubscribe = client.paseo.agents.subscribe((update) => {
     if (stopped) return;
-    handle = client.subscribe(
-      chimeEvents,
-      {},
-      (event) => {
-        play(event.kind);
-      },
-      {
-        onClosed() {
-          handle = null;
-          if (stopped) return;
-          timer = setTimeout(connect, RECONNECT_MS);
-        },
-      },
-    );
-  }
+    if (update.kind === "remove") {
+      tracker.onRemove(update.agentId);
+      return;
+    }
+    const kind = tracker.onUpsert(update.agent);
+    if (kind) play(kind);
+  });
 
-  connect();
+  void client.paseo.agents
+    .list()
+    .then((result) => {
+      if (!stopped) tracker.seed(result.entries.map((entry) => entry.agent));
+    })
+    .catch(() => {});
 
   return () => {
     stopped = true;
-    if (timer !== null) clearTimeout(timer);
-    handle?.release();
+    unsubscribe();
   };
 }

@@ -2,34 +2,44 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHIME_MIME_TYPE, CHIMES } from "../client/chimes.ts";
 import { chimeSource, createChimePlayer } from "../client/player.ts";
-import { chimeForPermission, chimeForTurnAfter, createChimeBus } from "../server/bus.ts";
+import { createAgentChimeTracker } from "../client/tracker.ts";
 
-test("plays done on completed and failed foreground turns, and skips canceled and background agents", () => {
-  assert.equal(chimeForTurnAfter({ agent: { id: "a1", background: false }, outcome: { kind: "completed" } }), "done");
-  assert.equal(chimeForTurnAfter({ agent: { id: "a1", background: false }, outcome: { kind: "failed" } }), "done");
-  assert.equal(chimeForTurnAfter({ agent: { id: "a1", background: false }, outcome: { kind: "canceled" } }), null);
-  assert.equal(chimeForTurnAfter({ agent: { id: "a2", background: true }, outcome: { kind: "completed" } }), null);
+test("plays done when a foreground agent finishes or fails, and ignores initial state, mark-unread, background, and internal agents", () => {
+  const tracker = createAgentChimeTracker();
+
+  assert.equal(tracker.onUpsert({ id: "a1", status: "idle", requiresAttention: true, attentionReason: "finished" }), null);
+  assert.equal(tracker.onUpsert({ id: "a1", status: "running", requiresAttention: false, attentionReason: null }), null);
+  assert.equal(tracker.onUpsert({ id: "a1", status: "idle", requiresAttention: true, attentionReason: "finished" }), "done");
+  assert.equal(tracker.onUpsert({ id: "a1", status: "idle", requiresAttention: true, attentionReason: "finished" }), null);
+
+  assert.equal(tracker.onUpsert({ id: "a1", status: "running", requiresAttention: false, attentionReason: null }), null);
+  assert.equal(tracker.onUpsert({ id: "a1", status: "error", requiresAttention: true, attentionReason: "error" }), "done");
+
+  assert.equal(tracker.onUpsert({ id: "a1", status: "running", requiresAttention: false, attentionReason: null }), null);
+  assert.equal(tracker.onUpsert({ id: "a1", status: "idle", requiresAttention: false, attentionReason: null }), null);
+
+  assert.equal(tracker.onUpsert({ id: "bg", status: "running", background: true }), null);
+  assert.equal(
+    tracker.onUpsert({ id: "bg", status: "idle", background: true, requiresAttention: true, attentionReason: "finished" }),
+    null,
+  );
+  assert.equal(tracker.onUpsert({ id: "int", status: "running", internal: true }), null);
+  assert.equal(tracker.onUpsert({ id: "int", status: "idle", internal: true, requiresAttention: true, attentionReason: "finished" }), null);
 });
 
-test("plays request on foreground permission requests and skips background agents", () => {
-  assert.equal(chimeForPermission({ agent: { id: "a1", background: false } }), "request");
-  assert.equal(chimeForPermission({ agent: { id: "a2", background: true } }), null);
-});
+test("plays request when a foreground agent gets a new pending permission and seeds already-running agents", () => {
+  const tracker = createAgentChimeTracker();
+  tracker.seed([{ id: "a1", status: "running", pendingPermissions: [{ id: "p0" }] }]);
 
-test("chime bus fans out events to subscribers and removes them on unsubscribe", () => {
-  const bus = createChimeBus();
-  const seen: string[] = [];
-  const offA = bus.subscribe((event) => seen.push(`a:${event.kind}:${event.agentId}`));
-  const offB = bus.subscribe((event) => seen.push(`b:${event.kind}:${event.agentId}`));
-  assert.equal(bus.size, 2);
-  bus.emit({ kind: "done", agentId: "a1" });
-  assert.deepEqual(seen, ["a:done:a1", "b:done:a1"]);
-  offA();
-  assert.equal(bus.size, 1);
-  bus.emit({ kind: "request", agentId: "a2" });
-  assert.deepEqual(seen, ["a:done:a1", "b:done:a1", "b:request:a2"]);
-  offB();
-  assert.equal(bus.size, 0);
+  assert.equal(tracker.onUpsert({ id: "a1", status: "running", pendingPermissions: [{ id: "p0" }] }), null);
+  assert.equal(tracker.onUpsert({ id: "a1", status: "running", pendingPermissions: [{ id: "p0" }, { id: "p1" }] }), "request");
+  assert.equal(
+    tracker.onUpsert({ id: "a1", status: "idle", requiresAttention: true, attentionReason: "finished", pendingPermissions: [] }),
+    "done",
+  );
+
+  tracker.onRemove("a1");
+  assert.equal(tracker.onUpsert({ id: "a1", status: "idle", requiresAttention: true, attentionReason: "finished" }), null);
 });
 
 test("embedded herdr chimes are valid base64 MP3 payloads", () => {

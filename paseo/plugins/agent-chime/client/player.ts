@@ -1,4 +1,4 @@
-import type { ChimeKind } from "../shared/chime.ts";
+import type { ChimeKind } from "./tracker.ts";
 import { CHIME_MIME_TYPE, CHIMES } from "./chimes.ts";
 
 export type AudioSource = { base64: string; mimeType: string };
