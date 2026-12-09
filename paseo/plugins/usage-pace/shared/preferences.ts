@@ -15,7 +15,7 @@ export const usagePreferences = defineSettings({
     serverId: z.string().nullable().default(null),
     cardOrder: z.array(z.string()).default([]),
     cardVisibility: z.record(z.string(), z.boolean()).default({}),
-    summaryLines: z.union([z.literal(1), z.literal(2)]).default(1),
+    summaryLines: z.number().int().positive().default(1),
   }),
 });
 

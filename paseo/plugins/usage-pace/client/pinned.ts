@@ -2,7 +2,7 @@ import type { UsagePin, UsagePreferences, UsageSummaryLines } from "../shared/pr
 import type { UsageBalance, UsageEntry, UsageTone, UsageWindow } from "../shared/usage.ts";
 import { formatDisplayPct, formatPct, formatProviderUsageLabel, formatShortAmount, formatUsageAccountName } from "./format.ts";
 import { displayPercent, resolveBalance, resolveBalanceAmount, resolveUsageReport, resolveUsageSnapshot } from "./model.ts";
-import { type Pace, windowPace } from "./pace.ts";
+import { type Pace, windowDurationMs, windowPace } from "./pace.ts";
 import { effectiveUsagePins, sameUsagePin, usageReportsOn } from "./preferences.ts";
 import { windowTone } from "./tone.ts";
 
@@ -65,24 +65,19 @@ export function pinnedUsageMeasureKey(sources: readonly PinnedUsageSource[]): st
 }
 
 /**
- * How many lines the summary row holds. Until the list is complete and measured it never drops
+ * How many lines the summary holds: one per account. Until the list is complete it never drops
  * below the remembered count, preventing footer jump while loading.
  */
-export function usageSummaryRowLines(input: {
-  measured: UsageSummaryLines | null;
-  reserved: UsageSummaryLines;
-  complete: boolean;
-}): UsageSummaryLines {
-  if (input.measured === null) return input.reserved;
-  if (input.complete) return input.measured;
-  return input.measured === 2 || input.reserved === 2 ? 2 : 1;
+export function usageSummaryRowLines(input: { shown: number; reserved: UsageSummaryLines; complete: boolean }): UsageSummaryLines {
+  if (input.complete && input.shown > 0) return input.shown;
+  return Math.max(input.shown, input.reserved, 1);
 }
 
 /**
- * How much of each value the summary has room for. The first four are one line, richest first;
- * `wrapped` is the values alone on up to two lines, once even they do not fit on one.
+ * How much of each value an account's line has room for, richest first. When even the values
+ * alone overflow, they stay on the line and clip.
  */
-export type PinnedUsageLayout = "meters" | "labels" | "compact" | "values" | "wrapped";
+export type PinnedUsageLayout = "meters" | "labels" | "compact" | "values";
 
 /** A meter narrower than this is a sliver that reads as noise rather than a share. */
 export const MIN_METER_WIDTH = 16;
@@ -116,9 +111,8 @@ export function compactShortLabel(shortLabel: string): string {
 }
 
 /**
- * The richest layout that fits on one line: every window's meter, else its short label, else its
- * bare period shorthand, else the values alone, else wrapped onto two lines.
- * Null until every width is measured.
+ * The richest layout that fits an account's line: every window's meter, else its short label, else
+ * its bare period shorthand, else the values alone. Null until every width is measured.
  */
 export function choosePinnedUsageLayout(input: {
   available: number | null;
@@ -132,8 +126,7 @@ export function choosePinnedUsageLayout(input: {
   if (meterCount > 0 && labelsWidth + meterCount * (MIN_METER_WIDTH + METER_GAP) <= available) return "meters";
   if (labelsWidth <= available) return "labels";
   if (compactWidth <= available && compactWidth > valuesWidth) return "compact";
-  if (valuesWidth <= available) return "values";
-  return "wrapped";
+  return "values";
 }
 
 function describe(entry: UsageEntry, itemLabel: string): string {
@@ -200,10 +193,43 @@ function pinnedBalance(entry: UsageEntry, balance: UsageBalance): PinnedUsageVal
   };
 }
 
+/** Shortest window first, so every line reads "5h" before "wk"; windows of unknown length go last. */
+function byDuration(now: number): (a: UsageWindow, b: UsageWindow) => number {
+  const length = (window: UsageWindow) => {
+    const resetsAt = window.resetsAt ? Date.parse(window.resetsAt) : Number.NaN;
+    return windowDurationMs(window, Number.isFinite(resetsAt) ? resetsAt : now) ?? Number.POSITIVE_INFINITY;
+  };
+  return (a, b) => {
+    const diff = length(a) - length(b);
+    return Number.isNaN(diff) ? 0 : diff;
+  };
+}
+
+/** The period a label names on its own ("wk" for "wk" or "Weekly"), else empty. */
+function barePeriod(label: string): string {
+  const trimmed = label.trim();
+  return /\s/.test(trimmed) ? "" : compactShortLabel(trimmed);
+}
+
+/**
+ * Drops a scope the line does not need, so Gemini's "Gemini wk" reads "wk" like Claude's: a value
+ * takes its bare period when no other value on the line has that period and no window of the
+ * report is named just that (Claude's "wk Fable" stays, since "wk" is its own window).
+ */
+function shortenLabels(values: PinnedUsageValue[], reportLabels: ReadonlySet<string>): PinnedUsageValue[] {
+  return values.map((value) => {
+    const period = value.compactLabel;
+    if (period === "" || period === value.shortLabel) return value;
+    const shared = values.some((other) => other !== value && other.compactLabel === period);
+    if (shared || reportLabels.has(period)) return value;
+    return { ...value, shortLabel: period };
+  });
+}
+
 /**
  * The sidebar Usage item's summary: one group per account in card order, each with its pinned
- * windows and then its pinned balances, in its report's order. Accounts turned off or with nothing
- * to show are left out.
+ * windows, shortest first, and then its pinned balances in its report's order. Accounts turned off
+ * or with nothing to show are left out.
  */
 export function resolvePinnedUsage(reports: readonly UsageEntry[], preferences: UsagePreferences, now: number): PinnedUsageSource[] {
   const pins = effectiveUsagePins(preferences, reports);
@@ -213,14 +239,22 @@ export function resolvePinnedUsage(reports: readonly UsageEntry[], preferences: 
     const { forecastAt } = resolveUsageReport(entry, now);
     const { sourceId } = entry;
     const pinned = (pin: UsagePin) => pins.some((existing) => sameUsagePin(existing, pin));
-    const windows = snapshot.report.windows
+    const reportWindows = snapshot.report.windows;
+    const reportBalances = snapshot.report.balances ?? [];
+    const windows = reportWindows
       .filter((window) => pinned({ sourceId, windowId: window.id }))
+      .sort(byDuration(now))
       .map((window) => pinnedWindow(entry, window, preferences, forecastAt, now));
-    const balances = (snapshot.report.balances ?? [])
+    const balances = reportBalances
       .filter((balance) => pinned({ sourceId, balanceId: balance.id }))
       .map((balance) => pinnedBalance(entry, balance));
     const values = [...windows, ...balances].filter((value): value is PinnedUsageValue => value !== null);
     if (values.length === 0) return [];
-    return [{ key: entry.id, icon: entry.icon ?? null, hasError: entry.report.status === "error", values }];
+    const reportLabels = new Set(
+      [...reportWindows, ...reportBalances].map((item) => barePeriod(item.shortLabel ?? formatProviderUsageLabel(item.id, item.label))),
+    );
+    return [
+      { key: entry.id, icon: entry.icon ?? null, hasError: entry.report.status === "error", values: shortenLabels(values, reportLabels) },
+    ];
   });
 }

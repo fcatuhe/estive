@@ -9,7 +9,13 @@ import {
   resolveUsageReport,
 } from "../client/model.ts";
 import { blend } from "../client/palette.ts";
-import { choosePinnedUsageLayout, compactShortLabel, resolvePinnedUsage, resolveUsageSidebarItem } from "../client/pinned.ts";
+import {
+  choosePinnedUsageLayout,
+  compactShortLabel,
+  resolvePinnedUsage,
+  resolveUsageSidebarItem,
+  usageSummaryRowLines,
+} from "../client/pinned.ts";
 import { moveUsageCard, setUsageCardOn, toggleUsagePin } from "../client/preferences.ts";
 import { ANTIGRAVITY_REFRESH_TTL_MS, shouldAutoRefreshAntigravity } from "../server/usage.ts";
 import { DEFAULT_USAGE_PREFERENCES, type UsagePreferences } from "../shared/preferences.ts";
@@ -60,14 +66,22 @@ function keys(reports: UsageEntry[], prefs: UsagePreferences): string[] {
   return resolvePinnedUsage(reports, prefs, now).flatMap((source) => source.values.map((value) => value.key));
 }
 
-test("chooses the richest layout that fits on one line, then wraps onto two lines", () => {
+test("chooses the richest layout that fits an account's line, down to the values alone", () => {
   const widths = { labelsWidth: 200, compactWidth: 160, valuesWidth: 120, meterCount: 2 };
   assert.equal(choosePinnedUsageLayout({ ...widths, available: 240 }), "meters");
   assert.equal(choosePinnedUsageLayout({ ...widths, available: 239 }), "labels");
   assert.equal(choosePinnedUsageLayout({ ...widths, available: 160 }), "compact");
   assert.equal(choosePinnedUsageLayout({ ...widths, available: 120 }), "values");
-  assert.equal(choosePinnedUsageLayout({ ...widths, available: 119 }), "wrapped");
+  assert.equal(choosePinnedUsageLayout({ ...widths, available: 119 }), "values");
   assert.equal(choosePinnedUsageLayout({ ...widths, available: null }), null);
+});
+
+test("holds one summary line per account, keeping the remembered count until complete", () => {
+  assert.equal(usageSummaryRowLines({ shown: 0, reserved: 3, complete: false }), 3);
+  assert.equal(usageSummaryRowLines({ shown: 1, reserved: 3, complete: false }), 3);
+  assert.equal(usageSummaryRowLines({ shown: 4, reserved: 3, complete: false }), 4);
+  assert.equal(usageSummaryRowLines({ shown: 2, reserved: 3, complete: true }), 2);
+  assert.equal(usageSummaryRowLines({ shown: 0, reserved: 2, complete: true }), 2);
 });
 
 test("extracts compact period shorthands for scoped window labels like Gemini wk", () => {
@@ -141,6 +155,59 @@ test("supports pinning balances alongside windows and moving cards", () => {
   assert.deepEqual(
     resolvePinnedUsage(reports, moved, now).map((s) => s.key),
     ["codex:default", "claude:default"],
+  );
+});
+
+test("orders each line shortest window first and drops scopes the line does not need", () => {
+  const antigravity = report({
+    sourceId: "antigravity",
+    sourceLabel: "Antigravity",
+    windows: [
+      { id: "gemini-weekly", label: "Gemini · Weekly", shortLabel: "Gemini wk", usedPct: 40, durationSeconds: 604800 },
+      { id: "gemini-5h", label: "Gemini · 5h", shortLabel: "Gemini 5h", usedPct: 10, durationSeconds: 18000 },
+      { id: "3p-weekly", label: "Claude and GPT · Weekly", shortLabel: "Claude and GPT wk", usedPct: 5, durationSeconds: 604800 },
+    ],
+  });
+  const fable = report({
+    sourceId: "claude",
+    sourceLabel: "Claude",
+    windows: [
+      { id: "five_hour", label: "Session", shortLabel: "5h", usedPct: 31 },
+      { id: "weekly", label: "Weekly", shortLabel: "wk", usedPct: 80 },
+      { id: "weekly_model_fable", label: "Weekly · Fable", shortLabel: "wk Fable", usedPct: 3 },
+    ],
+  });
+  const labels = (pins: UsagePreferences["pins"]) =>
+    resolvePinnedUsage([fable, antigravity], preferences(pins), now).map((source) => source.values.map((value) => value.shortLabel));
+  const gemini = [
+    { sourceId: "antigravity", windowId: "gemini-weekly" },
+    { sourceId: "antigravity", windowId: "gemini-5h" },
+  ];
+  const claudePins = [
+    { sourceId: "claude", windowId: "weekly" },
+    { sourceId: "claude", windowId: "five_hour" },
+  ];
+  assert.deepEqual(labels([...claudePins, ...gemini]), [
+    ["5h", "wk"],
+    ["5h", "wk"],
+  ]);
+  // Two weekly windows on one line keep their scopes apart.
+  assert.deepEqual(labels([...gemini, { sourceId: "antigravity", windowId: "3p-weekly" }]), [["5h", "Gemini wk", "Claude and GPT wk"]]);
+  // "wk Fable" keeps its scope, since Claude has a window named just "wk".
+  assert.deepEqual(labels([{ sourceId: "claude", windowId: "weekly_model_fable" }]), [["wk Fable"]]);
+  // A plain window with no short label still counts: "Weekly" is "wk".
+  const review = report({
+    sourceId: "codex",
+    sourceLabel: "Codex",
+    windows: [
+      { id: "weekly", label: "Weekly", usedPct: 20 },
+      { id: "code_review_weekly", label: "Code review · Weekly", shortLabel: "Review wk", usedPct: 5 },
+    ],
+  });
+  const [line] = resolvePinnedUsage([review], preferences([{ sourceId: "codex", windowId: "code_review_weekly" }]), now);
+  assert.deepEqual(
+    line.values.map((value) => value.shortLabel),
+    ["Review wk"],
   );
 });
 
