@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { contrastRatio, parseColorsToml, parseHex, resolvePalette } from "../server/palette.ts";
-import { readOmarchyTheme } from "../server/watcher.ts";
+import { createThemeWatcher, readOmarchyTheme } from "../server/watcher.ts";
 
 const TOKYO_NIGHT = `
 mode = "dark"
@@ -99,5 +99,44 @@ test("readOmarchyTheme reads state directory and returns unavailable when missin
     assert.equal(snapshot.colors.background, "#1a1b26");
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("createThemeWatcher detects an atomic swap of the current theme directory without polling", async () => {
+  const root = mkdtempSync(join(tmpdir(), "omarchy-swap-test-"));
+  const current = join(root, "current");
+  const next = join(root, "next");
+  const prev = join(root, "prev");
+  mkdirSync(join(current, "theme"), { recursive: true });
+  writeFileSync(join(current, "theme.name"), "tokyo-night\n");
+  writeFileSync(join(current, "theme.generation"), "1\n");
+  writeFileSync(join(current, "theme", "colors.toml"), TOKYO_NIGHT);
+
+  const watcher = createThemeWatcher(current, { pollMs: 60_000, debounceMs: 20 });
+  try {
+    watcher.start();
+    assert.equal(watcher.current().themeName, "tokyo-night");
+
+    const updated = new Promise<string | null>((resolve, reject) => {
+      const timeout = setTimeout(() => reject(new Error("timed out waiting for atomic theme swap")), 2_000);
+      watcher.subscribe((snapshot) => {
+        if (snapshot.available && snapshot.themeName === "catppuccin-latte") {
+          clearTimeout(timeout);
+          resolve(snapshot.themeName);
+        }
+      });
+    });
+
+    mkdirSync(join(next, "theme"), { recursive: true });
+    writeFileSync(join(next, "theme.name"), "catppuccin-latte\n");
+    writeFileSync(join(next, "theme.generation"), "2\n");
+    writeFileSync(join(next, "theme", "colors.toml"), CATPPUCCIN_LATTE);
+    renameSync(current, prev);
+    renameSync(next, current);
+
+    assert.equal(await updated, "catppuccin-latte");
+  } finally {
+    watcher.stop();
+    rmSync(root, { recursive: true, force: true });
   }
 });

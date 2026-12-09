@@ -123,7 +123,6 @@ test("reads and writes Paseo Local Storage LevelDB, works with a live LOCK on re
     await writeLiveOverrides(userDataDir, desired);
     assert.deepEqual(await readLiveOverrides(userDataDir), desired);
 
-    // Simulates Paseo running: readLiveOverrides copies without LOCK, while writeLiveOverrides refuses.
     writeFileSync(join(levelDbDir(userDataDir), "LOCK"), "");
     symlinkSync(`test-host-${process.pid}`, join(userDataDir, "SingletonLock"));
     assert.deepEqual(await readLiveOverrides(userDataDir), desired);
@@ -133,7 +132,6 @@ test("reads and writes Paseo Local Storage LevelDB, works with a live LOCK on re
     await writeLiveOverrides(userDataDir, {});
     assert.deepEqual(await readLiveOverrides(userDataDir), {});
 
-    // Reads overrides even when stored under a UTF-16LE key.
     const db = new ClassicLevel<Buffer, Buffer>(levelDbDir(userDataDir), { keyEncoding: "buffer", valueEncoding: "buffer" });
     await db.open();
     await db.put(encodeStorageKey(PASEO_ORIGIN, SHORTCUT_OVERRIDES_KEY, "utf16"), encodeStorageValue('{"a":"Alt+ArrowLeft"}'));

@@ -73,7 +73,6 @@ export function createThemeWatcher(currentDir: string = omarchyCurrentDir(), opt
 
   function attachWatchers() {
     closeWatchers();
-    // INFO: az 09dec26 watch both parent and current dir so atomic theme swaps on Linux trigger immediately
     for (const dir of [dirname(currentDir), currentDir]) {
       try {
         const w = watch(dir, () => scheduleRefresh());

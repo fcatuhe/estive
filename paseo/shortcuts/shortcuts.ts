@@ -128,7 +128,6 @@ export async function readLiveOverrides(userDataDir: string): Promise<ShortcutOv
   if (!existsSync(sourceDir)) {
     throw new Error(`Paseo Local Storage not found at ${sourceDir}: launch Paseo once first`);
   }
-  // INFO: az 09dec26 copy without LOCK so diff and dump work while Paseo holds the live LevelDB lock
   const snapshotDir = mkdtempSync(join(tmpdir(), "paseo-shortcuts-"));
   try {
     cpSync(sourceDir, snapshotDir, {
