@@ -2,6 +2,7 @@ import { Platform } from "react-native";
 import { covers, nearestTo, pageStep, separatorOffsets } from "./page-scroll.ts";
 
 const CHAT_SCROLLER = '[data-testid="agent-chat-scroll"]';
+const KEEP_OVERLAYS = '[data-testid="chat-outline-rail"], [data-testid="workspace-overlay-scrollbar"]';
 const OWN_PAGING_KEYS = ".xterm, .cm-editor";
 const KEYBOARD_MODE = "data-page-scroll-keyboard";
 const SEPARATOR = "data-page-scroll-separator";
@@ -85,6 +86,7 @@ function hideOverlays(chat: HTMLElement) {
   for (let node: Element = chat; node.parentElement && node.parentElement !== document.body; node = node.parentElement) {
     for (let sibling = node.nextElementSibling; sibling; sibling = sibling.nextElementSibling) {
       if (sibling.hasAttribute(SEPARATOR) || sibling.contains(document.activeElement)) continue;
+      if (sibling.matches(KEEP_OVERLAYS) || sibling.querySelector(KEEP_OVERLAYS)) continue;
       if (covers(sibling.getBoundingClientRect(), chatBox)) sibling.setAttribute(HIDDEN_OVERLAY, "");
     }
   }
