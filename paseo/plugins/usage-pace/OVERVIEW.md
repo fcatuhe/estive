@@ -6,7 +6,7 @@ What the plugin adds to Paseo's Usage:
 - A bar with a pace takes its fill color from the pace alone: green up to 2 points past the tick, yellow up to 12, red beyond. The sidebar bars, which Paseo keeps gray, take the same colors.
 - Each window in the Usage window gets a pace line under its reset time, such as `Pace: 6% in reserve · Lasts until reset` or `Pace: 9% in deficit · Runs out in 1h 20m`.
 
-Pace uses each window's reported `durationSeconds` first (covering Claude, Codex, Antigravity/Gemini and any other source that declares a window length), and falls back to the window ID for five-hour, daily, weekly, monthly and explicit-duration windows. Other windows show no pace. Pace is evaluated at the report's observation time so manual sources like Antigravity stay accurate between refreshes, stays hidden in the first 3% of a window, and is on pace within 2 points.
+Pace uses each window's reported `durationSeconds` first (covering Claude, Codex, Antigravity/Gemini and any other source that declares a window length), and falls back to the window ID for five-hour, daily, weekly, monthly and explicit-duration windows. Other windows show no pace. Pace is evaluated at the report's observation time across the full 0–100% range (including early in a window and at 100% exhaustion), with run-out projection starting once an initial sample has elapsed, and is on pace within 2 points.
 
 Where the plugin differs from Paseo, because the plugin API has no way to match it:
 

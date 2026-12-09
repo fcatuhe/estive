@@ -9,14 +9,23 @@ export interface Pace {
   expectedPct: number;
   deltaPct: number;
   stage: PaceStage;
+  exhausted: boolean;
+  canProject: boolean;
   runsOutInMs: number | null;
   mayHaveRunOut: boolean;
 }
 
-const HOUR = 3_600_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
+const MAX_CLOCK_SKEW_MS = 5 * MINUTE;
 
-// INFO: fc 30oct26 ports CodexBar's UsagePace, with its thresholds: hide before 3% of the window, call within 2 points on pace
+/**
+ * Computes window pace across the entire active window (0%–100% elapsed, 0%–100% used) so the
+ * elapsed tick and pace tone never disappear early in a window, at high usage, or at 100%.
+ * Linear run-out projection waits until a small initial sample has elapsed so early readings
+ * don't extrapolate noisy run-out times.
+ */
 export function windowPace(window: UsageWindow, now: number, sampledAt?: string | null): Pace | null {
   if (sampledAt === null) return null;
   const used = usedPercent(window);
@@ -29,21 +38,27 @@ export function windowPace(window: UsageWindow, now: number, sampledAt?: string 
 
   const parsedSample = sampledAt !== undefined ? Date.parse(sampledAt) : Number.NaN;
   const sampled = Number.isFinite(parsedSample) ? parsedSample : now;
-  const untilReset = resetsAt - sampled;
-  if (untilReset <= 0 || untilReset > duration) return null;
+  const rawUntilReset = resetsAt - sampled;
+  if (rawUntilReset <= 0 || rawUntilReset > duration + MAX_CLOCK_SKEW_MS) return null;
 
+  const untilReset = Math.min(rawUntilReset, duration);
   const elapsed = duration - untilReset;
-  const expectedPct = (elapsed / duration) * 100;
+  const expectedPct = clampPct((elapsed / duration) * 100);
   const actual = clampPct(used);
-  if (actual >= 100 || expectedPct < 3) return null;
-
+  const exhausted = actual >= 100;
   const deltaPct = actual - expectedPct;
-  const runsOutAt = runsOutTimestamp(window, actual, elapsed, untilReset, sampled, resetsAt);
+
+  const minimumElapsed = Math.max(MINUTE, Math.min(duration * 0.01, HOUR));
+  const canProject = !exhausted && elapsed >= minimumElapsed;
+  const runsOutAt = canProject ? runsOutTimestamp(window, actual, elapsed, untilReset, sampled, resetsAt) : null;
   const runsOutInMs = runsOutAt == null ? null : Math.max(0, runsOutAt - now);
+
   return {
     expectedPct,
     deltaPct,
     stage: stageOf(deltaPct),
+    exhausted,
+    canProject,
     runsOutInMs,
     mayHaveRunOut: runsOutAt != null && runsOutAt <= now,
   };
@@ -87,8 +102,15 @@ function stageOf(deltaPct: number): PaceStage {
 }
 
 export function paceTone(pace: Pace): PaceTone {
+  if (pace.exhausted) return "danger";
   if (pace.deltaPct <= 2) return "success";
   return pace.deltaPct <= 12 ? "warning" : "danger";
+}
+
+/** Tick position (%) and pixel offset so a 2px tick stays inside [0%, 100%] without clipping. */
+export function paceTickLayout(expectedPct: number, displayAs: "used" | "remaining", widthPx = 2): { leftPct: number; marginLeft: number } {
+  const leftPct = clampPct(displayAs === "used" ? expectedPct : 100 - expectedPct);
+  return { leftPct, marginLeft: leftPct === 0 ? 0 : -(leftPct / 100) * widthPx };
 }
 
 function runsOutTimestamp(
@@ -108,9 +130,10 @@ function runsOutTimestamp(
   return left >= untilReset ? null : sampled + left;
 }
 
-/** "Pace: 6% in reserve · Lasts until reset", or "Pace: 9% in deficit · Runs out in 1h 20m". */
+/** "Pace: 6% in reserve · Lasts until reset", "Pace: 9% in deficit · Runs out in 1h 20m", or "Pace: On pace". */
 export function paceLine(pace: Pace): string {
-  return `Pace: ${paceLabel(pace)} · ${outlookLabel(pace)}`;
+  const outlook = outlookLabel(pace);
+  return outlook ? `Pace: ${paceLabel(pace)} · ${outlook}` : `Pace: ${paceLabel(pace)}`;
 }
 
 export function paceLabel(pace: Pace): string {
@@ -119,7 +142,9 @@ export function paceLabel(pace: Pace): string {
   return pace.stage === "deficit" ? `${delta}% in deficit` : `${delta}% in reserve`;
 }
 
-export function outlookLabel(pace: Pace): string {
+export function outlookLabel(pace: Pace): string | null {
+  if (pace.exhausted) return "Limit reached";
+  if (!pace.canProject) return null;
   if (pace.runsOutInMs == null) return "Lasts until reset";
   if (pace.mayHaveRunOut) return "May have run out";
   const runsOut = formatRunsOutIn(pace.runsOutInMs);

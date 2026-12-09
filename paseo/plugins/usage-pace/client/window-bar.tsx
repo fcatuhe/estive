@@ -31,7 +31,7 @@ export function UsageWindowBar({
   const exactTime = formatResetTime(window.resetsAt, now);
 
   const value = shownPct != null ? formatDisplayPct(shownPct, displayAs) : "—";
-  const datapoints = [countdown, exactTime, limitReached ? "Limit reached" : null];
+  const datapoints = [countdown, exactTime, limitReached && !pace?.exhausted ? "Limit reached" : null];
   const tone: UsageTone = limitReached ? "danger" : windowTone(window);
 
   return (

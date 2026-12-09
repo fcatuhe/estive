@@ -3,7 +3,7 @@ import { type StyleProp, View, type ViewStyle } from "react-native";
 import type { UsageDisplayAs } from "../shared/preferences.ts";
 import type { UsageTone } from "../shared/usage.ts";
 import { clampPct } from "./format.ts";
-import { type Pace, paceTone } from "./pace.ts";
+import { type Pace, paceTickLayout, paceTone } from "./pace.ts";
 import { paceColor } from "./palette.ts";
 import { useSurface } from "./surface.tsx";
 
@@ -43,22 +43,22 @@ export function UsageMeter({
   const fillWidth = clampPct(percent);
   const styles = useMemo(() => {
     const fill = pace ? paceColor(colors, paceTone(pace)) : quiet ? colors.surface4 : meterToneColor(colors, tone);
-    const tickAt = pace ? clampPct(displayAs === "used" ? pace.expectedPct : 100 - pace.expectedPct) : null;
+    const tick = pace ? paceTickLayout(pace.expectedPct, displayAs, 2) : null;
     return {
       frame: { height: 6 },
       track: { ...absoluteFill, borderRadius: 3, backgroundColor: colors.surface3, overflow: "hidden" as const },
       fill: { height: "100%" as const, borderRadius: 9999, backgroundColor: fill, width: `${fillWidth}%` as const },
       tick:
-        tickAt === null
+        tick === null
           ? null
           : {
               position: "absolute" as const,
               top: -2,
               bottom: -2,
               width: 2,
-              marginLeft: -1,
+              marginLeft: tick.marginLeft,
               borderRadius: 1,
-              left: `${tickAt}%` as const,
+              left: `${tick.leftPct}%` as const,
               backgroundColor: colors.accent,
             },
     };
