@@ -10,7 +10,6 @@ export interface UsageLike {
   inputTokens?: number;
   cachedInputTokens?: number;
   outputTokens?: number;
-  contextWindowUsedTokens?: number;
 }
 
 interface TextState {
@@ -23,28 +22,16 @@ function clamp(value: number, min: number, max: number): number {
 
 /**
  * What a provider's usage numbers count, per Paseo 0.20's adapters:
- * - `session`: running totals for the whole session (pi and omp poll `getSessionStats()`);
- * - `call`: the latest model call alone (codex reads `tokenUsage.last`, opencode 1.x each step;
- *   opencode's 2.x client sends session totals instead, told apart by `looksLikeSessionTotals`);
+ * - `session`: running totals for the whole session (pi polls `getSessionStats()`);
+ * - `call`: the latest model call alone (codex reads `tokenUsage.last`);
  * - `turn`: running totals for the current turn (Claude's result, ACP, plugin providers).
  */
 export type UsageKind = "session" | "call" | "turn";
 
 export function usageKind(provider: string | null): UsageKind {
-  if (provider === "pi" || provider === "omp") return "session";
-  if (provider === "codex" || provider === "opencode") return "call";
+  if (provider === "pi") return "session";
+  if (provider === "codex") return "call";
   return "turn";
-}
-
-/**
- * A call's tokens fit in the context window it used; totals bigger than the step's context are
- * the session's (opencode's 2.x client), with a little slack for cache writes left uncounted.
- */
-export function looksLikeSessionTotals(usage: UsageLike): boolean {
-  const used = usage.contextWindowUsedTokens;
-  if (typeof used !== "number" || !Number.isFinite(used) || used <= 0) return false;
-  const total = count(usage.inputTokens) + count(usage.cachedInputTokens) + count(usage.outputTokens);
-  return total > used * 1.1 + 1_000;
 }
 
 /** Codex counts cached tokens inside its input, as OpenAI does; the others count them apart. */
@@ -87,8 +74,7 @@ function textGrowth(prev: TextState | undefined, incoming: string): { delta: num
 
 export interface AgentMeter {
   seedUsage(usage: UsageLike | null | undefined): void;
-  /** Stream events name the base provider; hooks may name a profile built on it, so they never override the stream. */
-  setProvider(provider: string | null | undefined, fromStream?: boolean): void;
+  setProvider(provider: string | null | undefined): void;
   setModel(model: string | null | undefined): void;
   setThinking(thinking: string | null | undefined): void;
   turnStarted(at: number, turnId: string | null): boolean;
@@ -111,9 +97,6 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
   let phase: TurnPhase = "idle";
   let turnId: string | null = null;
   let provider: string | null = null;
-  let providerFromStream = false;
-  /** Sticky once seen: this agent's "call" provider actually sends session totals. */
-  let sessionTotals = false;
   let model: string | null = null;
   let thinking: string | null = null;
 
@@ -200,11 +183,7 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
     const hasCoreNumbers = usage.outputTokens !== undefined || usage.inputTokens !== undefined || usage.cachedInputTokens !== undefined;
     if (!hasCoreNumbers) return false;
 
-    let kind = usageKind(provider);
-    if (kind === "call" && (sessionTotals || looksLikeSessionTotals(usage))) {
-      sessionTotals = true;
-      kind = "session";
-    }
+    const kind = usageKind(provider);
 
     if (!baselineReady) {
       baselineReady = true;
@@ -256,12 +235,6 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       deltaCached = cached.delta;
     }
 
-    if (kind !== "session") {
-      // Kept for every kind, so a provider found to send session totals mid-turn has its baseline.
-      prevUsageOut = count(usage.outputTokens);
-      prevUsageIn = count(usage.inputTokens);
-      prevUsageCached = count(usage.cachedInputTokens);
-    }
     lastAcceptedUsage = {
       inputTokens: usage.inputTokens,
       cachedInputTokens: usage.cachedInputTokens,
@@ -353,10 +326,8 @@ export function createAgentMeter(calibration: Map<string, number> = new Map()): 
       baselineReady = true;
     },
 
-    setProvider(next, fromStream = false) {
-      if (!next || (providerFromStream && !fromStream)) return;
-      provider = next;
-      if (fromStream) providerFromStream = true;
+    setProvider(next) {
+      if (next) provider = next;
     },
 
     setModel(next) {

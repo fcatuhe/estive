@@ -192,7 +192,7 @@ export function createRateTracker(paseo: PaseoApi) {
   function handleStreamEvent(agentId: string, entry: TrackedAgent, event: AgentStreamEvent): void {
     const now = Date.now();
     if ("provider" in event && event.provider) {
-      entry.meter.setProvider(event.provider, true);
+      entry.meter.setProvider(event.provider);
     }
 
     if (event.type === "model_changed") {

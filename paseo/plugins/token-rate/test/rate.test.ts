@@ -54,28 +54,24 @@ describe("token-rate meter", () => {
     assert.equal(row.thinking, "high");
   });
 
-  it("sums each call's usage for codex and opencode, which report the latest call alone", () => {
-    for (const provider of ["opencode", "codex"]) {
-      const meter = createAgentMeter();
-      meter.setProvider(provider);
-      meter.seedUsage({ inputTokens: 900, cachedInputTokens: 60_000, outputTokens: 100 });
+  it("sums each call's usage for codex, which reports the latest call alone", () => {
+    const meter = createAgentMeter();
+    meter.setProvider("codex");
+    meter.seedUsage({ inputTokens: 900, cachedInputTokens: 60_000, outputTokens: 100 });
 
-      meter.turnStarted(0, "t-calls");
-      meter.textChunk(1_000, "a:1", "Reading the files now.");
-      meter.usageUpdated(2_000, { inputTokens: 1_000, cachedInputTokens: 20_000, outputTokens: 200 });
-      meter.usageUpdated(2_000, { inputTokens: 1_000, cachedInputTokens: 20_000, outputTokens: 200 });
-      meter.usageUpdated(4_000, { inputTokens: 500, cachedInputTokens: 21_000, outputTokens: 300 });
-      const row = meter.turnEnded(6_000, "completed", { inputTokens: 500, cachedInputTokens: 22_000, outputTokens: 400 });
+    meter.turnStarted(0, "t-calls");
+    meter.textChunk(1_000, "a:1", "Reading the files now.");
+    meter.usageUpdated(2_000, { inputTokens: 21_000, cachedInputTokens: 20_000, outputTokens: 200 });
+    meter.usageUpdated(2_000, { inputTokens: 21_000, cachedInputTokens: 20_000, outputTokens: 200 });
+    meter.usageUpdated(4_000, { inputTokens: 21_500, cachedInputTokens: 21_000, outputTokens: 300 });
+    const row = meter.turnEnded(6_000, "completed", { inputTokens: 22_500, cachedInputTokens: 22_000, outputTokens: 400 });
 
-      assert.ok(row, provider);
-      assert.equal(row.outputTokens, 900, provider);
-      assert.equal(row.cachedTokens, 63_000, provider);
-      if (provider === "opencode") {
-        assert.equal(row.inputTokens, 2_000 + 63_000);
-      }
-      assert.equal(row.steps, 3, provider);
-      assert.equal(row.estimated, false, provider);
-    }
+    assert.ok(row);
+    assert.equal(row.outputTokens, 900);
+    assert.equal(row.inputTokens, 65_000);
+    assert.equal(row.cachedTokens, 63_000);
+    assert.equal(row.steps, 3);
+    assert.equal(row.estimated, false);
   });
 
   it("reads codex input as already holding its cached tokens", () => {
@@ -91,32 +87,6 @@ describe("token-rate meter", () => {
     assert.equal(row.cacheHitRatio, 0.9);
   });
 
-  it("tells opencode's 2.x session totals from 1.x per-step numbers by the step's context", () => {
-    const meter = createAgentMeter();
-    meter.setProvider("opencode");
-    meter.seedUsage({ inputTokens: 400_000, cachedInputTokens: 2_000_000, outputTokens: 30_000 });
-
-    meter.turnStarted(0, "t-oc2");
-    meter.textChunk(1_000, "a:1", "Looking into the failing test.");
-    meter.usageUpdated(2_000, {
-      inputTokens: 402_000,
-      cachedInputTokens: 2_040_000,
-      outputTokens: 30_200,
-      contextWindowUsedTokens: 45_000,
-    });
-    meter.usageUpdated(4_000, {
-      inputTokens: 403_000,
-      cachedInputTokens: 2_085_000,
-      outputTokens: 30_500,
-      contextWindowUsedTokens: 47_000,
-    });
-    const row = meter.turnEnded(5_000, "completed");
-    assert.ok(row);
-    assert.equal(row.outputTokens, 500);
-    assert.equal(row.cachedTokens, 85_000);
-    assert.equal(row.inputTokens, 3_000 + 85_000);
-  });
-
   it("does not count a restored pi session's history when its baseline is unknown", () => {
     const meter = createAgentMeter();
     meter.setProvider("pi");
@@ -126,18 +96,6 @@ describe("token-rate meter", () => {
     const row = meter.turnEnded(6_000, "completed", { inputTokens: 905_000, cachedInputTokens: 630_000, outputTokens: 40_250 });
     assert.ok(row);
     assert.equal(row.outputTokens, 250);
-  });
-
-  it("keeps the stream's base provider over a profile id from hooks", () => {
-    const meter = createAgentMeter();
-    meter.setProvider("codex", true);
-    meter.setProvider("codex-work-profile");
-    meter.seedUsage(null);
-    meter.turnStarted(0, "t-profile");
-    meter.textChunk(1_000, "a:1", "Checking the profile setup.");
-    const row = meter.turnEnded(3_000, "completed", { inputTokens: 50_000, cachedInputTokens: 45_000, outputTokens: 100 });
-    assert.ok(row);
-    assert.equal(row.inputTokens, 50_000);
   });
 
   it("counts only this turn's share of pi session totals, turn after turn", () => {
@@ -392,19 +350,6 @@ describe("token-rate meter", () => {
     assert.equal(live.startedAt, 1_000);
     assert.equal(live.ttftMs, 1_000);
     assert.ok(live.liveTokPerSec !== null && live.liveTokPerSec > 0);
-  });
-
-  it("absorbs the session baseline for session totals if usage arrives before seeding", () => {
-    const meter = createAgentMeter();
-    meter.setProvider("omp");
-    meter.turnStarted(0, "t7");
-    meter.textChunk(500, "a:1", "Hello");
-    meter.usageUpdated(1_000, { outputTokens: 9_000 });
-    meter.textChunk(2_000, "a:1", "Hello there, friend.");
-    const row = meter.turnEnded(2_000, "completed", { outputTokens: 9_040 });
-
-    assert.ok(row);
-    assert.equal(row.outputTokens, 40);
   });
 });
 
