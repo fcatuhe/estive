@@ -32,7 +32,7 @@ mise -C ~/fcode/estive run paseo:tailscale # optional: set local Paseo listen/ho
 | [`config/paseo/shortcuts.json`](./config/paseo/shortcuts.json) | Paseo Local Storage (`mise run paseo:shortcuts:*`) | Paseo desktop keyboard shortcut overrides, diffed, dumped, and applied via [`paseo/shortcuts/`](./paseo/shortcuts/). |
 | [`extensions/`](./extensions/) | Loaded by Pi via `package.json` | House policies, footer/UI helpers, model shortcuts, subscription auth/search, and session helpers. |
 | [`prompts/`](./prompts/) | Loaded by Pi via `package.json` | Slash prompts (`/land`, `/rails-review`). |
-| [`paseo/`](./paseo/README.md) | Pi loadout + Paseo plugin | Paseo tool loadout extension and unified `estive` Paseo plugin (Omarchy theme, Token rate, Usage pace, Agent chime, Page scroll). |
+| [`paseo/`](./paseo/README.md) | Pi loadout + Paseo plugin | Paseo tool loadout extension and the `estive` companion plugin, with per-host live toggles for everyday chat, workstation, and VPS workflows. |
 | [`pi-token-refresher/`](./pi-token-refresher/README.md) | systemd user timer | Refreshes Pi OAuth and MCP tokens before expiry; linked and enabled by `mise bootstrap` on Linux. |
 | [`skills-available/`](./skills-available/) | Opt-in only | Extra skills (`brave-search`, `exa-search`) not linked by default. |
 

@@ -5,7 +5,7 @@ What runs inside [Paseo](https://paseo.sh), the app that hosts these pi sessions
 | Ware | Runs in | What it does |
 |---|---|---|
 | [`extensions/loadout/`](./extensions/loadout/) | pi | Inside Paseo, declares Paseo's agent, workspace and browser tools, and drops the subagents, the worktree jump and the `agent-browser` skill they replace. |
-| [`plugins/estive/`](./plugins/estive/OVERVIEW.md) | Paseo app and daemon | Unified companion plugin with live toggles under Settings → Estive: Omarchy theme, Token rate, Usage pace, Agent chime, and Page scroll. |
+| [`plugins/estive/`](./plugins/estive/OVERVIEW.md) | Paseo app and daemon | Companion plugin with per-host live toggles under Settings → Estive for everyday chat, workstation, and VPS workflows. |
 | [`shortcuts/`](./shortcuts/) | CLI / `mise` tasks | Diff, dump, and apply Paseo desktop keyboard shortcut overrides (`../config/paseo/shortcuts.json`) against Paseo's Local Storage. |
 
 ## Keyboard shortcuts
