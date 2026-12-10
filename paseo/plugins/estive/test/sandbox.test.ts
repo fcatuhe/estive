@@ -35,7 +35,6 @@ function canRunPasta(): boolean {
       [
         "-q",
         "--config-net",
-        "--no-pidns",
         "--no-map-gw",
         "--map-host-loopback",
         "none",
