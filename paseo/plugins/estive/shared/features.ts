@@ -6,7 +6,7 @@ export const estiveFeaturesSchema = z.object({
   tokenRate: z.boolean().default(true),
   usagePace: z.boolean().default(true),
   agentChime: z.boolean().default(true),
-  pageScroll: z.boolean().default(true),
+  pageScroll: z.boolean().default(false),
   hostMonitor: z.boolean().default(false),
   agentSandbox: z.boolean().default(false),
   telegramBridge: z.boolean().default(false),
@@ -48,12 +48,6 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
   hint: string;
 }[] = [
   {
-    key: "pageScroll",
-    group: "general",
-    label: "Page scroll",
-    hint: "Page Up and Page Down scroll the agent chat even while the message box has focus (shared across connected hosts)",
-  },
-  {
     key: "tokenRate",
     group: "general",
     label: "Token rate",
@@ -70,6 +64,12 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "general",
     label: "Agent chime",
     hint: "Short chimes when a foreground agent on this host finishes a turn or requests permission",
+  },
+  {
+    key: "pageScroll",
+    group: "workstation",
+    label: "Page scroll",
+    hint: "Page Up and Page Down scroll the agent chat even while the message box has focus (shared across connected hosts)",
   },
   {
     key: "omarchyTheme",

@@ -14,7 +14,7 @@ test("General features default to enabled while Workstation and VPS opt-in featu
     tokenRate: true,
     usagePace: true,
     agentChime: true,
-    pageScroll: true,
+    pageScroll: false,
     hostMonitor: false,
     agentSandbox: false,
     telegramBridge: false,
@@ -34,13 +34,13 @@ test("feature controller starts, stops, and restarts modules idempotently and cl
     },
   });
 
-  const withTheme = { ...DEFAULT_ESTIVE_FEATURES, omarchyTheme: true };
+  const withTheme = { ...DEFAULT_ESTIVE_FEATURES, omarchyTheme: true, pageScroll: true };
   controller.apply(withTheme);
   controller.apply(withTheme);
   assert.deepEqual(events, ["start:theme", "start:scroll"]);
   assert.deepEqual(controller.activeKeys, ["omarchyTheme", "pageScroll"]);
 
-  controller.apply(DEFAULT_ESTIVE_FEATURES);
+  controller.apply({ ...DEFAULT_ESTIVE_FEATURES, pageScroll: true });
   assert.deepEqual(events, ["start:theme", "start:scroll", "stop:theme"]);
   assert.deepEqual(controller.activeKeys, ["pageScroll"]);
 
@@ -64,8 +64,8 @@ test("every Estive feature belongs to one of the General, Workstation, or VPS se
       ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => item.key),
     ]),
     [
-      ["general", ["pageScroll", "tokenRate", "usagePace", "agentChime"]],
-      ["workstation", ["omarchyTheme"]],
+      ["general", ["tokenRate", "usagePace", "agentChime"]],
+      ["workstation", ["pageScroll", "omarchyTheme"]],
       ["vps", ["hostMonitor", "agentSandbox", "telegramBridge"]],
     ],
   );
