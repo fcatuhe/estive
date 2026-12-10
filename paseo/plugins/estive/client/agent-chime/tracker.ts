@@ -4,6 +4,7 @@ export type ChimeKind = "done" | "request";
 
 export type TrackedAgent = {
   id: string;
+  workspaceId?: string;
   status: string;
   background?: boolean;
   internal?: boolean;
@@ -12,6 +13,74 @@ export type TrackedAgent = {
   attentionReason?: "finished" | "error" | "permission" | null;
   pendingPermissions?: readonly { id: string }[];
 };
+
+export type ActiveRoute =
+  | { kind: "workspace"; serverId: string; workspaceId: string }
+  | { kind: "agent"; serverId: string; agentId: string };
+
+export interface LayoutTabLike {
+  readonly id: string;
+  readonly panelId: string;
+  readonly params: Readonly<Record<string, string | number | undefined>>;
+}
+
+export interface WorkspaceLayoutLike {
+  readonly focusedTabId: string | null;
+  readonly tabs: readonly LayoutTabLike[];
+}
+
+function decodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+export function parseActiveRoute(pathname: string): ActiveRoute | null {
+  const pathOnly = pathname.split(/[?#]/, 1)[0] ?? "";
+  const workspaceMatch = pathOnly.match(/^\/h\/([^/]+)\/workspace\/([^/]+)\/?$/);
+  if (workspaceMatch) {
+    return {
+      kind: "workspace",
+      serverId: decodeSegment(workspaceMatch[1]),
+      workspaceId: decodeSegment(workspaceMatch[2]),
+    };
+  }
+  const agentMatch = pathOnly.match(/^\/h\/([^/]+)\/agent\/([^/]+)\/?$/);
+  if (agentMatch) {
+    return {
+      kind: "agent",
+      serverId: decodeSegment(agentMatch[1]),
+      agentId: decodeSegment(agentMatch[2]),
+    };
+  }
+  return null;
+}
+
+export function focusedAgentIdFromLayout(layout: WorkspaceLayoutLike | null | undefined): string | null {
+  if (!layout?.focusedTabId) return null;
+  const tab = layout.tabs.find((candidate) => candidate.id === layout.focusedTabId);
+  if (!tab || tab.panelId !== "paseo/agent") return null;
+  return typeof tab.params.agentId === "string" && tab.params.agentId.length > 0 ? tab.params.agentId : null;
+}
+
+export function shouldSuppressChime(input: {
+  kind: ChimeKind;
+  agentId: string;
+  workspaceId?: string;
+  selfServerId: string | null;
+  focused: boolean;
+  pathname: string;
+  focusedAgentIdInWorkspace: string | null;
+}): boolean {
+  if (input.kind !== "done" || !input.focused) return false;
+  const route = parseActiveRoute(input.pathname);
+  if (!route) return false;
+  if (input.selfServerId && route.serverId !== input.selfServerId) return false;
+  if (route.kind === "agent") return route.agentId === input.agentId;
+  return Boolean(input.workspaceId && route.workspaceId === input.workspaceId && input.focusedAgentIdInWorkspace === input.agentId);
+}
 
 type Snapshot = {
   status: string;

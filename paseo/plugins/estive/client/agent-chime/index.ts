@@ -1,12 +1,21 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { createChimePlayer } from "./player.ts";
-import { createAgentChimeTracker } from "./tracker.ts";
+import { createAgentChimeTracker, focusedAgentIdFromLayout, shouldSuppressChime } from "./tracker.ts";
+import { readWebFocusContext } from "./web.ts";
 
 export default function contribute(client: PluginClientContext) {
   const play = createChimePlayer((source) => client.playAudio(source));
   const tracker = createAgentChimeTracker();
   let stopped = false;
+  let selfServerId: string | null = null;
   let releaseSubscription: (() => Promise<void>) | null = null;
+
+  void client.paseo.hosts
+    .list()
+    .then((directory) => {
+      if (!stopped) selfServerId = directory.self.serverId;
+    })
+    .catch(() => {});
 
   const unsubscribe = client.paseo.agents.subscribe((update) => {
     if (stopped) return;
@@ -15,7 +24,34 @@ export default function contribute(client: PluginClientContext) {
       return;
     }
     const kind = tracker.onUpsert(update.agent);
-    if (kind) play(kind);
+    if (!kind) return;
+
+    const web = readWebFocusContext();
+    if (web && kind === "done" && web.focused) {
+      let focusedAgentIdInWorkspace: string | null = null;
+      if (update.agent.workspaceId) {
+        try {
+          focusedAgentIdInWorkspace = focusedAgentIdFromLayout(client.workspaceLayout(update.agent.workspaceId).get());
+        } catch {
+          focusedAgentIdInWorkspace = null;
+        }
+      }
+      if (
+        shouldSuppressChime({
+          kind,
+          agentId: update.agent.id,
+          workspaceId: update.agent.workspaceId,
+          selfServerId,
+          focused: web.focused,
+          pathname: web.pathname,
+          focusedAgentIdInWorkspace,
+        })
+      ) {
+        return;
+      }
+    }
+
+    play(kind);
   });
 
   void client.paseo.agents

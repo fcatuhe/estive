@@ -2,7 +2,13 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHIME_MIME_TYPE, CHIMES } from "../client/agent-chime/chimes.ts";
 import { chimeSource, createChimePlayer } from "../client/agent-chime/player.ts";
-import { CHIME_MUTE_METADATA_KEY, createAgentChimeTracker } from "../client/agent-chime/tracker.ts";
+import {
+  CHIME_MUTE_METADATA_KEY,
+  createAgentChimeTracker,
+  focusedAgentIdFromLayout,
+  parseActiveRoute,
+  shouldSuppressChime,
+} from "../client/agent-chime/tracker.ts";
 
 test("plays done when a foreground agent finishes or fails, and ignores initial state, mark-unread, background, and internal agents", () => {
   const tracker = createAgentChimeTracker();
@@ -91,4 +97,43 @@ test("chime player debounces overlapping chimes and swallows playback rejections
   clock += 200;
   play("request");
   assert.deepEqual(played, ["done", "request"]);
+});
+
+test("suppresses done chimes only when the window is focused on that agent's tab, matching herdr", () => {
+  assert.deepEqual(parseActiveRoute("/h/srv_local/workspace/wks_1"), {
+    kind: "workspace",
+    serverId: "srv_local",
+    workspaceId: "wks_1",
+  });
+  assert.deepEqual(parseActiveRoute("/h/srv_local/agent/a1"), {
+    kind: "agent",
+    serverId: "srv_local",
+    agentId: "a1",
+  });
+  assert.equal(parseActiveRoute("/settings"), null);
+
+  const layout = {
+    focusedTabId: "tab-1",
+    tabs: [
+      { id: "tab-1", panelId: "paseo/agent", params: { agentId: "a1" } },
+      { id: "tab-2", panelId: "paseo/terminal", params: { terminalId: "t1" } },
+    ],
+  };
+  assert.equal(focusedAgentIdFromLayout(layout), "a1");
+  assert.equal(focusedAgentIdFromLayout({ ...layout, focusedTabId: "tab-2" }), null);
+
+  const base = {
+    agentId: "a1",
+    workspaceId: "wks_1",
+    selfServerId: "srv_local",
+    focused: true,
+    pathname: "/h/srv_local/workspace/wks_1",
+    focusedAgentIdInWorkspace: "a1",
+  };
+  assert.equal(shouldSuppressChime({ ...base, kind: "done" }), true);
+  assert.equal(shouldSuppressChime({ ...base, kind: "request" }), false);
+  assert.equal(shouldSuppressChime({ ...base, kind: "done", focused: false }), false);
+  assert.equal(shouldSuppressChime({ ...base, kind: "done", focusedAgentIdInWorkspace: "a2" }), false);
+  assert.equal(shouldSuppressChime({ ...base, kind: "done", pathname: "/h/srv_local/workspace/wks_2" }), false);
+  assert.equal(shouldSuppressChime({ ...base, kind: "done", pathname: "/h/srv_vps/workspace/wks_1" }), false);
 });
