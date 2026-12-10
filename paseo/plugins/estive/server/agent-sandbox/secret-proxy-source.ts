@@ -214,21 +214,28 @@ class FilteredService(dbus.service.Object):
 
     @dbus.service.method(IFACE_SERVICE, in_signature="ao", out_signature="aoo")
     def Unlock(self, objects):
+        unlocked_proxy = []
         real_objects = []
         reverse_map = {}
         for obj_path in objects:
             s = str(obj_path)
             if s in (COLLECTION_PATH, ALIAS_DEFAULT_PATH):
-                raise dbus.DBusException("Unlocking the host collection is denied in sandbox", name=ERR_ACCESS_DENIED)
+                real_col = self.state.default_collection_real_path()
+                col_obj = self.state.upstream.get_object(SERVICE_NAME, real_col)
+                locked = bool(dbus.Interface(col_obj, IFACE_PROPS).Get(IFACE_COLLECTION, "Locked"))
+                if locked:
+                    raise dbus.DBusException("Unlocking a locked host collection is denied in sandbox", name=ERR_ACCESS_DENIED)
+                unlocked_proxy.append(dbus.ObjectPath(s))
+                continue
             real_item = self.state.resolve_proxy_item(s)
             real_objects.append(dbus.ObjectPath(real_item))
             reverse_map[real_item] = s
-        if not real_objects:
-            return dbus.Array([], signature="o"), dbus.ObjectPath("/")
-        unlocked_real, _prompt = self.state.upstream_service.Unlock(dbus.Array(real_objects, signature="o"))
-        unlocked_proxy = [
-            dbus.ObjectPath(reverse_map[str(p)]) for p in unlocked_real if str(p) in reverse_map
-        ]
+        if real_objects:
+            unlocked_real, _prompt = self.state.upstream_service.Unlock(dbus.Array(real_objects, signature="o"))
+            for p in unlocked_real:
+                mapped = reverse_map.get(str(p))
+                if mapped:
+                    unlocked_proxy.append(dbus.ObjectPath(mapped))
         return dbus.Array(unlocked_proxy, signature="o"), dbus.ObjectPath("/")
 
     @dbus.service.method(IFACE_SERVICE, in_signature="ao", out_signature="aoo")

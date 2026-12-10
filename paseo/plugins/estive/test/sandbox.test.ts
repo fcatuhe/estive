@@ -364,18 +364,15 @@ except dbus.DBusException:
 finally:
     dbus.Interface(bus.get_object("org.freedesktop.secrets", sess2), "org.freedesktop.Secret.Session").Close()
 
-# 5. LockService and collection Unlock must be denied
+# 5. LockService must be denied; Unlock on already-unlocked default collection returns it without prompting
 lock_blocked = False
 try:
     svc.LockService()
 except dbus.DBusException:
     lock_blocked = True
 
-unlock_col_blocked = False
-try:
-    svc.Unlock([dbus.ObjectPath("/org/freedesktop/secrets/collection/default")])
-except dbus.DBusException:
-    unlock_col_blocked = True
+col_unlocked, col_prompt = svc.Unlock([dbus.ObjectPath("/org/freedesktop/secrets/collection/default")])
+unlock_col_ok = str(col_prompt) == "/" and "/org/freedesktop/secrets/collection/default" in [str(p) for p in col_unlocked]
 
 print(json.dumps({
     "items": items,
@@ -384,7 +381,7 @@ print(json.dumps({
     "createBlocked": create_blocked,
     "extraAttrBlocked": extra_attr_blocked,
     "lockBlocked": lock_blocked,
-    "unlockColBlocked": unlock_col_blocked,
+    "unlockColOk": unlock_col_ok,
 }))
 `;
       const raw = execFileSync("python3", ["-c", pyCheck], {
@@ -398,7 +395,7 @@ print(json.dumps({
         createBlocked: boolean;
         extraAttrBlocked: boolean;
         lockBlocked: boolean;
-        unlockColBlocked: boolean;
+        unlockColOk: boolean;
       };
 
       for (const item of report.items) {
@@ -410,7 +407,7 @@ print(json.dumps({
       assert.equal(report.createBlocked, true);
       assert.equal(report.extraAttrBlocked, true);
       assert.equal(report.lockBlocked, true);
-      assert.equal(report.unlockColBlocked, true);
+      assert.equal(report.unlockColOk, true);
 
       // Reconcile must stop the proxy if the rule's allowlist signature changes
       manager.reconcile([
