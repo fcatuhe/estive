@@ -1,7 +1,8 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
-  type SandboxRule,
-  type SandboxSettings,
+  type ResolvedSandboxRule,
+  type ResolvedSandboxSettings,
+  resolveSandboxSettings,
   sandboxSettings,
   sandboxSettingsSchema,
   sandboxStatusRpc,
@@ -19,7 +20,7 @@ export interface AgentSandboxServerHandle {
 export function registerAgentSandboxServer(server: PluginServerContext, featuresReady: Promise<boolean>): AgentSandboxServerHandle {
   const settingsHandle = server.registerSettings(sandboxSettings);
   const secretProxies = new SecretProxyManager();
-  let cachedSettings: SandboxSettings = sandboxSettingsSchema.parse({});
+  let cachedSettings: ResolvedSandboxSettings = resolveSandboxSettings(sandboxSettingsSchema.parse({}));
   let settingsStatus: "loading" | "ready" | "invalid" | "error" = "loading";
   let settingsError: string | null = null;
   let settingsReady: Promise<void> | null = null;
@@ -84,7 +85,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   const applySettingsState = (state: Awaited<ReturnType<typeof settingsHandle.read>>, expectedGen: number) => {
     if (expectedGen !== generation) return;
     if (state.status === "ready") {
-      cachedSettings = state.values;
+      cachedSettings = resolveSandboxSettings(state.values);
       settingsStatus = "ready";
       settingsError = null;
       if (featureEnabled) {
@@ -110,7 +111,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     return promise;
   };
 
-  const ensureReadySettings = async (): Promise<SandboxSettings | null> => {
+  const ensureReadySettings = async (): Promise<ResolvedSandboxSettings | null> => {
     const featuresOk = await featuresReady;
     if (!featuresOk) {
       throw new Error("agent-sandbox: refusing to launch unsandboxed because Estive feature settings could not be loaded");
@@ -131,13 +132,13 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     return cachedSettings;
   };
 
-  const resolveSecretProxyDir = async (rule: SandboxRule): Promise<string | null> => {
+  const resolveSecretProxyDir = async (rule: ResolvedSandboxRule): Promise<string | null> => {
     if (rule.secretServiceAllowlist.length === 0) return null;
     cancelReapTimer(rule.id);
     return secretProxies.ensureProxy(rule.id, rule.secretServiceAllowlist);
   };
 
-  const resolvePastaPath = (current: SandboxSettings, rule: SandboxRule): string | null => {
+  const resolvePastaPath = (current: ResolvedSandboxSettings, rule: ResolvedSandboxRule): string | null => {
     if (rule.unshareNet || !rule.isolateLoopback) return null;
     if (process.platform !== "linux" || !isExecutable(current.pastaPath)) {
       throw new Error(
@@ -151,7 +152,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     await featuresReady;
     const state = await settingsHandle.read();
     applySettingsState(state, generation);
-    const current = state.status === "ready" ? state.values : cachedSettings;
+    const current = state.status === "ready" ? resolveSandboxSettings(state.values) : cachedSettings;
     return {
       platform: process.platform,
       bwrapPath: current.bwrapPath,
@@ -212,15 +213,9 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       secretProxySocketDir,
     });
 
-    const appendSystemPrompt =
-      rule.appendSystemPrompt.trim().length > 0
-        ? [...(request.appendSystemPrompt ?? []), rule.appendSystemPrompt.trim()]
-        : request.appendSystemPrompt;
-
     return {
       ...request,
       wrap,
-      appendSystemPrompt,
       mcpServers: rule.allowPaseoMcp ? request.mcpServers : stripPaseoMcp(request.mcpServers),
     };
   });

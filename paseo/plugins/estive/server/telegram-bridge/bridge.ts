@@ -2,7 +2,12 @@ import { homedir } from "node:os";
 import type { PaseoApi } from "@getpaseo/client";
 import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import type { AgentTimelineItem, AgentUsage } from "@getpaseo/protocol/agent-types";
-import type { TelegramRoute, TelegramSettings } from "../../shared/telegram-bridge/settings.ts";
+import {
+  type ResolvedTelegramRoute,
+  type TelegramRoute,
+  type TelegramSettings,
+  resolveTelegramSettings,
+} from "../../shared/telegram-bridge/settings.ts";
 
 export interface ResolvedRouteAgentConfig {
   provider: string;
@@ -13,7 +18,7 @@ export interface ResolvedRouteAgentConfig {
 }
 
 export function resolveRouteAgentConfig(
-  route: TelegramRoute,
+  route: TelegramRoute | ResolvedTelegramRoute,
   profiles: readonly AgentProfile[],
   topicLabel?: string | null,
 ): ResolvedRouteAgentConfig {
@@ -31,10 +36,7 @@ export function resolveRouteAgentConfig(
     throw new Error(`Route "${route.id}" has neither provider nor profileId`);
   }
 
-  const promptParts = [profile?.systemPrompt?.trim(), route.systemPrompt?.trim()].filter((part): part is string =>
-    Boolean(part && part.length > 0),
-  );
-
+  const systemPrompt = profile?.systemPrompt?.trim() || undefined;
   const baseTitle = route.agentTitle ?? profile?.name ?? route.id;
   const title = !route.agentTitle && topicLabel ? `${baseTitle} · ${topicLabel}` : baseTitle;
 
@@ -42,7 +44,7 @@ export function resolveRouteAgentConfig(
     provider,
     modeId: route.modeId ?? profile?.modeId,
     thinkingOptionId: route.thinkingOptionId ?? profile?.thinkingOptionId,
-    systemPrompt: promptParts.length > 0 ? promptParts.join("\n\n") : undefined,
+    systemPrompt,
     title,
   };
 }
@@ -135,7 +137,7 @@ interface QueuedPrompt {
 }
 
 interface RouteRuntime {
-  route: TelegramRoute;
+  route: ResolvedTelegramRoute;
   token: string;
   client: TelegramApiClient;
   botId: number | null;
@@ -167,6 +169,7 @@ interface ActiveTurnReply {
   typingTimer: ReturnType<typeof setInterval>;
   thinkingTimer: ReturnType<typeof setTimeout> | null;
   flushTimer: ReturnType<typeof setTimeout> | null;
+  flushInFlight: Promise<void> | null;
   unsubscribeTimeline: () => void;
   finished: boolean;
 }
@@ -238,8 +241,9 @@ export class TelegramBridgeManager {
     this.topicNames.clear();
   }
 
-  async applySettings(settings: TelegramSettings): Promise<void> {
+  async applySettings(rawSettings: TelegramSettings): Promise<void> {
     await this.stop();
+    const settings = resolveTelegramSettings(rawSettings);
     if (!settings.enabled) return;
 
     this.abortController = new AbortController();
@@ -394,7 +398,7 @@ export class TelegramBridgeManager {
     for (const rt of routes) rt.polling = false;
   }
 
-  private computeReplyToMessageId(route: TelegramRoute, msg: TelegramMessage): number | undefined {
+  private computeReplyToMessageId(route: ResolvedTelegramRoute, msg: TelegramMessage): number | undefined {
     if (msg.chat.type === "private") {
       return route.replyToMessageInPrivate ? msg.message_id : undefined;
     }
@@ -408,7 +412,7 @@ export class TelegramBridgeManager {
 
   private getOrCreateTopicRuntime(
     parentRt: RouteRuntime,
-    effectiveRoute: TelegramRoute,
+    effectiveRoute: ResolvedTelegramRoute,
     isForum: boolean,
     topicLabel: string | null,
   ): RouteRuntime {
@@ -772,7 +776,6 @@ export class TelegramBridgeManager {
       },
       title: resolved.title,
       metadata: {
-        ...rt.route.agentMetadata,
         [TELEGRAM_ROUTE_METADATA_KEY]: rt.route.id,
         ...(rt.route.muteChime ? { [AGENT_CHIME_MUTE_METADATA_KEY]: true } : {}),
       },
@@ -835,6 +838,7 @@ export class TelegramBridgeManager {
       }, 4000),
       thinkingTimer: null,
       flushTimer: null,
+      flushInFlight: null,
       unsubscribeTimeline: () => {},
       finished: false,
     };
@@ -944,7 +948,7 @@ export class TelegramBridgeManager {
   }
 
   private async flushPreview(rt: RouteRuntime, state: ActiveTurnReply): Promise<void> {
-    if (state.finished) return;
+    if (state.finished || state.flushInFlight) return;
     const preview = formatProgressPreview({
       partialText: state.partialText,
       activeTool: state.activeTool,
@@ -955,27 +959,36 @@ export class TelegramBridgeManager {
     state.lastEditAt = Date.now();
     state.lastRenderedText = preview;
 
-    try {
-      if (state.draftMessageId === null) {
-        const sent = await rt.client.sendMessage(rt.route.chatId, preview, {
-          topicId: rt.route.topicId,
-          replyToMessageId: state.replyToMessageId,
-          html: false,
-        });
-        state.draftMessageId = sent.message_id;
-        if (!state.finished && (state.partialText.length === 0 || state.activeTool !== null)) {
-          void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
+    let run: Promise<void> | null = null;
+    run = (async () => {
+      try {
+        if (state.draftMessageId === null) {
+          const sent = await rt.client.sendMessage(rt.route.chatId, preview, {
+            topicId: rt.route.topicId,
+            replyToMessageId: state.replyToMessageId,
+            html: false,
+          });
+          state.draftMessageId = sent.message_id;
+          if (!state.finished && (state.partialText.length === 0 || state.activeTool !== null)) {
+            void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
+          }
+        } else {
+          await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, preview, { html: false });
         }
-      } else {
-        await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, preview, { html: false });
+      } catch (error) {
+        if (error instanceof TelegramApiError && error.retryAfterSeconds) {
+          // Honor Telegram 429 retry_after so we stop hammering edits until the window clears.
+          state.lastEditAt = Date.now() + error.retryAfterSeconds * 1000;
+        }
+        // Best-effort partial preview; final message will still be delivered cleanly.
+      } finally {
+        if (state.flushInFlight === run) {
+          state.flushInFlight = null;
+        }
       }
-    } catch (error) {
-      if (error instanceof TelegramApiError && error.retryAfterSeconds) {
-        // Honor Telegram 429 retry_after so we stop hammering edits until the window clears.
-        state.lastEditAt = Date.now() + error.retryAfterSeconds * 1000;
-      }
-      // Best-effort partial preview; final message will still be delivered cleanly.
-    }
+    })();
+    state.flushInFlight = run;
+    await run;
   }
 
   private async finalizeReply(rt: RouteRuntime, state: ActiveTurnReply, errorText: string | null): Promise<void> {
@@ -993,6 +1006,12 @@ export class TelegramBridgeManager {
     state.unsubscribeTimeline();
     if (rt.activeReply === state) {
       rt.activeReply = null;
+    }
+
+    // Wait for any in-flight preview sendMessage/editMessageText so we edit the existing draft
+    // instead of sending a duplicate bubble when turn_completed races with flushPreview.
+    if (state.flushInFlight) {
+      await state.flushInFlight.catch(() => {});
     }
 
     let authoritativeText = state.partialText.trim();
@@ -1018,7 +1037,11 @@ export class TelegramBridgeManager {
       for (let i = 0; i < chunks.length; i++) {
         const chunk = chunks[i];
         if (i === 0 && state.draftMessageId !== null) {
-          await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, chunk, { html: true }).catch(async () => {
+          await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, chunk, { html: true }).catch(async (error) => {
+            // Telegram returns 400 "message is not modified" when the plain-text preview already matches
+            // the final HTML text byte-for-byte; treat that as already delivered instead of double-sending.
+            const msg = error instanceof Error ? error.message : String(error);
+            if (/message is not modified/i.test(msg)) return;
             await rt.client.sendMessage(rt.route.chatId, chunk, {
               topicId: rt.route.topicId,
               replyToMessageId: state.replyToMessageId,

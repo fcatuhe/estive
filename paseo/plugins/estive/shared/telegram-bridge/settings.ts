@@ -18,7 +18,6 @@ export const telegramTopicOverrideSchema = z.object({
   modeId: z.string().min(1).optional(),
   thinkingOptionId: z.string().min(1).optional(),
   agentTitle: z.string().min(1).optional(),
-  systemPrompt: z.string().optional(),
   replyToMessageInGroup: z.boolean().optional(),
   idleCloseMinutes: z.number().int().min(0).max(1440).optional(),
 });
@@ -26,17 +25,17 @@ export const telegramTopicOverrideSchema = z.object({
 export const telegramRouteSchema = z
   .object({
     id: z.string().min(1),
-    enabled: z.boolean().default(true),
+    enabled: z.boolean().optional(),
     botToken: z.string().min(1).optional(),
     botTokenEnv: z.string().min(1).optional(),
     botTokenSecretTool: secretToolRefSchema.optional(),
     chatId: z.string().min(1),
     topicId: z.number().int().positive().optional(),
-    perTopicSessions: z.boolean().default(false),
-    topicOverrides: z.record(z.string().min(1), telegramTopicOverrideSchema).default({}),
-    allowedUserIds: z.array(z.string().min(1)).default([]),
-    requireMentionInGroup: z.boolean().default(true),
-    groupContextWindow: z.number().int().min(0).max(50).default(10),
+    perTopicSessions: z.boolean().optional(),
+    topicOverrides: z.record(z.string().min(1), telegramTopicOverrideSchema).optional(),
+    allowedUserIds: z.array(z.string().min(1)).optional(),
+    requireMentionInGroup: z.boolean().optional(),
+    groupContextWindow: z.number().int().min(0).max(50).optional(),
     workspaceCwd: z.string().min(1),
     agentId: z.string().min(1).optional(),
     profileId: z.string().min(1).optional(),
@@ -44,28 +43,26 @@ export const telegramRouteSchema = z
     modeId: z.string().min(1).optional(),
     thinkingOptionId: z.string().min(1).optional(),
     agentTitle: z.string().min(1).optional(),
-    systemPrompt: z.string().optional(),
-    agentMetadata: z.record(z.string(), z.union([z.string(), z.boolean(), z.number()])).default({}),
-    partialUpdates: z.boolean().default(true),
-    editThrottleMs: z.number().int().min(400).max(10000).default(1200),
-    replyToMessageInPrivate: z.boolean().default(false),
+    partialUpdates: z.boolean().optional(),
+    editThrottleMs: z.number().int().min(400).max(10000).optional(),
+    replyToMessageInPrivate: z.boolean().optional(),
     replyToMessageInGroup: z.boolean().optional(),
-    muteChime: z.boolean().default(true),
-    transcribeVoice: z.boolean().default(true),
-    echoVoiceTranscript: z.boolean().default(true),
-    activeTurnBehavior: z.enum(["steer", "queue", "interrupt"]).default("steer"),
-    /** Close (hibernate) idle Telegram agents after N minutes without archiving (0 = disabled). */
-    idleCloseMinutes: z.number().int().min(0).max(1440).default(0),
+    muteChime: z.boolean().optional(),
+    transcribeVoice: z.boolean().optional(),
+    echoVoiceTranscript: z.boolean().optional(),
+    activeTurnBehavior: z.enum(["steer", "queue", "interrupt"]).optional(),
+    /** Close (hibernate) idle Telegram agents after N minutes without archiving (0 = disabled, default 30). */
+    idleCloseMinutes: z.number().int().min(0).max(1440).optional(),
   })
   .refine((route) => Boolean(route.profileId || route.provider), {
     message: "Each route must specify either profileId or provider",
   })
-  .refine((route) => !route.chatId.startsWith("-") || route.allowedUserIds.length > 0, {
+  .refine((route) => !route.chatId.startsWith("-") || (route.allowedUserIds?.length ?? 0) > 0, {
     message: "Group routes (negative chatId) must specify a non-empty allowedUserIds allowlist",
   });
 
 export const telegramSettingsSchema = z.object({
-  enabled: z.boolean().default(true),
+  enabled: z.boolean().optional(),
   routes: z.array(telegramRouteSchema).default([]),
 });
 
@@ -73,6 +70,82 @@ export type SecretToolRef = z.infer<typeof secretToolRefSchema>;
 export type TelegramTopicOverride = z.infer<typeof telegramTopicOverrideSchema>;
 export type TelegramRoute = z.infer<typeof telegramRouteSchema>;
 export type TelegramSettings = z.infer<typeof telegramSettingsSchema>;
+
+export interface ResolvedTelegramRoute {
+  id: string;
+  enabled: boolean;
+  botToken?: string;
+  botTokenEnv?: string;
+  botTokenSecretTool?: SecretToolRef;
+  chatId: string;
+  topicId?: number;
+  perTopicSessions: boolean;
+  topicOverrides: Record<string, TelegramTopicOverride>;
+  allowedUserIds: string[];
+  requireMentionInGroup: boolean;
+  groupContextWindow: number;
+  workspaceCwd: string;
+  agentId?: string;
+  profileId?: string;
+  provider?: string;
+  modeId?: string;
+  thinkingOptionId?: string;
+  agentTitle?: string;
+  partialUpdates: boolean;
+  editThrottleMs: number;
+  replyToMessageInPrivate: boolean;
+  replyToMessageInGroup?: boolean;
+  muteChime: boolean;
+  transcribeVoice: boolean;
+  echoVoiceTranscript: boolean;
+  activeTurnBehavior: "steer" | "queue" | "interrupt";
+  idleCloseMinutes: number;
+}
+
+export interface ResolvedTelegramSettings {
+  enabled: boolean;
+  routes: ResolvedTelegramRoute[];
+}
+
+export function resolveTelegramRoute(route: TelegramRoute): ResolvedTelegramRoute {
+  return {
+    id: route.id,
+    enabled: route.enabled ?? true,
+    botToken: route.botToken,
+    botTokenEnv: route.botTokenEnv,
+    botTokenSecretTool: route.botTokenSecretTool,
+    chatId: route.chatId,
+    topicId: route.topicId,
+    perTopicSessions: route.perTopicSessions ?? false,
+    topicOverrides: route.topicOverrides ?? {},
+    allowedUserIds: route.allowedUserIds ?? [],
+    requireMentionInGroup: route.requireMentionInGroup ?? true,
+    groupContextWindow: route.groupContextWindow ?? 10,
+    workspaceCwd: route.workspaceCwd,
+    agentId: route.agentId,
+    profileId: route.profileId,
+    provider: route.provider,
+    modeId: route.modeId,
+    thinkingOptionId: route.thinkingOptionId,
+    agentTitle: route.agentTitle,
+    partialUpdates: route.partialUpdates ?? true,
+    editThrottleMs: route.editThrottleMs ?? 1200,
+    replyToMessageInPrivate: route.replyToMessageInPrivate ?? false,
+    replyToMessageInGroup: route.replyToMessageInGroup,
+    muteChime: route.muteChime ?? true,
+    transcribeVoice: route.transcribeVoice ?? true,
+    echoVoiceTranscript: route.echoVoiceTranscript ?? true,
+    activeTurnBehavior: route.activeTurnBehavior ?? "steer",
+    idleCloseMinutes: route.idleCloseMinutes ?? 30,
+  };
+}
+
+export function resolveTelegramSettings(settings: TelegramSettings): ResolvedTelegramSettings {
+  return {
+    enabled: settings.enabled ?? true,
+    routes: settings.routes.map(resolveTelegramRoute),
+  };
+}
 
 export const telegramSettings = defineSettings({
   id: "telegram",

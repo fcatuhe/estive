@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { SandboxRule, SecretServiceMatcher } from "../../shared/agent-sandbox/settings.ts";
+import type { ResolvedSandboxRule, SecretServiceMatcher } from "../../shared/agent-sandbox/settings.ts";
 import { SECRET_PROXY_PY } from "./secret-proxy-source.ts";
 
 interface RunningProxy {
@@ -291,7 +291,7 @@ export class SecretProxyManager {
     rmSync(running.rootDir, { recursive: true, force: true });
   }
 
-  reconcile(rules: readonly SandboxRule[]): void {
+  reconcile(rules: readonly ResolvedSandboxRule[]): void {
     const activeSignatures = new Map<string, string>();
     for (const rule of rules) {
       if (rule.enabled && rule.secretServiceAllowlist.length > 0) {

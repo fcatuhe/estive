@@ -16,7 +16,7 @@ import {
   stripPaseoMcp,
 } from "../server/agent-sandbox/sandbox.ts";
 import { SecretProxyManager } from "../server/agent-sandbox/secret-proxy.ts";
-import { sandboxSettingsSchema } from "../shared/agent-sandbox/settings.ts";
+import { resolveSandboxRule, sandboxSettingsSchema } from "../shared/agent-sandbox/settings.ts";
 
 function canRunBwrap(): boolean {
   if (process.platform !== "linux" || !isExecutable("/usr/bin/bwrap")) return false;
@@ -97,7 +97,6 @@ describe("agent-sandbox", () => {
         match: {
           workspaceIds: ["wks_huttix"],
           cwdPrefixes: ["~/Work/huttix"],
-          metadataKey: "huttix",
         },
         providerAuthBinds: [{ host: "~/.huttix-pi-auth", sandbox: "~/.pi" }],
         extraRoBinds: ["~/.local/share/mise"],
@@ -125,23 +124,18 @@ describe("agent-sandbox", () => {
     assert.doesNotThrow(() => assertSafeSandboxCwd("/home/azade/Work/huttix", "/home/azade", (p) => p));
   });
 
-  it("matches rules by workspaceId, cwd prefix, metadataKey, and forced metadata without metadata downgrade", () => {
+  it("matches rules by workspaceId, cwd prefix, and forced metadata without metadata downgrade", () => {
     const multiSettings = sandboxSettingsSchema.parse({
-      enabled: true,
-      bwrapPath: "/usr/bin/bwrap",
       rules: [
         baseSettings.rules[0],
         {
           id: "relaxed",
-          label: "Relaxed",
-          enabled: true,
           match: { cwdPrefixes: ["~/Scratch"] },
         },
       ],
     });
     assert.equal(matchSandboxRule(baseSettings, { workspaceId: "wks_huttix" }, "/home/azade")?.id, "huttix");
     assert.equal(matchSandboxRule(baseSettings, { cwd: "/home/azade/Work/huttix/sub" }, "/home/azade")?.id, "huttix");
-    assert.equal(matchSandboxRule(baseSettings, { metadata: { huttix: true } }, "/home/azade")?.id, "huttix");
     assert.equal(matchSandboxRule(baseSettings, { metadata: { [SANDBOX_METADATA_KEY]: "huttix" } }, "/home/azade")?.id, "huttix");
     assert.equal(matchSandboxRule(baseSettings, { cwd: "/home/azade/Projects/other" }, "/home/azade"), null);
     // Crafted metadata pointing to "relaxed" cannot downgrade a workspace matched by cwd rule "huttix"
@@ -422,9 +416,11 @@ print(json.dumps({
 
       // Reconcile must stop the proxy if the rule's allowlist signature changes
       manager.reconcile([
-        sandboxSettingsSchema.parse({
-          rules: [{ id: "test-rule", label: "Updated", match: {}, secretServiceAllowlist: [{ service: "other" }] }],
-        }).rules[0],
+        resolveSandboxRule(
+          sandboxSettingsSchema.parse({
+            rules: [{ id: "test-rule", match: {}, secretServiceAllowlist: [{ service: "other" }] }],
+          }).rules[0],
+        ),
       ]);
       assert.equal(manager.activeCount(), 0);
     } finally {
@@ -494,23 +490,19 @@ print(json.dumps({
     }
   });
 
-  it("anchors HOME and providerAuthBinds on the workspace root and remounts / and host HOME read-only", () => {
+  it("anchors HOME and providerAuthBinds (including string shorthand) on the workspace root and remounts / and host HOME read-only", () => {
     const parsed = sandboxSettingsSchema.parse({
       rules: [
         {
           id: "airial-azade",
-          label: "Azade",
           match: { cwdPrefixes: ["~/airial/azade"] },
-          providerAuthBinds: [
-            {
-              host: "~/.gemini/antigravity-cli/antigravity-oauth-token",
-              sandbox: "~/.gemini/antigravity-cli/antigravity-oauth-token",
-              readOnly: false,
-            },
-          ],
+          providerAuthBinds: ["~/.gemini/antigravity-cli/antigravity-oauth-token"],
         },
       ],
     });
+    // Minimal stored config stays minimal without hydrating default noise
+    assert.deepEqual(Object.keys(parsed), ["rules"]);
+    assert.deepEqual(Object.keys(parsed.rules[0]), ["id", "match", "providerAuthBinds"]);
     const rule = parsed.rules[0];
     assert.equal(
       resolveSandboxRoot(rule, "/home/azade/airial/azade/notes", "/home/azade", (p) => p),

@@ -1,4 +1,4 @@
-import type { TelegramRoute } from "../../shared/telegram-bridge/settings.ts";
+import { type ResolvedTelegramRoute, type TelegramRoute, resolveTelegramRoute } from "../../shared/telegram-bridge/settings.ts";
 
 export interface TelegramUser {
   id: number;
@@ -182,10 +182,11 @@ export function resolveTopicLabel(msg: TelegramMessage, knownTopicName?: string 
 }
 
 export function resolveEffectiveRouteForTopic(
-  route: TelegramRoute,
+  rawRoute: TelegramRoute | ResolvedTelegramRoute,
   msg: TelegramMessage,
   knownTopicName?: string | null,
-): TelegramRoute | null {
+): ResolvedTelegramRoute | null {
+  const route = resolveTelegramRoute(rawRoute);
   if (!route.perTopicSessions || route.topicId !== undefined) {
     return route;
   }
@@ -207,7 +208,7 @@ export function resolveEffectiveRouteForTopic(
   };
 }
 
-export function matchesRouteChat(route: TelegramRoute, msg: TelegramMessage): boolean {
+export function matchesRouteChat(route: TelegramRoute | ResolvedTelegramRoute, msg: TelegramMessage): boolean {
   if (String(msg.chat.id) !== route.chatId) return false;
   if (route.topicId !== undefined) {
     const incoming = normalizeOutboundTopicId(getForumThreadId(msg));
@@ -217,16 +218,23 @@ export function matchesRouteChat(route: TelegramRoute, msg: TelegramMessage): bo
   return true;
 }
 
-export function isSenderAllowed(route: TelegramRoute, msg: TelegramMessage): boolean {
-  if (route.allowedUserIds.length === 0) {
+export function isSenderAllowed(rawRoute: TelegramRoute | ResolvedTelegramRoute, msg: TelegramMessage): boolean {
+  const allowedUserIds = rawRoute.allowedUserIds ?? [];
+  if (allowedUserIds.length === 0) {
     // Fail closed for groups/supergroups; in private DMs chatId already pins the single user.
     return msg.chat.type === "private";
   }
   if (!msg.from) return false;
-  return route.allowedUserIds.includes(String(msg.from.id));
+  return allowedUserIds.includes(String(msg.from.id));
 }
 
-export function shouldTriggerRoute(route: TelegramRoute, msg: TelegramMessage, botUsername: string | null, botId: number | null): boolean {
+export function shouldTriggerRoute(
+  rawRoute: TelegramRoute | ResolvedTelegramRoute,
+  msg: TelegramMessage,
+  botUsername: string | null,
+  botId: number | null,
+): boolean {
+  const route = resolveTelegramRoute(rawRoute);
   if (!matchesRouteChat(route, msg)) return false;
   if (!isSenderAllowed(route, msg)) return false;
 

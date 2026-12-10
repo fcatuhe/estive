@@ -30,7 +30,7 @@ import {
   transcribeAudioViaPaseo,
   transcribePcmViaPaseo,
 } from "../server/telegram-bridge/speech.ts";
-import { telegramRouteSchema } from "../shared/telegram-bridge/settings.ts";
+import { resolveTelegramRoute, telegramRouteSchema, telegramSettingsSchema } from "../shared/telegram-bridge/settings.ts";
 
 function hasFfmpeg(): boolean {
   try {
@@ -150,10 +150,16 @@ describe("telegram-bridge", () => {
     const profileRoute = telegramRouteSchema.parse({
       id: "azade-dm",
       chatId: "7721714219",
-      workspaceCwd: "/home/azade/Telegram/azade",
+      workspaceCwd: "/home/azade/airial/azade",
       profileId: "azade",
-      systemPrompt: "Canal Telegram.",
     });
+    // Minimal route stays minimal without hydrating defaults into JSON
+    assert.deepEqual(Object.keys(profileRoute), ["id", "chatId", "workspaceCwd", "profileId"]);
+    const resolvedRoute = resolveTelegramRoute(profileRoute);
+    assert.equal(resolvedRoute.idleCloseMinutes, 30);
+    assert.equal(resolvedRoute.transcribeVoice, true);
+    assert.deepEqual(Object.keys(telegramSettingsSchema.parse({})), ["routes"]);
+
     const resolved = resolveRouteAgentConfig(profileRoute, [
       {
         id: "azade",
@@ -169,7 +175,7 @@ describe("telegram-bridge", () => {
     assert.equal(resolved.modeId, "full-access");
     assert.equal(resolved.thinkingOptionId, "high");
     assert.equal(resolved.title, "Azade 🐐");
-    assert.equal(resolved.systemPrompt, "Tu es Azade 🐐.\n\nCanal Telegram.");
+    assert.equal(resolved.systemPrompt, "Tu es Azade 🐐.");
 
     // Forum topic without explicit agentTitle inherits profile.name + " · <topic>"
     const topicResolved = resolveRouteAgentConfig(
@@ -519,18 +525,19 @@ describe("telegram-bridge", () => {
       12_000,
     );
 
-    // idleCloseMinutes defaults to 0 and supports per-topic overrides
-    assert.equal(forumRoute.idleCloseMinutes, 0);
+    // idleCloseMinutes is omitted from raw JSON, resolves to 30 by default, and supports per-topic overrides
+    assert.equal(forumRoute.idleCloseMinutes, undefined);
+    assert.equal(resolveTelegramRoute(forumRoute).idleCloseMinutes, 30);
     const hibernating = telegramRouteSchema.parse({
       id: "huttix-vps",
       chatId: "-1003430407760",
       allowedUserIds: ["7721714219"],
-      workspaceCwd: "/home/azade/Telegram/huttix",
+      workspaceCwd: "/home/azade/airial/huttix",
       profileId: "huttix",
-      idleCloseMinutes: 30,
+      idleCloseMinutes: 0,
       topicOverrides: { "42": { idleCloseMinutes: 60 } },
     });
-    assert.equal(hibernating.idleCloseMinutes, 30);
-    assert.equal(hibernating.topicOverrides["42"]?.idleCloseMinutes, 60);
+    assert.equal(resolveTelegramRoute(hibernating).idleCloseMinutes, 0);
+    assert.equal(hibernating.topicOverrides?.["42"]?.idleCloseMinutes, 60);
   });
 });

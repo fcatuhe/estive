@@ -2,7 +2,13 @@ import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, posix, resolve } from "node:path";
 import type { PluginLaunchWrap } from "@getpaseo/plugin/server";
-import type { SandboxRule, SandboxSettings } from "../../shared/agent-sandbox/settings.ts";
+import {
+  type ResolvedSandboxRule,
+  type SandboxRule,
+  type SandboxSettings,
+  resolveSandboxRule,
+  resolveSandboxSettings,
+} from "../../shared/agent-sandbox/settings.ts";
 
 export const SANDBOX_METADATA_KEY = "agent-sandbox.rule";
 
@@ -20,13 +26,14 @@ const FORBIDDEN_HOME_SUBPATHS = [".ssh", ".gnupg", ".paseo", ".config", ".local/
  * commands started in a subdirectory share the same persistent home.
  */
 export function resolveSandboxRoot(
-  rule: SandboxRule,
+  rule: SandboxRule | ResolvedSandboxRule,
   resolvedCwd: string,
   realHome: string,
   resolveRealPath: (p: string) => string = realpathSync,
 ): string {
+  const cwdPrefixes = rule.match.cwdPrefixes ?? [];
   let bestPrefix: string | null = null;
-  for (const prefix of rule.match.cwdPrefixes) {
+  for (const prefix of cwdPrefixes) {
     if (isPathWithin(resolvedCwd, prefix, realHome, resolveRealPath)) {
       const canonicalPrefix = canonicalizePath(prefix, realHome, resolveRealPath);
       if (!bestPrefix || canonicalPrefix.length > bestPrefix.length) {
@@ -118,24 +125,23 @@ export function matchSandboxRule(
   ctx: MatchContext,
   homeDir: string = homedir(),
   resolveRealPath: (p: string) => string = realpathSync,
-): SandboxRule | null {
-  if (!settings.enabled) return null;
+): ResolvedSandboxRule | null {
+  const resolved = resolveSandboxSettings(settings);
+  if (!resolved.enabled) return null;
 
   // Match explicit host rules first so caller-controlled metadata cannot downgrade a stricter workspace/cwd rule.
-  for (const rule of settings.rules) {
+  for (const rule of resolved.rules) {
     if (!rule.enabled) continue;
-    const { workspaceIds, cwdPrefixes, metadataKey, labelKey } = rule.match;
+    const { workspaceIds, cwdPrefixes } = rule.match;
 
     if (ctx.workspaceId && workspaceIds.includes(ctx.workspaceId)) return rule;
     if (ctx.cwd && cwdPrefixes.some((prefix) => isPathWithin(ctx.cwd as string, prefix, homeDir, resolveRealPath))) return rule;
-    if (metadataKey && ctx.metadata && ctx.metadata[metadataKey] === true) return rule;
-    if (labelKey && ctx.labels && Object.prototype.hasOwnProperty.call(ctx.labels, labelKey)) return rule;
   }
 
   // Fallback to rule ID stamped at creation time (e.g. if workspace metadata outlived a prefix rename).
   const forcedRuleId = typeof ctx.metadata?.[SANDBOX_METADATA_KEY] === "string" ? ctx.metadata[SANDBOX_METADATA_KEY] : null;
   if (forcedRuleId) {
-    const forced = settings.rules.find((rule) => rule.enabled && rule.id === forcedRuleId);
+    const forced = resolved.rules.find((rule) => rule.enabled && rule.id === forcedRuleId);
     if (forced) return forced;
   }
 
@@ -145,7 +151,7 @@ export function matchSandboxRule(
 export interface BuildWrapOptions {
   bwrapPath: string;
   pastaPath?: string | null;
-  rule: SandboxRule;
+  rule: SandboxRule | ResolvedSandboxRule;
   cwd: string;
   homeDir?: string;
   xdgRuntimeDir?: string | null;
@@ -159,7 +165,7 @@ export interface BuildWrapOptions {
 export function buildBwrapWrap({
   bwrapPath,
   pastaPath = null,
-  rule,
+  rule: rawRule,
   cwd,
   homeDir = homedir(),
   xdgRuntimeDir = process.env.XDG_RUNTIME_DIR ?? null,
@@ -169,6 +175,7 @@ export function buildBwrapWrap({
   pathExists = existsSync,
   resolveRealPath = realpathSync,
 }: BuildWrapOptions): PluginLaunchWrap {
+  const rule = resolveSandboxRule(rawRule);
   if (!isAbsolute(bwrapPath)) {
     throw new Error(`agent-sandbox: bwrapPath must be absolute, got "${bwrapPath}"`);
   }

@@ -1,7 +1,8 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
-  type TelegramSettings,
+  type ResolvedTelegramSettings,
+  resolveTelegramSettings,
   telegramSettings,
   telegramSettingsSchema,
   telegramStatusRpc,
@@ -16,7 +17,7 @@ export interface TelegramBridgeServerHandle {
 
 export function registerTelegramBridgeServer(server: PluginServerContext): TelegramBridgeServerHandle {
   const settingsHandle = server.registerSettings(telegramSettings);
-  let cachedSettings: TelegramSettings = telegramSettingsSchema.parse({});
+  let cachedSettings: ResolvedTelegramSettings = resolveTelegramSettings(telegramSettingsSchema.parse({}));
   let localConn: LocalDaemonConnection | null = null;
   let connectingLocal: Promise<LocalDaemonConnection> | null = null;
   let featureEnabled = false;
@@ -91,7 +92,7 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
       featureEnabled = true;
       const startGen = ++generation;
 
-      const applyIfCurrent = (nextSettings: TelegramSettings) =>
+      const applyIfCurrent = (nextSettings: ResolvedTelegramSettings) =>
         enqueue(async () => {
           if (!featureEnabled || startGen !== generation) return;
           cachedSettings = nextSettings;
@@ -106,7 +107,7 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
         const state = await settingsHandle.read();
         if (!featureEnabled || startGen !== generation) return;
         if (state.status === "ready") {
-          cachedSettings = state.values;
+          cachedSettings = resolveTelegramSettings(state.values);
           await manager.applySettings(cachedSettings);
           if (!cachedSettings.enabled) {
             await closeLocalConnection();
@@ -117,7 +118,9 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
       const stopSettings = settingsHandle.subscribe((state) => {
         if (!featureEnabled || startGen !== generation) return;
         if (state.status === "ready") {
-          void applyIfCurrent(state.values).catch((error) => console.error("[telegram-bridge] reload failed:", error));
+          void applyIfCurrent(resolveTelegramSettings(state.values)).catch((error) =>
+            console.error("[telegram-bridge] reload failed:", error),
+          );
         }
       });
 
