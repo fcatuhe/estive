@@ -1,0 +1,280 @@
+import { execFile } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { statfs } from "node:fs/promises";
+import os from "node:os";
+import { promisify } from "node:util";
+import {
+  type DiskUsage,
+  HISTORY_LENGTH,
+  type HostSample,
+  type HostStats,
+  type MemoryPressure,
+  type MemoryUsage,
+  SAMPLE_INTERVAL_MS,
+} from "../../shared/host-monitor/stats.ts";
+
+const execFileAsync = promisify(execFile);
+
+const DISK_INTERVAL_MS = 30_000;
+const IGNORED_DISK_FS = new Set(["squashfs", "iso9660", "udf", "erofs"]);
+const MAC_COMMAND_TIMEOUT_MS = 1_500;
+const MAC_PRESSURE_LEVELS: Record<string, MemoryPressure> = { "1": "normal", "2": "warning", "4": "critical" };
+
+export interface CpuTimes {
+  idle: number;
+  total: number;
+}
+
+export interface MountEntry {
+  device: string;
+  mount: string;
+  fsType: string;
+}
+
+/** Linux /proc/stat aggregate line: iowait counts as idle, hypervisor steal counts as busy. */
+export function parseProcCpuLine(line: string): CpuTimes | null {
+  if (!line.startsWith("cpu ")) return null;
+  const [user = 0, nice = 0, system = 0, idle = 0, iowait = 0, irq = 0, softirq = 0, steal = 0] = line
+    .trim()
+    .split(/\s+/)
+    .slice(1)
+    .map(Number);
+  return { idle: idle + iowait, total: user + nice + system + idle + iowait + irq + softirq + steal };
+}
+
+function readCpuTimes(): CpuTimes {
+  try {
+    const firstLine = readFileSync("/proc/stat", "utf8").split("\n", 1)[0] ?? "";
+    const parsed = parseProcCpuLine(firstLine);
+    if (parsed) return parsed;
+  } catch {
+    // Non-Linux hosts fall back to os.cpus().
+  }
+  let idle = 0;
+  let total = 0;
+  for (const cpu of os.cpus()) {
+    const { user, nice, sys, idle: cpuIdle, irq } = cpu.times;
+    idle += cpuIdle;
+    total += user + nice + sys + cpuIdle + irq;
+  }
+  return { idle, total };
+}
+
+export function parseProcMemAvailable(meminfo: string): number | null {
+  const match = /^MemAvailable:\s+(\d+) kB/m.exec(meminfo);
+  return match ? Number(match[1]) * 1024 : null;
+}
+
+function readMemory(): MemoryUsage {
+  const totalBytes = os.totalmem();
+  const usage = (usedBytes: number): MemoryUsage => ({
+    totalBytes,
+    usedBytes: Math.min(Math.max(usedBytes, 0), totalBytes),
+    cachedBytes: null,
+    pressure: null,
+  });
+  try {
+    const available = parseProcMemAvailable(readFileSync("/proc/meminfo", "utf8"));
+    if (available !== null) return usage(totalBytes - available);
+  } catch {
+    // Non-Linux hosts fall back to os.freemem().
+  }
+  return usage(totalBytes - os.freemem());
+}
+
+export function parseVmStat(output: string): { pageSize: number; pages: Map<string, number> } | null {
+  const pageSize = /page size of (\d+) bytes/.exec(output);
+  if (!pageSize) return null;
+  const pages = new Map<string, number>();
+  for (const line of output.split("\n")) {
+    const match = /^"?([^":]+)"?:\s+(\d+)\.?$/.exec(line.trim());
+    if (match?.[1] && match[2]) pages.set(match[1], Number(match[2]));
+  }
+  return { pageSize: Number(pageSize[1]), pages };
+}
+
+export function macMemoryFromVmStat(output: string, totalBytes: number): Omit<MemoryUsage, "pressure"> | null {
+  const parsed = parseVmStat(output);
+  if (!parsed) return null;
+  const { pageSize, pages } = parsed;
+  const anonymous = pages.get("Anonymous pages");
+  const fileBacked = pages.get("File-backed pages");
+  const wired = pages.get("Pages wired down");
+  const compressor = pages.get("Pages occupied by compressor");
+  if (anonymous === undefined || fileBacked === undefined || wired === undefined || compressor === undefined) {
+    return null;
+  }
+  const purgeable = pages.get("Pages purgeable") ?? 0;
+  const clamp = (bytes: number) => Math.min(Math.max(bytes, 0), totalBytes);
+  return {
+    totalBytes,
+    usedBytes: clamp((Math.max(anonymous - purgeable, 0) + wired + compressor) * pageSize),
+    cachedBytes: clamp((fileBacked + purgeable) * pageSize),
+  };
+}
+
+async function readMacPressure(): Promise<MemoryPressure | null> {
+  try {
+    const { stdout } = await execFileAsync("/usr/sbin/sysctl", ["-n", "kern.memorystatus_vm_pressure_level"], {
+      timeout: MAC_COMMAND_TIMEOUT_MS,
+    });
+    return MAC_PRESSURE_LEVELS[stdout.trim()] ?? null;
+  } catch {
+    return null;
+  }
+}
+
+async function readMacMemory(): Promise<MemoryUsage | null> {
+  const totalBytes = os.totalmem();
+  const [vmStat, pressure] = await Promise.all([
+    execFileAsync("/usr/bin/vm_stat", [], { timeout: MAC_COMMAND_TIMEOUT_MS }).then(
+      ({ stdout }) => stdout,
+      () => null,
+    ),
+    readMacPressure(),
+  ]);
+  const memory = vmStat === null ? null : macMemoryFromVmStat(vmStat, totalBytes);
+  return memory ? { ...memory, pressure } : null;
+}
+
+function unescapeMountField(field: string): string {
+  return field.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+}
+
+/** Deduplicates block-backed (and ZFS) mounts by shortest mount path per device. */
+export function parseLocalMounts(mountsRaw: string, platform: NodeJS.Platform = process.platform): MountEntry[] {
+  const byDevice = new Map<string, MountEntry>();
+  for (const line of mountsRaw.split("\n")) {
+    const [device, mount, fsType] = line.split(" ").map(unescapeMountField);
+    if (!device || !mount || !fsType || IGNORED_DISK_FS.has(fsType)) continue;
+    if (!device.startsWith("/dev/") && fsType !== "zfs") continue;
+    const seen = byDevice.get(device);
+    if (!seen || mount.length < seen.mount.length) {
+      byDevice.set(device, { device, mount, fsType });
+    }
+  }
+  if (byDevice.size === 0) {
+    return [{ device: "", mount: "/", fsType: platform === "darwin" ? "apfs" : "" }];
+  }
+  return [...byDevice.values()].sort((a, b) => a.mount.localeCompare(b.mount));
+}
+
+function readLocalMounts(): MountEntry[] {
+  let raw = "";
+  try {
+    raw = readFileSync("/proc/mounts", "utf8");
+  } catch {
+    // Non-Linux hosts fall back to root filesystem.
+  }
+  return parseLocalMounts(raw);
+}
+
+async function readDisks(): Promise<DiskUsage[]> {
+  const disks = await Promise.all(
+    readLocalMounts().map(async ({ device, mount, fsType }): Promise<DiskUsage | null> => {
+      try {
+        const fs = await statfs(mount);
+        if (fs.blocks === 0) return null;
+        const totalBytes = fs.blocks * fs.bsize;
+        return {
+          mount,
+          device,
+          fsType,
+          totalBytes,
+          usedBytes: totalBytes - fs.bfree * fs.bsize,
+          availableBytes: fs.bavail * fs.bsize,
+        };
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return disks.filter((disk): disk is DiskUsage => disk !== null);
+}
+
+export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
+  const isMac = process.platform === "darwin";
+  const history: HostSample[] = [];
+  let previousCpu = readCpuTimes();
+  let disks: DiskUsage[] = [];
+  let diskRead: Promise<void> | null = null;
+  let macMemory: MemoryUsage | null = null;
+  let macMemoryRead: Promise<void> | null = null;
+  let memory = readMemory();
+
+  const refreshMacMemory = () => {
+    macMemoryRead ??= readMacMemory()
+      .then((next) => {
+        if (next) macMemory = next;
+      })
+      .finally(() => {
+        macMemoryRead = null;
+      });
+    return macMemoryRead;
+  };
+
+  const tick = () => {
+    const now = Date.now();
+    const cpu = readCpuTimes();
+    const totalDelta = cpu.total - previousCpu.total;
+    const idleDelta = cpu.idle - previousCpu.idle;
+    if (isMac) void refreshMacMemory();
+    memory = macMemory ?? readMemory();
+
+    const sample: HostSample = {
+      at: now,
+      cpuPercent: totalDelta > 0 ? Math.min(Math.max((1 - idleDelta / totalDelta) * 100, 0), 100) : 0,
+      memoryPercent: memory.totalBytes > 0 ? (memory.usedBytes / memory.totalBytes) * 100 : 0,
+    };
+    history.push(sample);
+    if (history.length > HISTORY_LENGTH) history.shift();
+    previousCpu = cpu;
+  };
+
+  const refreshDisks = () => {
+    if (diskRead) return;
+    diskRead = readDisks()
+      .then((next) => {
+        disks = next;
+      })
+      .catch(() => {})
+      .finally(() => {
+        diskRead = null;
+      });
+  };
+
+  const firstSample = isMac ? refreshMacMemory().then(tick) : Promise.resolve(tick());
+  refreshDisks();
+  const timer = setInterval(tick, SAMPLE_INTERVAL_MS);
+  const diskTimer = setInterval(refreshDisks, DISK_INTERVAL_MS);
+
+  return {
+    async read() {
+      await firstSample;
+      const cpus = os.cpus();
+      const [one = 0, five = 0, fifteen = 0] = os.loadavg();
+      const current = history[history.length - 1];
+      return {
+        hostname: os.hostname(),
+        platform: `${os.type()} ${os.release()}`,
+        uptimeSeconds: os.uptime(),
+        cpuCount: cpus.length,
+        cpuModel: cpus[0]?.model ?? "unknown",
+        loadAverage: [one, five, fifteen],
+        memory,
+        disks,
+        sampleIntervalMs: SAMPLE_INTERVAL_MS,
+        current: current ?? {
+          at: Date.now(),
+          cpuPercent: 0,
+          memoryPercent: 0,
+        },
+        history: [...history],
+      };
+    },
+    stop() {
+      clearInterval(timer);
+      clearInterval(diskTimer);
+    },
+  };
+}

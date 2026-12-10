@@ -1,6 +1,7 @@
 import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import contributeAgentChime from "./client/agent-chime/index.ts";
 import contributeAgentSandbox from "./client/agent-sandbox/index.ts";
+import contributeHostMonitor from "./client/host-monitor/index.tsx";
 import contributeOmarchyTheme from "./client/omarchy-theme/index.ts";
 import contributePageScroll from "./client/page-scroll/index.ts";
 import { EstiveSettingsScreen } from "./client/settings.tsx";
@@ -25,6 +26,7 @@ export default function contribute(client: PluginClientContext) {
     usagePace: () => contributeUsagePace(client),
     agentChime: () => contributeAgentChime(client),
     pageScroll: () => contributePageScroll(client),
+    hostMonitor: () => contributeHostMonitor(client),
     agentSandbox: () => contributeAgentSandbox(client),
     telegramBridge: () => contributeTelegramBridge(client),
   });

@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerAgentSandboxServer } from "./server/agent-sandbox/index.ts";
+import { registerHostMonitorServer } from "./server/host-monitor/index.ts";
 import { registerOmarchyThemeServer } from "./server/omarchy-theme/index.ts";
 import { registerTelegramBridgeServer } from "./server/telegram-bridge/index.ts";
 import { registerTokenRateServer } from "./server/token-rate/index.ts";
@@ -52,6 +53,7 @@ export default function contribute(server: PluginServerContext) {
   const controller = createFeatureController({
     omarchyTheme: registerOmarchyThemeServer(server, ready),
     tokenRate: registerTokenRateServer(server),
+    hostMonitor: registerHostMonitorServer(server),
     agentSandbox: agentSandbox.start,
     telegramBridge: telegramBridge.start,
   });

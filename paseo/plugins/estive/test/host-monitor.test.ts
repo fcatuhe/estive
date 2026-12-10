@@ -1,0 +1,135 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import {
+  macMemoryFromVmStat,
+  parseLocalMounts,
+  parseProcCpuLine,
+  parseProcMemAvailable,
+  parseVmStat,
+} from "../server/host-monitor/sampler.ts";
+import {
+  diskPercent,
+  formatAge,
+  formatBytes,
+  formatPercent,
+  formatRtt,
+  formatUptime,
+  memoryPercent,
+  memorySeverity,
+  percentSeverity,
+  rttSeverity,
+  scaleToCeiling,
+  sumDisks,
+} from "../shared/host-monitor/stats.ts";
+
+describe("host-monitor shared math & formatting", () => {
+  it("maps percent and RTT thresholds to severity levels", () => {
+    assert.equal(percentSeverity(0), "normal");
+    assert.equal(percentSeverity(69.9), "normal");
+    assert.equal(percentSeverity(70), "warning");
+    assert.equal(percentSeverity(89.9), "warning");
+    assert.equal(percentSeverity(90), "critical");
+
+    assert.equal(rttSeverity(18), "normal");
+    assert.equal(rttSeverity(99.9), "normal");
+    assert.equal(rttSeverity(100), "warning");
+    assert.equal(rttSeverity(299), "warning");
+    assert.equal(rttSeverity(300), "critical");
+  });
+
+  it("prefers macOS memory pressure over raw percentage when present", () => {
+    assert.equal(memorySeverity({ totalBytes: 100, usedBytes: 95, cachedBytes: 10, pressure: "normal" }), "normal");
+    assert.equal(memorySeverity({ totalBytes: 100, usedBytes: 40, cachedBytes: 10, pressure: "warning" }), "warning");
+    assert.equal(memorySeverity({ totalBytes: 100, usedBytes: 92, cachedBytes: null, pressure: null }), "critical");
+    assert.equal(memoryPercent({ totalBytes: 0, usedBytes: 0 }), 0);
+  });
+
+  it("computes df-style disk percentages and aggregates multiple disks", () => {
+    const disks = [
+      { mount: "/", device: "/dev/vda1", fsType: "ext4", totalBytes: 1000, usedBytes: 400, availableBytes: 500 },
+      { mount: "/data", device: "/dev/vdb1", fsType: "ext4", totalBytes: 1000, usedBytes: 100, availableBytes: 900 },
+    ];
+    assert.equal(Math.round(diskPercent(disks[0]!)), 44);
+    const total = sumDisks(disks);
+    assert.equal(total.totalBytes, 2000);
+    assert.equal(total.usedBytes, 500);
+    assert.equal(total.availableBytes, 1400);
+    assert.equal(Math.round(total.percent), 26);
+  });
+
+  it("formats percents, bytes, uptime, RTT, and offline age cleanly", () => {
+    assert.equal(formatPercent(0), "0%");
+    assert.equal(formatPercent(0.42), "0.4%");
+    assert.equal(formatPercent(9.94), "9.9%");
+    assert.equal(formatPercent(10), "10%");
+    assert.equal(formatPercent(120), "100%");
+
+    assert.equal(formatBytes(512), "512 B");
+    assert.equal(formatBytes(1536), "1.5 KiB");
+    assert.equal(formatBytes(2.5 * 1024 ** 3), "2.5 GiB");
+
+    assert.equal(formatUptime(45 * 60), "45m");
+    assert.equal(formatUptime(3 * 3600 + 12 * 60), "3h 12m");
+    assert.equal(formatUptime(2 * 86400 + 5 * 3600), "2d 5h");
+
+    assert.equal(formatRtt(17.6), "18ms");
+    assert.equal(formatRtt(1240), "1.2s");
+
+    assert.equal(formatAge(14_500), "14s");
+    assert.equal(formatAge(125_000), "2m");
+    assert.equal(formatAge(7_300_000), "2h");
+  });
+
+  it("scales sparkline values with a minimum ceiling", () => {
+    assert.deepEqual(scaleToCeiling([10, 25, 50], 100), [10, 25, 50]);
+    assert.deepEqual(scaleToCeiling([50, 200], 100), [25, 100]);
+  });
+});
+
+describe("host-monitor system parsers", () => {
+  it("parses Linux /proc/stat CPU line counting iowait as idle and steal as busy", () => {
+    const parsed = parseProcCpuLine("cpu  100 10 40 800 20 5 5 20 0 0");
+    assert.deepEqual(parsed, { idle: 820, total: 1000 });
+    assert.equal(parseProcCpuLine("cpu0 10 0 0 90"), null);
+  });
+
+  it("parses MemAvailable from /proc/meminfo", () => {
+    const sample = "MemTotal:       16384000 kB\nMemFree:         1024000 kB\nMemAvailable:    8192000 kB\n";
+    assert.equal(parseProcMemAvailable(sample), 8192000 * 1024);
+    assert.equal(parseProcMemAvailable("MemTotal: 1000 kB\n"), null);
+  });
+
+  it("parses macOS vm_stat output into Activity Monitor accounting", () => {
+    const vmStat = [
+      "Mach Virtual Memory Statistics: (page size of 16384 bytes)",
+      "Anonymous pages:                        100000.",
+      "Pages purgeable:                         10000.",
+      "File-backed pages:                       50000.",
+      "Pages wired down:                        30000.",
+      "Pages occupied by compressor:            20000.",
+    ].join("\n");
+    assert.equal(parseVmStat(vmStat)?.pageSize, 16384);
+    const mem = macMemoryFromVmStat(vmStat, 16 * 1024 ** 3);
+    assert.deepEqual(mem, {
+      totalBytes: 16 * 1024 ** 3,
+      usedBytes: (90_000 + 30_000 + 20_000) * 16384,
+      cachedBytes: (50_000 + 10_000) * 16384,
+    });
+  });
+
+  it("filters virtual and read-only mounts and deduplicates by shortest mount point", () => {
+    const mounts = [
+      "tmpfs /run tmpfs rw 0 0",
+      "/dev/vda1 /var/lib/docker/overlay2 ext4 rw 0 0",
+      "/dev/vda1 / ext4 rw 0 0",
+      "/dev/loop0 /snap/core squashfs ro 0 0",
+      "tank/data /mnt/my\\040pool zfs rw 0 0",
+      "nfs:/export /mnt/nfs nfs4 rw 0 0",
+    ].join("\n");
+    assert.deepEqual(parseLocalMounts(mounts, "linux"), [
+      { device: "/dev/vda1", mount: "/", fsType: "ext4" },
+      { device: "tank/data", mount: "/mnt/my pool", fsType: "zfs" },
+    ]);
+    assert.deepEqual(parseLocalMounts("", "darwin"), [{ device: "", mount: "/", fsType: "apfs" }]);
+  });
+});

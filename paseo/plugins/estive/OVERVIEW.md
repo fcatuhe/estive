@@ -1,10 +1,11 @@
-Unified Paseo companion plugin that bundles seven features inside one plugin process, with live toggles under Settings → Estive:
+Unified Paseo companion plugin that bundles eight features inside one plugin process, with live toggles under Settings → Estive:
 
 - **Omarchy theme**: follows the active Omarchy desktop theme live with readable contrast.
 - **Token rate**: live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries in the chat timeline.
 - **Usage pace**: Paseo's Usage view with pace markers showing whether each limit lasts until reset.
 - **Agent chime**: short herdr chimes when a foreground agent finishes a turn or asks for permission.
 - **Page scroll**: Page Up and Page Down scroll the agent chat even while the message box has focus.
+- **Host monitor** *(opt-in)*: sidebar CPU, RAM, disk, and daemon RPC latency (`Offline` when unreachable), with a 3-minute sparkline popover and per-disk breakdown.
 - **Agent sandbox** *(opt-in)*: isolates matching Linux agents and terminals with bubblewrap, rootless `pasta` loopback isolation, and a filtered D-Bus Secret Service proxy (configured under Settings → Sandbox).
 - **Telegram bridge** *(opt-in)*: bridges Telegram DMs, groups, and Forum topics (`perTopicSessions` + `topicOverrides`) to persistent Paseo agents over long polling with voice STT, live progress previews, and `/status` / `/new` / `/stop` commands (configured under Settings → Telegram).
 

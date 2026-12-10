@@ -7,6 +7,7 @@ export const estiveFeaturesSchema = z.object({
   usagePace: z.boolean().default(true),
   agentChime: z.boolean().default(true),
   pageScroll: z.boolean().default(true),
+  hostMonitor: z.boolean().default(false),
   agentSandbox: z.boolean().default(false),
   telegramBridge: z.boolean().default(false),
 });
@@ -58,6 +59,11 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "pageScroll",
     label: "Page scroll",
     hint: "Page Up and Page Down scroll the agent chat even while the message box has focus",
+  },
+  {
+    key: "hostMonitor",
+    label: "Host monitor",
+    hint: "Sidebar CPU, RAM, disk, and daemon latency monitor with live popover history",
   },
   {
     key: "agentSandbox",

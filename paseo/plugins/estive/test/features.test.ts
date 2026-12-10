@@ -9,6 +9,7 @@ test("Estive UI features default to enabled and host opt-in features default to 
     usagePace: true,
     agentChime: true,
     pageScroll: true,
+    hostMonitor: false,
     agentSandbox: false,
     telegramBridge: false,
   });
