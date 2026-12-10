@@ -1,8 +1,0 @@
-{
-  "id": "token-rate",
-  "requirements": {
-    "paseo": ">=0.20.0"
-  },
-  "name": "Token rate",
-  "description": "Live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries in the chat timeline"
-}

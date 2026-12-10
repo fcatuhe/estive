@@ -1,0 +1,8 @@
+{
+  "id": "estive",
+  "requirements": {
+    "paseo": ">=0.20.0"
+  },
+  "name": "Estive",
+  "description": "Unified Paseo companion plugin with per-feature toggles: Omarchy theme, Token rate, Usage pace, Agent chime, and Page scroll"
+}

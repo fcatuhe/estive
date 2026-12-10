@@ -5,11 +5,7 @@ What runs inside [Paseo](https://paseo.sh), the app that hosts these pi sessions
 | Ware | Runs in | What it does |
 |---|---|---|
 | [`extensions/loadout/`](./extensions/loadout/) | pi | Inside Paseo, declares Paseo's agent, workspace and browser tools, and drops the subagents, the worktree jump and the `agent-browser` skill they replace. |
-| [`plugins/agent-chime/`](./plugins/agent-chime/OVERVIEW.md) | Paseo app and daemon | Short chimes when a foreground agent finishes a turn or asks for permission, without notification banners. |
-| [`plugins/omarchy-theme/`](./plugins/omarchy-theme/OVERVIEW.md) | Paseo app and daemon | Follows the active Omarchy desktop theme live, preserving each theme's palette with readable contrast. |
-| [`plugins/page-scroll/`](./plugins/page-scroll/OVERVIEW.md) | Paseo app | Page Up and Page Down scroll the agent chat, even while the message box has focus. |
-| [`plugins/token-rate/`](./plugins/token-rate/OVERVIEW.md) | Paseo app and daemon | Live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries in the chat timeline. |
-| [`plugins/usage-pace/`](./plugins/usage-pace/OVERVIEW.md) | Paseo app and daemon | Paseo's own Usage, rebuilt as a plugin, with a pace marker that says whether each limit lasts until it resets. |
+| [`plugins/estive/`](./plugins/estive/OVERVIEW.md) | Paseo app and daemon | Unified companion plugin with live toggles under Settings → Estive: Omarchy theme, Token rate, Usage pace, Agent chime, and Page scroll. |
 | [`shortcuts/`](./shortcuts/) | CLI / `mise` tasks | Diff, dump, and apply Paseo desktop keyboard shortcut overrides (`../config/paseo/shortcuts.json`) against Paseo's Local Storage. |
 
 ## Keyboard shortcuts
@@ -35,20 +31,23 @@ One ware only covers a bug that an upstream pull request fixes. Remove it once a
 Turn on plugins once, in Settings, Plugins. Then install each plugin from the pi package, so `pi update` brings its new versions:
 
 ```bash
-paseo plugin install ~/fcode/estive/paseo/plugins/page-scroll
+paseo plugin install ~/fcode/estive/paseo/plugins/estive
 ```
 
-Paseo runs the plugin from that folder. After pulling updates, run `paseo plugin reload page-scroll` to load the new version.
+Paseo runs the plugin from that folder. After pulling updates, run `paseo plugin reload estive` to load the new version.
 
 ## Develop a plugin
 
 Each plugin is its own npm project, as `paseo plugin init` makes it. Its `devDependencies` are only for type checking, since Paseo supplies the runtime modules. `OVERVIEW.md` describes the plugin to the people who would install it.
 
 ```
-plugins/page-scroll/
+plugins/estive/
   paseo-plugin.json     id and supported Paseo versions
-  index.client.ts       entry point Paseo loads in the app
-  client/               app code: web.ts for the DOM, plain modules for the logic
+  index.client.tsx      client entry point + Settings → Estive toggles
+  index.server.ts       single daemon entry point for all server-backed features
+  client/               client modules per feature + Settings → Estive screen
+  server/               daemon modules per feature
+  shared/               shared contracts, feature flags, and schemas
   test/                 self-checks, run by the root npm test
   OVERVIEW.md           what the plugin does, for the plugin page
 ```
@@ -56,7 +55,7 @@ plugins/page-scroll/
 Install it from the working copy while you change it, then reload after each edit:
 
 ```bash
-cd paseo/plugins/page-scroll && npm install && npm run typecheck
+cd paseo/plugins/estive && npm install && npm run typecheck
 paseo plugin install "$PWD"
-paseo plugin reload page-scroll
+paseo plugin reload estive
 ```

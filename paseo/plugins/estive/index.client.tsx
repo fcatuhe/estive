@@ -1,0 +1,60 @@
+import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
+import { EstiveSettingsScreen } from "./client/settings.tsx";
+import contributeAgentChime from "./client/agent-chime/index.ts";
+import contributeOmarchyTheme from "./client/omarchy-theme/index.ts";
+import contributePageScroll from "./client/page-scroll/index.ts";
+import contributeTokenRate from "./client/token-rate/index.tsx";
+import contributeUsagePace from "./client/usage-pace/index.tsx";
+import { createFeatureController, estiveFeatureEvents } from "./shared/features.ts";
+
+const RECONNECT_MS = 2_000;
+
+export default function contribute(client: PluginClientContext) {
+  const stopSettings = client.addSettingsScreen({
+    id: "estive",
+    title: "Estive",
+    icon: "SlidersHorizontal",
+    Component: EstiveSettingsScreen,
+  });
+
+  const controller = createFeatureController({
+    omarchyTheme: () => contributeOmarchyTheme(client),
+    tokenRate: () => contributeTokenRate(client),
+    usagePace: () => contributeUsagePace(client),
+    agentChime: () => contributeAgentChime(client),
+    pageScroll: () => contributePageScroll(client),
+  });
+
+  let stopped = false;
+  let handle: PluginSubscriptionHandle | null = null;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  function connect() {
+    timer = null;
+    if (stopped) return;
+    handle = client.subscribe(
+      estiveFeatureEvents,
+      {},
+      (features) => {
+        if (!stopped) controller.apply(features);
+      },
+      {
+        onClosed() {
+          handle = null;
+          if (stopped) return;
+          timer = setTimeout(connect, RECONNECT_MS);
+        },
+      },
+    );
+  }
+
+  connect();
+
+  return () => {
+    stopped = true;
+    if (timer !== null) clearTimeout(timer);
+    void handle?.release().catch(() => {});
+    controller.dispose();
+    stopSettings();
+  };
+}
