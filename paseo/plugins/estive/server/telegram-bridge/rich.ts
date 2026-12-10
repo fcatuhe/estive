@@ -37,7 +37,8 @@ const TELEGRAM_RICH_DEFAULT_MAX_CHARS = 30_000;
 const TELEGRAM_RICH_DEFAULT_MAX_BLOCKS = 450;
 const TELEGRAM_RICH_MAX_INLINE_DEPTH = 8;
 const TELEGRAM_RICH_URL_RE = /^(?:https?:\/\/|tg:\/\/|mailto:|tel:)/i;
-const TELEGRAM_RICH_EMAIL_RE = /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+/iu;
+const TELEGRAM_RICH_EMAIL_RE =
+  /[A-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?(?:\.[A-Z0-9](?:[A-Z0-9-]{0,61}[A-Z0-9])?)+/iu;
 
 const FENCE_OPEN_RE = /^```([a-zA-Z0-9_+-]*)\s*$/;
 const FENCE_CLOSE_RE = /^```\s*$/;
@@ -164,9 +165,7 @@ function renderAlignedAsciiTable(headers: readonly string[], rows: readonly (rea
     Array.from({ length: colCount }, (_, i) => headers[i] ?? ""),
     ...rows.map((r) => Array.from({ length: colCount }, (_, i) => r[i] ?? "")),
   ];
-  const widths = Array.from({ length: colCount }, (_, col) =>
-    Math.max(3, ...allRows.map((row) => Array.from(row[col] ?? "").length)),
-  );
+  const widths = Array.from({ length: colCount }, (_, col) => Math.max(3, ...allRows.map((row) => Array.from(row[col] ?? "").length)));
   const formatRow = (row: readonly string[]) =>
     `| ${widths.map((w, col) => `${row[col] ?? ""}${" ".repeat(Math.max(0, w - Array.from(row[col] ?? "").length))}`).join(" | ")} |`;
   const divider = `| ${widths.map((w) => "-".repeat(w)).join(" | ")} |`;
@@ -665,10 +664,7 @@ export function splitTelegramRichMessages(
 
   for (const block of expanded) {
     const m = measureBlock(block);
-    if (
-      currentBlocks.length > 0 &&
-      (currentChars + m.chars > maxChars || currentBlockCount + m.blocks > maxBlocks)
-    ) {
+    if (currentBlocks.length > 0 && (currentChars + m.chars > maxChars || currentBlockCount + m.blocks > maxBlocks)) {
       flush();
     }
     currentBlocks.push(block);
@@ -684,5 +680,8 @@ export function splitTelegramRichMessages(
 }
 
 export function richMessageToPlainText(msg: TelegramRichMessage): string {
-  return msg.blocks.map((b) => measureBlock(b).plain).filter(Boolean).join("\n\n");
+  return msg.blocks
+    .map((b) => measureBlock(b).plain)
+    .filter(Boolean)
+    .join("\n\n");
 }
