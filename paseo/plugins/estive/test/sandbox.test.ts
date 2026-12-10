@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,11 +9,10 @@ import {
   SANDBOX_METADATA_KEY,
   assertSafeSandboxCwd,
   buildBwrapWrap,
-  ensurePersistentHomeDir,
   isExecutable,
   isPathWithin,
   matchSandboxRule,
-  resolvePersistentHomeDir,
+  resolveSandboxRoot,
   stripPaseoMcp,
 } from "../server/agent-sandbox/sandbox.ts";
 import { SecretProxyManager } from "../server/agent-sandbox/secret-proxy.ts";
@@ -495,84 +494,79 @@ print(json.dumps({
     }
   });
 
-  it("validates persistentHome rule IDs, resolves ~/.paseo/sandboxes/<id>/home, and rejects escapes", () => {
-    assert.throws(() =>
-      sandboxSettingsSchema.parse({
-        rules: [{ id: "../escape", label: "Bad", match: {}, persistentHome: true }],
-      }),
-    );
-    assert.throws(() =>
-      sandboxSettingsSchema.parse({
-        rules: [{ id: "a/b", label: "Bad", match: {}, persistentHome: true }],
-      }),
-    );
-
+  it("anchors HOME and providerAuthBinds on the workspace root and remounts / and host HOME read-only", () => {
     const parsed = sandboxSettingsSchema.parse({
-      rules: [{ id: "telegram-azade", label: "Azade", match: { cwdPrefixes: ["~/telegram/azade"] }, persistentHome: true }],
+      rules: [
+        {
+          id: "airial-azade",
+          label: "Azade",
+          match: { cwdPrefixes: ["~/airial/azade"] },
+          providerAuthBinds: [
+            {
+              host: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+              sandbox: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+              readOnly: false,
+            },
+          ],
+        },
+      ],
     });
-    assert.equal(parsed.rules[0].persistentHome, true);
+    const rule = parsed.rules[0];
     assert.equal(
-      resolvePersistentHomeDir("telegram-azade", "/home/azade", (p) => p),
-      "/home/azade/.paseo/sandboxes/telegram-azade/home",
+      resolveSandboxRoot(rule, "/home/azade/airial/azade/notes", "/home/azade", (p) => p),
+      "/home/azade/airial/azade",
     );
 
     const wrap = buildBwrapWrap({
       bwrapPath: "/usr/bin/bwrap",
-      rule: parsed.rules[0],
-      cwd: "/home/azade/telegram/azade",
+      rule,
+      cwd: "/home/azade/airial/azade/notes",
       homeDir: "/home/azade",
       xdgRuntimeDir: "/run/user/1000",
-      pathExists: () => false,
+      pathExists: (p) => p === "/home/azade/.gemini/antigravity-cli/antigravity-oauth-token",
       resolveRealPath: (p) => p,
     });
-    const homeBindIdx = wrap.indexOf("/home/azade/.paseo/sandboxes/telegram-azade/home");
-    assert.ok(homeBindIdx > 0);
-    assert.equal(wrap[homeBindIdx - 1], "--bind");
-    assert.equal(wrap[homeBindIdx + 1], "/home/azade");
 
-    // Refuses unsafe persistentHomeDir override outside ~/.paseo/sandboxes
-    assert.throws(
-      () =>
-        buildBwrapWrap({
-          bwrapPath: "/usr/bin/bwrap",
-          rule: parsed.rules[0],
-          cwd: "/home/azade/telegram/azade",
-          homeDir: "/home/azade",
-          persistentHomeDir: "/home/azade",
-          pathExists: () => false,
-          resolveRealPath: (p) => p,
-        }),
-      /unsafe persistentHomeDir/,
-    );
+    // Workspace root is mounted RW and set as HOME; --chdir lands in the requested subdir
+    const homeEnvIdx = wrap.indexOf("HOME");
+    assert.ok(homeEnvIdx > 0);
+    assert.equal(wrap[homeEnvIdx + 1], "/home/azade/airial/azade");
+    const chdirIdx = wrap.indexOf("--chdir");
+    assert.equal(wrap[chdirIdx + 1], "/home/azade/airial/azade/notes");
+
+    // Single-file auth bind maps host `~/.gemini/...` into sandbox `$HOME/.gemini/...`
+    const tokenHostIdx = wrap.indexOf("/home/azade/.gemini/antigravity-cli/antigravity-oauth-token");
+    assert.ok(tokenHostIdx > 0);
+    assert.equal(wrap[tokenHostIdx - 1], "--bind");
+    assert.equal(wrap[tokenHostIdx + 1], "/home/azade/airial/azade/.gemini/antigravity-cli/antigravity-oauth-token");
+
+    // Both masked host HOME and `/` are remounted read-only
+    const remountHomeIdx = wrap.indexOf("--remount-ro");
+    assert.ok(remountHomeIdx > 0);
+    assert.equal(wrap[remountHomeIdx + 1], "/home/azade");
+    assert.equal(wrap[remountHomeIdx + 2], "--remount-ro");
+    assert.equal(wrap[remountHomeIdx + 3], "/");
   });
 
-  it("persists state in persistentHome across bwrap runs while hiding host HOME and supporting single-file auth binds", {
+  it("uses workspace as persistent HOME, locks / and host HOME read-only, and isolates host secrets in live bwrap", {
     skip: !canRunBwrap(),
   }, () => {
-    const fakeHome = mkdtempSync(join(tmpdir(), "paseo-persistent-home-"));
-    const workspace = join(fakeHome, "telegram", "azade");
+    const fakeHome = mkdtempSync(join(tmpdir(), "paseo-airial-home-"));
+    const workspace = join(fakeHome, "airial", "azade");
+    const subdir = join(workspace, "notes");
     try {
       mkdirSync(join(fakeHome, ".ssh"), { recursive: true });
       writeFileSync(join(fakeHome, ".ssh", "id_ed25519"), "HOST_SSH_SECRET");
       mkdirSync(join(fakeHome, ".gemini", "antigravity-cli"), { recursive: true });
       writeFileSync(join(fakeHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "OAUTH_TOKEN_V1");
-      mkdirSync(workspace, { recursive: true });
-
-      const persistentHomeDir = ensurePersistentHomeDir("telegram-azade", fakeHome);
-      assert.equal(statSync(persistentHomeDir).mode & 0o777, 0o700);
-
-      // Symlinked rule dir must be rejected
-      mkdirSync(join(fakeHome, ".paseo", "sandboxes"), { recursive: true });
-      symlinkSync(fakeHome, join(fakeHome, ".paseo", "sandboxes", "evil-link"));
-      assert.throws(() => ensurePersistentHomeDir("evil-link", fakeHome), /escapes sandboxes root|symlink/);
+      mkdirSync(subdir, { recursive: true });
 
       const rule = sandboxSettingsSchema.parse({
         rules: [
           {
-            id: "telegram-azade",
+            id: "airial-azade",
             label: "Azade",
             match: { cwdPrefixes: [workspace] },
-            persistentHome: true,
             providerAuthBinds: [
               {
                 host: "~/.gemini/antigravity-cli/antigravity-oauth-token",
@@ -588,9 +582,8 @@ print(json.dumps({
       const wrap = buildBwrapWrap({
         bwrapPath: "/usr/bin/bwrap",
         rule,
-        cwd: workspace,
+        cwd: subdir,
         homeDir: fakeHome,
-        persistentHomeDir,
       });
 
       const run1 = execFileSync(
@@ -599,22 +592,24 @@ print(json.dumps({
           ...wrap.slice(1),
           "/bin/sh",
           "-c",
-          'echo "PERSISTED_OK" > "$HOME/.test-persist" && echo "SANDBOX_ONLY" > "$HOME/.gemini/antigravity-cli/local.txt" && echo "ssh=$(test -e "$HOME/.ssh/id_ed25519" && echo LEAK || echo HIDDEN)|tok=$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")"',
+          `echo "PERSISTED_OK" > "$HOME/.test-persist" && echo "SANDBOX_ONLY" > "$HOME/.gemini/antigravity-cli/local.txt" && echo "home=$HOME|pwd=$(pwd)|root=$(touch /nope 2>/dev/null && echo RW || echo RO)|parent=$(touch '${fakeHome}/nope' 2>/dev/null && echo RW || echo RO)|tmp=$(touch /tmp/ok 2>/dev/null && echo RW || echo RO)|ssh=$(test -e '${fakeHome}/.ssh/id_ed25519' && echo LEAK || echo HIDDEN)|tok=$(cat "$HOME/.gemini/antigravity-cli/antigravity-oauth-token")"`,
         ],
         { encoding: "utf8" },
       );
-      assert.match(run1, /ssh=HIDDEN\|tok=OAUTH_TOKEN_V1/);
+      assert.match(run1, new RegExp(`home=${workspace.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.match(run1, new RegExp(`pwd=${subdir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+      assert.match(run1, /\|root=RO\|parent=RO\|tmp=RW\|ssh=HIDDEN\|tok=OAUTH_TOKEN_V1/);
       // Sandbox write did NOT pollute host ~/.gemini/antigravity-cli/
       assert.equal(existsSync(join(fakeHome, ".gemini", "antigravity-cli", "local.txt")), false);
 
-      // Second independent bwrap run still sees persisted home state
+      // Second independent bwrap run still sees persisted home state inside workspace
       const run2 = execFileSync(
         wrap[0],
         [...wrap.slice(1), "/bin/sh", "-c", 'echo "$(cat "$HOME/.test-persist")|$(cat "$HOME/.gemini/antigravity-cli/local.txt")"'],
         { encoding: "utf8" },
       );
       assert.equal(run2.trim(), "PERSISTED_OK|SANDBOX_ONLY");
-      assert.equal(readFileSync(join(persistentHomeDir, ".test-persist"), "utf8").trim(), "PERSISTED_OK");
+      assert.equal(readFileSync(join(workspace, ".test-persist"), "utf8").trim(), "PERSISTED_OK");
     } finally {
       rmSync(fakeHome, { recursive: true, force: true });
     }

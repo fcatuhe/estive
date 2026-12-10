@@ -1,4 +1,4 @@
-import { accessSync, chmodSync, constants, existsSync, lstatSync, mkdirSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, posix, resolve } from "node:path";
 import type { PluginLaunchWrap } from "@getpaseo/plugin/server";
@@ -12,53 +12,31 @@ const SAFE_INHERITED_ENV_VARS = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "
 
 const FORBIDDEN_SYSTEM_PREFIXES = ["/etc", "/proc", "/sys", "/dev", "/run"] as const;
 const FORBIDDEN_HOME_SUBPATHS = [".ssh", ".gnupg", ".paseo", ".config", ".local/share/keyrings"] as const;
-const SAFE_RULE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
 
 /**
- * Resolves the dedicated persistent home directory for a sandbox rule:
- * `~/.paseo/sandboxes/<rule.id>/home`.
- * Rejects unsafe rule IDs or symlink escapes outside `~/.paseo/sandboxes`.
+ * Resolves the sandbox root directory that serves as both the writable workspace
+ * and `$HOME` inside the sandbox. When `resolvedCwd` is inside one of the rule's
+ * `cwdPrefixes`, anchors `$HOME` on the longest matching prefix so terminals or
+ * commands started in a subdirectory share the same persistent home.
  */
-export function resolvePersistentHomeDir(
-  ruleId: string,
-  homeDir: string = homedir(),
+export function resolveSandboxRoot(
+  rule: SandboxRule,
+  resolvedCwd: string,
+  realHome: string,
   resolveRealPath: (p: string) => string = realpathSync,
 ): string {
-  if (!SAFE_RULE_ID_RE.test(ruleId) || ruleId === "." || ruleId === "..") {
-    throw new Error(`agent-sandbox: unsafe rule id "${ruleId}" for persistentHome`);
-  }
-  const realHome = canonicalizePath(homeDir, homeDir, resolveRealPath);
-  const sandboxesRoot = canonicalizePath(posix.join(realHome, ".paseo", "sandboxes"), realHome, resolveRealPath);
-  const target = canonicalizePath(posix.join(sandboxesRoot, ruleId, "home"), realHome, resolveRealPath);
-  if (target === sandboxesRoot || !isPathWithin(target, sandboxesRoot, realHome, resolveRealPath)) {
-    throw new Error(`agent-sandbox: persistentHome "${target}" escapes sandboxes root "${sandboxesRoot}"`);
-  }
-  return target;
-}
-
-/**
- * Creates (mode 0700) and validates `~/.paseo/sandboxes/<rule.id>/home` on disk,
- * rejecting symlinks at any created level to prevent host-home escape.
- */
-export function ensurePersistentHomeDir(ruleId: string, homeDir: string = homedir()): string {
-  const realHome = canonicalizePath(homeDir, homeDir, realpathSync);
-  const target = resolvePersistentHomeDir(ruleId, realHome, realpathSync);
-  const sandboxesRoot = posix.join(realHome, ".paseo", "sandboxes");
-  const ruleDir = posix.join(sandboxesRoot, ruleId);
-
-  mkdirSync(sandboxesRoot, { recursive: true, mode: 0o700 });
-  mkdirSync(ruleDir, { recursive: true, mode: 0o700 });
-  mkdirSync(target, { recursive: true, mode: 0o700 });
-
-  for (const dir of [sandboxesRoot, ruleDir, target]) {
-    const stat = lstatSync(dir);
-    if (!stat.isDirectory() || stat.isSymbolicLink()) {
-      throw new Error(`agent-sandbox: persistentHome path "${dir}" must be a real directory, not a symlink`);
+  let bestPrefix: string | null = null;
+  for (const prefix of rule.match.cwdPrefixes) {
+    if (isPathWithin(resolvedCwd, prefix, realHome, resolveRealPath)) {
+      const canonicalPrefix = canonicalizePath(prefix, realHome, resolveRealPath);
+      if (!bestPrefix || canonicalPrefix.length > bestPrefix.length) {
+        bestPrefix = canonicalPrefix;
+      }
     }
   }
-  chmodSync(target, 0o700);
-
-  return resolvePersistentHomeDir(ruleId, realHome, realpathSync);
+  const root = bestPrefix ?? resolvedCwd;
+  assertSafeSandboxCwd(root, realHome, resolveRealPath);
+  return root;
 }
 
 export interface MatchContext {
@@ -172,7 +150,6 @@ export interface BuildWrapOptions {
   homeDir?: string;
   xdgRuntimeDir?: string | null;
   newSession?: boolean;
-  persistentHomeDir?: string | null;
   secretProxySocketDir?: string | null;
   hostEnv?: Readonly<Record<string, string | undefined>>;
   pathExists?: (p: string) => boolean;
@@ -187,7 +164,6 @@ export function buildBwrapWrap({
   homeDir = homedir(),
   xdgRuntimeDir = process.env.XDG_RUNTIME_DIR ?? null,
   newSession = true,
-  persistentHomeDir = null,
   secretProxySocketDir = null,
   hostEnv = process.env,
   pathExists = existsSync,
@@ -204,6 +180,7 @@ export function buildBwrapWrap({
   const realHome = canonicalizePath(homeDir, homeDir, resolveRealPath);
   const resolvedCwd = canonicalizePath(cwd, realHome, resolveRealPath);
   assertSafeSandboxCwd(resolvedCwd, realHome, resolveRealPath);
+  const sandboxHome = resolveSandboxRoot(rule, resolvedCwd, realHome, resolveRealPath);
 
   const args: string[] = ["--die-with-parent", "--unshare-pid"];
 
@@ -246,24 +223,7 @@ export function buildBwrapWrap({
   args.push("--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp");
 
   // Shadow host $HOME and $XDG_RUNTIME_DIR so host SSH keys, keyrings, browser profiles, and daemon files vanish.
-  // When persistentHome is enabled, bind-mount the dedicated sandbox home (`~/.paseo/sandboxes/<id>/home`)
-  // over $HOME so provider state (e.g. ~/.gemini, ~/.claude, ~/.gitconfig) survives idle hibernation while
-  // keeping the host $HOME completely hidden.
-  if (rule.persistentHome) {
-    const expectedHome = resolvePersistentHomeDir(rule.id, realHome, resolveRealPath);
-    const resolvedPersistentHome = persistentHomeDir ? canonicalizePath(persistentHomeDir, realHome, resolveRealPath) : expectedHome;
-    const sandboxesRoot = canonicalizePath(posix.join(realHome, ".paseo", "sandboxes"), realHome, resolveRealPath);
-    if (
-      resolvedPersistentHome === realHome ||
-      resolvedPersistentHome === sandboxesRoot ||
-      !isPathWithin(resolvedPersistentHome, sandboxesRoot, realHome, resolveRealPath)
-    ) {
-      throw new Error(`agent-sandbox: refusing unsafe persistentHomeDir "${resolvedPersistentHome}"`);
-    }
-    args.push("--bind", resolvedPersistentHome, realHome);
-  } else {
-    args.push("--tmpfs", realHome);
-  }
+  args.push("--tmpfs", realHome);
   if (xdgRuntimeDir && isAbsolute(xdgRuntimeDir)) {
     args.push("--tmpfs", xdgRuntimeDir);
   }
@@ -274,8 +234,8 @@ export function buildBwrapWrap({
     args.push("--ro-bind", miseDir, miseDir);
   }
 
-  // Mount the validated real workspace read-write.
-  args.push("--bind", resolvedCwd, resolvedCwd);
+  // Mount the validated sandbox root read-write; it serves as both the workspace and `$HOME`.
+  args.push("--bind", sandboxHome, sandboxHome);
 
   // Mount explicitly configured read-only paths.
   for (const rawPath of rule.extraRoBinds) {
@@ -293,17 +253,18 @@ export function buildBwrapWrap({
     }
   }
 
-  // Mount dedicated provider auth/config dirs (mapped to expected sandbox paths).
+  // Mount dedicated provider auth files/dirs: `host` resolves `~` against host `$HOME`,
+  // while `sandbox` resolves `~` against the sandbox `$HOME` (`sandboxHome`).
   for (const mount of rule.providerAuthBinds) {
     const hostPath = canonicalizePath(mount.host, realHome, resolveRealPath);
-    const sandboxPath = expandHome(mount.sandbox, realHome);
+    const sandboxPath = expandHome(mount.sandbox, sandboxHome);
     if (pathExists(hostPath)) {
       args.push(mount.readOnly ? "--ro-bind" : "--bind", hostPath, sandboxPath);
     }
   }
 
   // Wipe inherited host environment completely so API keys, tokens, and session vars cannot leak,
-  // then re-inject only a minimal safe allowlist.
+  // then re-inject only a minimal safe allowlist with HOME/XDG anchored on `sandboxHome`.
   args.push("--clearenv");
   for (const envName of SAFE_INHERITED_ENV_VARS) {
     const val = hostEnv[envName];
@@ -314,22 +275,22 @@ export function buildBwrapWrap({
   args.push(
     "--setenv",
     "HOME",
-    realHome,
+    sandboxHome,
     "--setenv",
     "TMPDIR",
     "/tmp",
     "--setenv",
     "XDG_CONFIG_HOME",
-    posix.join(realHome, ".config"),
+    posix.join(sandboxHome, ".config"),
     "--setenv",
     "XDG_CACHE_HOME",
-    posix.join(realHome, ".cache"),
+    posix.join(sandboxHome, ".cache"),
     "--setenv",
     "XDG_DATA_HOME",
-    posix.join(realHome, ".local", "share"),
+    posix.join(sandboxHome, ".local", "share"),
     "--setenv",
     "XDG_STATE_HOME",
-    posix.join(realHome, ".local", "state"),
+    posix.join(sandboxHome, ".local", "state"),
   );
   if (xdgRuntimeDir && isAbsolute(xdgRuntimeDir)) {
     args.push("--setenv", "XDG_RUNTIME_DIR", xdgRuntimeDir);
@@ -345,10 +306,14 @@ export function buildBwrapWrap({
     const sandboxSecretDir =
       xdgRuntimeDir && isAbsolute(xdgRuntimeDir)
         ? posix.join(xdgRuntimeDir, "paseo-sandbox-secrets")
-        : posix.join(realHome, ".paseo-sandbox-secrets");
+        : posix.join(sandboxHome, ".paseo-sandbox-secrets");
     args.push("--ro-bind", secretProxySocketDir, sandboxSecretDir);
     args.push("--setenv", "DBUS_SESSION_BUS_ADDRESS", `unix:path=${posix.join(sandboxSecretDir, "bus")}`);
   }
+
+  // Lock down `/` and the masked host `$HOME` skeleton read-only so the agent can only write
+  // inside `sandboxHome`, explicit RW binds, and ephemeral `/tmp` / `$XDG_RUNTIME_DIR`.
+  args.push("--remount-ro", realHome, "--remount-ro", "/");
 
   args.push("--chdir", resolvedCwd, "--");
 

@@ -18,30 +18,22 @@ export const secretServiceMatcherSchema = z.record(z.string().min(1), z.string()
   message: "Each secretServiceAllowlist entry must match at least one attribute",
 });
 
-const SAFE_SANDBOX_RULE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/;
-
-export const sandboxRuleSchema = z
-  .object({
-    id: z.string().min(1),
-    label: z.string().min(1),
-    enabled: z.boolean().default(true),
-    match: sandboxMatchSchema,
-    persistentHome: z.boolean().default(false),
-    providerAuthBinds: z.array(bindMountSchema).default([]),
-    extraRoBinds: z.array(z.string().min(1)).default([]),
-    extraRwBinds: z.array(z.string().min(1)).default([]),
-    extraEnv: z.record(z.string().min(1), z.string()).default({}),
-    secretServiceAllowlist: z.array(secretServiceMatcherSchema).default([]),
-    unshareNet: z.boolean().default(false),
-    isolateLoopback: z.boolean().default(true),
-    allowPaseoMcp: z.boolean().default(false),
-    wrapTerminals: z.boolean().default(true),
-    appendSystemPrompt: z.string().default(""),
-  })
-  .refine((rule) => !rule.persistentHome || (SAFE_SANDBOX_RULE_ID_RE.test(rule.id) && rule.id !== "." && rule.id !== ".."), {
-    message: "persistentHome requires rule.id to match ^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$",
-    path: ["id"],
-  });
+export const sandboxRuleSchema = z.object({
+  id: z.string().min(1),
+  label: z.string().min(1),
+  enabled: z.boolean().default(true),
+  match: sandboxMatchSchema,
+  providerAuthBinds: z.array(bindMountSchema).default([]),
+  extraRoBinds: z.array(z.string().min(1)).default([]),
+  extraRwBinds: z.array(z.string().min(1)).default([]),
+  extraEnv: z.record(z.string().min(1), z.string()).default({}),
+  secretServiceAllowlist: z.array(secretServiceMatcherSchema).default([]),
+  unshareNet: z.boolean().default(false),
+  isolateLoopback: z.boolean().default(true),
+  allowPaseoMcp: z.boolean().default(false),
+  wrapTerminals: z.boolean().default(true),
+  appendSystemPrompt: z.string().default(""),
+});
 
 export const sandboxSettingsSchema = z.object({
   enabled: z.boolean().default(true),
