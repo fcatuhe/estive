@@ -12,7 +12,11 @@ export interface ResolvedRouteAgentConfig {
   title: string;
 }
 
-export function resolveRouteAgentConfig(route: TelegramRoute, profiles: readonly AgentProfile[]): ResolvedRouteAgentConfig {
+export function resolveRouteAgentConfig(
+  route: TelegramRoute,
+  profiles: readonly AgentProfile[],
+  topicLabel?: string | null,
+): ResolvedRouteAgentConfig {
   let profile: AgentProfile | undefined;
   if (route.profileId) {
     profile = profiles.find((p) => p.id === route.profileId);
@@ -31,12 +35,15 @@ export function resolveRouteAgentConfig(route: TelegramRoute, profiles: readonly
     Boolean(part && part.length > 0),
   );
 
+  const baseTitle = route.agentTitle ?? profile?.name ?? route.id;
+  const title = !route.agentTitle && topicLabel ? `${baseTitle} · ${topicLabel}` : baseTitle;
+
   return {
     provider,
     modeId: route.modeId ?? profile?.modeId,
     thinkingOptionId: route.thinkingOptionId ?? profile?.thinkingOptionId,
     systemPrompt: promptParts.length > 0 ? promptParts.join("\n\n") : undefined,
-    title: route.agentTitle ?? profile?.name ?? `Telegram: ${route.id}`,
+    title,
   };
 }
 
@@ -89,6 +96,7 @@ import {
   normalizeOutboundTopicId,
   type RawProviderQuotaWindow,
   resolveEffectiveRouteForTopic,
+  resolveTopicLabel,
   selectQuotaWindows,
   shouldTriggerRoute,
   splitTelegramChunks,
@@ -133,6 +141,7 @@ interface RouteRuntime {
   botId: number | null;
   botUsername: string | null;
   isForum: boolean;
+  topicLabel: string | null;
   polling: boolean;
   agentId: string | null;
   agentVerifiedAt: number;
@@ -250,6 +259,7 @@ export class TelegramBridgeManager {
           botId: null,
           botUsername: null,
           isForum: route.perTopicSessions || route.topicId !== undefined,
+          topicLabel: null,
           polling: false,
           agentId: route.agentId ?? null,
           agentVerifiedAt: 0,
@@ -272,6 +282,7 @@ export class TelegramBridgeManager {
         botId: null,
         botUsername: null,
         isForum: route.perTopicSessions || route.topicId !== undefined,
+        topicLabel: null,
         polling: false,
         agentId: route.agentId ?? null,
         agentVerifiedAt: 0,
@@ -294,35 +305,64 @@ export class TelegramBridgeManager {
     }
   }
 
+  private async sleepAbortable(delayMs: number, signal: AbortSignal): Promise<void> {
+    await new Promise<void>((resolve) => {
+      if (signal.aborted) {
+        resolve();
+        return;
+      }
+      const timer = setTimeout(resolve, delayMs);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          resolve();
+        },
+        { once: true },
+      );
+    });
+  }
+
   private async runBotLoop(token: string, client: TelegramApiClient, routes: RouteRuntime[], signal: AbortSignal): Promise<void> {
-    try {
-      const me = await client.getMe(signal);
-      for (const rt of routes) {
-        rt.botId = me.id;
-        rt.botUsername = me.username ?? null;
-        rt.polling = true;
-        rt.lastError = null;
+    let initAttempts = 0;
+    while (!signal.aborted) {
+      try {
+        const me = await client.getMe(signal);
+        for (const rt of routes) {
+          rt.botId = me.id;
+          rt.botUsername = me.username ?? null;
+          rt.polling = true;
+          rt.lastError = null;
+        }
+        await client
+          .syncBotCommands(
+            [
+              { command: "status", description: "Voir l'état de la session" },
+              { command: "new", description: "Démarrer une nouvelle session" },
+              { command: "stop", description: "Arrêter la réponse en cours" },
+            ],
+            signal,
+          )
+          .catch(() => {});
+        break;
+      } catch (error) {
+        if (signal.aborted) return;
+        const message = error instanceof Error ? error.message : String(error);
+        const retryAfter = error instanceof TelegramApiError ? error.retryAfterSeconds : undefined;
+        const delayMs = computePollRetryDelayMs(initAttempts, retryAfter);
+        initAttempts += 1;
+        for (const rt of routes) {
+          rt.polling = false;
+          rt.lastError = `getMe failed: ${message}`;
+        }
+        if (initAttempts === 1 || initAttempts % 5 === 0) {
+          console.error(`[telegram-bridge] getMe failed (attempt ${initAttempts}, retry in ${delayMs}ms):`, message);
+        }
+        await this.sleepAbortable(delayMs, signal);
       }
-      await client
-        .syncBotCommands(
-          [
-            { command: "status", description: "Voir l'état de la session" },
-            { command: "new", description: "Démarrer une nouvelle session" },
-            { command: "stop", description: "Arrêter la réponse en cours" },
-          ],
-          signal,
-        )
-        .catch(() => {});
-    } catch (error) {
-      if (signal.aborted) return;
-      const message = error instanceof Error ? error.message : String(error);
-      for (const rt of routes) {
-        rt.polling = false;
-        rt.lastError = `getMe failed: ${message}`;
-      }
-      console.error("[telegram-bridge] getMe failed:", message);
-      return;
     }
+
+    if (signal.aborted) return;
 
     let offset = this.tokenOffsets.get(token) ?? 0;
     let consecutiveErrors = 0;
@@ -347,17 +387,7 @@ export class TelegramBridgeManager {
         if (consecutiveErrors === 1 || consecutiveErrors % 5 === 0) {
           console.error(`[telegram-bridge] polling error (attempt ${consecutiveErrors}, retry in ${delayMs}ms):`, message);
         }
-        await new Promise<void>((resolve) => {
-          const timer = setTimeout(resolve, delayMs);
-          signal.addEventListener(
-            "abort",
-            () => {
-              clearTimeout(timer);
-              resolve();
-            },
-            { once: true },
-          );
-        });
+        await this.sleepAbortable(delayMs, signal);
       }
     }
 
@@ -376,13 +406,19 @@ export class TelegramBridgeManager {
     return normalizeChatActionTopicId(rt.route.topicId, rt.isForum);
   }
 
-  private getOrCreateTopicRuntime(parentRt: RouteRuntime, effectiveRoute: TelegramRoute, isForum: boolean): RouteRuntime {
+  private getOrCreateTopicRuntime(
+    parentRt: RouteRuntime,
+    effectiveRoute: TelegramRoute,
+    isForum: boolean,
+    topicLabel: string | null,
+  ): RouteRuntime {
     const existing = this.topicRuntimes.get(effectiveRoute.id);
     if (existing) {
       existing.route = effectiveRoute;
       existing.botId = parentRt.botId;
       existing.botUsername = parentRt.botUsername;
       existing.isForum = existing.isForum || isForum;
+      existing.topicLabel = topicLabel ?? existing.topicLabel;
       existing.polling = parentRt.polling;
       return existing;
     }
@@ -393,6 +429,7 @@ export class TelegramBridgeManager {
       botId: parentRt.botId,
       botUsername: parentRt.botUsername,
       isForum: parentRt.isForum || isForum,
+      topicLabel,
       polling: parentRt.polling,
       agentId: effectiveRoute.agentId ?? null,
       agentVerifiedAt: 0,
@@ -444,9 +481,10 @@ export class TelegramBridgeManager {
             if (oldestKey !== undefined) this.topicNames.delete(oldestKey);
           }
         }
-        const effectiveRoute = resolveEffectiveRouteForTopic(parentRt.route, msg, this.topicNames.get(topicCacheKey));
+        const knownName = this.topicNames.get(topicCacheKey);
+        const effectiveRoute = resolveEffectiveRouteForTopic(parentRt.route, msg, knownName);
         if (!effectiveRoute) continue;
-        rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum);
+        rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum, resolveTopicLabel(msg, knownName));
       }
 
       // Drop messages from unauthorized senders BEFORE buffering group context to prevent prompt injection.
@@ -722,7 +760,7 @@ export class TelegramBridgeManager {
     if (!createIfMissing) return null;
 
     const profiles = rt.route.profileId ? ((await paseo.config.get()).config.agentProfiles ?? []) : [];
-    const resolved = resolveRouteAgentConfig(rt.route, profiles);
+    const resolved = resolveRouteAgentConfig(rt.route, profiles, rt.topicLabel);
 
     const workspace = await paseo.workspaces.open(rt.route.workspaceCwd);
     const handle = await workspace.agents.create({

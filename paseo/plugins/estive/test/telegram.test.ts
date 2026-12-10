@@ -170,6 +170,30 @@ describe("telegram-bridge", () => {
     assert.equal(resolved.thinkingOptionId, "high");
     assert.equal(resolved.title, "Azade 🐐");
     assert.equal(resolved.systemPrompt, "Tu es Azade 🐐.\n\nCanal Telegram.");
+
+    // Forum topic without explicit agentTitle inherits profile.name + " · <topic>"
+    const topicResolved = resolveRouteAgentConfig(
+      profileRoute,
+      [
+        {
+          id: "azade",
+          name: "Azade 🐐",
+          provider: "antigravity",
+          model: "gemini-4-neon",
+        },
+      ],
+      "skyBlip",
+    );
+    assert.equal(topicResolved.title, "Azade 🐐 · skyBlip");
+
+    // Fallback without profileId or agentTitle uses route.id cleanly (no "Telegram:" prefix)
+    const fallbackRoute = telegramRouteSchema.parse({
+      id: "huttix-dm",
+      chatId: "42",
+      workspaceCwd: "/home/azade/telegram/huttix",
+      provider: "claude/claude-sonnet-5-5",
+    });
+    assert.equal(resolveRouteAgentConfig(fallbackRoute, []).title, "huttix-dm");
   });
 
   it("accumulates streamed assistant chunks and extracts the full multi-block turn reply", () => {

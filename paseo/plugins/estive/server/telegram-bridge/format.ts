@@ -175,6 +175,12 @@ export function getForumThreadId(msg: TelegramMessage): number | undefined {
   return undefined;
 }
 
+export function resolveTopicLabel(msg: TelegramMessage, knownTopicName?: string | null): string {
+  const outboundTopicId = normalizeOutboundTopicId(getForumThreadId(msg));
+  const topicName = extractTopicName(msg) ?? knownTopicName ?? null;
+  return topicName ?? (outboundTopicId !== undefined ? `Topic #${outboundTopicId}` : "Général");
+}
+
 export function resolveEffectiveRouteForTopic(
   route: TelegramRoute,
   msg: TelegramMessage,
@@ -188,13 +194,8 @@ export function resolveEffectiveRouteForTopic(
   const override = route.topicOverrides[topicKey] ?? (topicKey === "general" ? route.topicOverrides["1"] : undefined);
   if (override?.enabled === false) return null;
 
-  const topicName = extractTopicName(msg) ?? knownTopicName ?? null;
-  const baseTitle = override?.agentTitle ?? route.agentTitle;
-  const derivedTitle = override?.agentTitle
-    ? override.agentTitle
-    : baseTitle
-      ? `${baseTitle} · ${topicName ?? (outboundTopicId !== undefined ? `Topic #${outboundTopicId}` : "Général")}`
-      : undefined;
+  const topicLabel = resolveTopicLabel(msg, knownTopicName);
+  const derivedTitle = override?.agentTitle ? override.agentTitle : route.agentTitle ? `${route.agentTitle} · ${topicLabel}` : undefined;
 
   return {
     ...route,
