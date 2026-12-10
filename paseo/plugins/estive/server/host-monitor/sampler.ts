@@ -192,15 +192,29 @@ async function readDisks(): Promise<DiskUsage[]> {
   return disks.filter((disk): disk is DiskUsage => disk !== null);
 }
 
-export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
+const IDLE_PAUSE_MS = 60_000;
+
+export function startSampler(options: { idlePauseMs?: number } = {}): { read(): Promise<HostStats>; stop(): void } {
+  const idlePauseMs = options.idlePauseMs ?? IDLE_PAUSE_MS;
   const isMac = process.platform === "darwin";
   const history: HostSample[] = [];
-  let previousCpu = readCpuTimes();
+  const staticCpus = os.cpus();
+  const staticCpuCount = staticCpus.length;
+  const staticCpuModel = staticCpus[0]?.model ?? "unknown";
+  const staticHostname = os.hostname();
+  const staticPlatform = `${os.type()} ${os.release()}`;
+
+  let previousCpu: CpuTimes | null = null;
   let disks: DiskUsage[] = [];
   let diskRead: Promise<void> | null = null;
   let macMemory: MemoryUsage | null = null;
   let macMemoryRead: Promise<void> | null = null;
   let memory = readMemory();
+  let timer: ReturnType<typeof setInterval> | null = null;
+  let diskTimer: ReturnType<typeof setInterval> | null = null;
+  let idleTimer: ReturnType<typeof setTimeout> | null = null;
+  let firstSample: Promise<void> | null = null;
+  let stopped = false;
 
   const refreshMacMemory = () => {
     macMemoryRead ??= readMacMemory()
@@ -216,8 +230,9 @@ export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
   const tick = () => {
     const now = Date.now();
     const cpu = readCpuTimes();
-    const totalDelta = cpu.total - previousCpu.total;
-    const idleDelta = cpu.idle - previousCpu.idle;
+    const prev = previousCpu ?? cpu;
+    const totalDelta = cpu.total - prev.total;
+    const idleDelta = cpu.idle - prev.idle;
     if (isMac) void refreshMacMemory();
     memory = macMemory ?? readMemory();
 
@@ -243,23 +258,49 @@ export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
       });
   };
 
-  const firstSample = isMac ? refreshMacMemory().then(tick) : Promise.resolve(tick());
-  refreshDisks();
-  const timer = setInterval(tick, SAMPLE_INTERVAL_MS);
-  const diskTimer = setInterval(refreshDisks, DISK_INTERVAL_MS);
+  const pauseTimers = () => {
+    if (timer) {
+      clearInterval(timer);
+      timer = null;
+    }
+    if (diskTimer) {
+      clearInterval(diskTimer);
+      diskTimer = null;
+    }
+    if (idleTimer) {
+      clearTimeout(idleTimer);
+      idleTimer = null;
+    }
+  };
+
+  const bumpActivity = () => {
+    if (stopped) return;
+    if (!timer) {
+      previousCpu = readCpuTimes();
+      firstSample = isMac ? refreshMacMemory().then(tick) : Promise.resolve(tick());
+      refreshDisks();
+      timer = setInterval(tick, SAMPLE_INTERVAL_MS);
+      diskTimer = setInterval(refreshDisks, DISK_INTERVAL_MS);
+    }
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      idleTimer = null;
+      pauseTimers();
+    }, idlePauseMs);
+  };
 
   return {
     async read() {
-      await firstSample;
-      const cpus = os.cpus();
+      bumpActivity();
+      if (firstSample) await firstSample;
       const [one = 0, five = 0, fifteen = 0] = os.loadavg();
       const current = history[history.length - 1];
       return {
-        hostname: os.hostname(),
-        platform: `${os.type()} ${os.release()}`,
+        hostname: staticHostname,
+        platform: staticPlatform,
         uptimeSeconds: os.uptime(),
-        cpuCount: cpus.length,
-        cpuModel: cpus[0]?.model ?? "unknown",
+        cpuCount: staticCpuCount,
+        cpuModel: staticCpuModel,
         loadAverage: [one, five, fifteen],
         memory,
         disks,
@@ -273,8 +314,8 @@ export function startSampler(): { read(): Promise<HostStats>; stop(): void } {
       };
     },
     stop() {
-      clearInterval(timer);
-      clearInterval(diskTimer);
+      stopped = true;
+      pauseTimers();
     },
   };
 }

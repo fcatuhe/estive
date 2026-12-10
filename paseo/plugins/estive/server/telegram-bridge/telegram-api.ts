@@ -17,6 +17,23 @@ interface TelegramApiResponse<T> {
   result?: T;
   description?: string;
   error_code?: number;
+  parameters?: {
+    retry_after?: number;
+  };
+}
+
+export class TelegramApiError extends Error {
+  readonly method: string;
+  readonly errorCode: number;
+  readonly retryAfterSeconds?: number;
+
+  constructor(method: string, errorCode: number, description: string, retryAfterSeconds?: number) {
+    super(`Telegram ${method} failed (${errorCode}): ${description}`);
+    this.name = "TelegramApiError";
+    this.method = method;
+    this.errorCode = errorCode;
+    this.retryAfterSeconds = retryAfterSeconds;
+  }
 }
 
 export async function resolveRouteBotToken(route: TelegramRoute): Promise<string | null> {
@@ -75,7 +92,9 @@ export class TelegramApiClient {
     });
     const data = (await response.json()) as TelegramApiResponse<T>;
     if (!data.ok || data.result === undefined) {
-      throw new Error(`Telegram ${method} failed (${data.error_code ?? response.status}): ${data.description ?? "unknown error"}`);
+      const code = data.error_code ?? response.status;
+      const retryAfter = typeof data.parameters?.retry_after === "number" ? data.parameters.retry_after : undefined;
+      throw new TelegramApiError(method, code, data.description ?? "unknown error", retryAfter);
     }
     return data.result;
   }
@@ -197,16 +216,31 @@ export class TelegramApiClient {
   }
 
   async downloadFile(fileId: string, signal?: AbortSignal): Promise<Buffer> {
+    const stream = await this.downloadFileStream(fileId, signal);
+    const reader = stream.getReader();
+    const chunks: Buffer[] = [];
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        chunks.push(Buffer.from(value));
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    return Buffer.concat(chunks);
+  }
+
+  async downloadFileStream(fileId: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
     const file = await this.call<{ file_id: string; file_path?: string; file_size?: number }>("getFile", { file_id: fileId }, signal);
     if (!file.file_path) {
       throw new Error("Telegram getFile returned no file_path");
     }
     const url = `https://api.telegram.org/file/bot${this.token}/${file.file_path}`;
     const response = await fetch(url, { signal: combineSignals(signal, DEFAULT_REQUEST_TIMEOUT_MS) });
-    if (!response.ok) {
+    if (!response.ok || !response.body) {
       throw new Error(`Telegram file download failed (HTTP ${response.status})`);
     }
-    const arrayBuffer = await response.arrayBuffer();
-    return Buffer.from(arrayBuffer);
+    return response.body;
   }
 }

@@ -100,10 +100,16 @@ export async function transcribePcmViaPaseo(
   }
 }
 
-export async function transcribeAudioViaPaseo(client: PaseoDictationClient, audioBytes: Buffer, signal?: AbortSignal): Promise<string> {
-  if (audioBytes.length === 0) return "";
-  if (audioBytes.length > MAX_AUDIO_INPUT_BYTES) {
-    throw new Error(`Audio attachment exceeds ${Math.round(MAX_AUDIO_INPUT_BYTES / (1024 * 1024))} MB limit`);
+export async function transcribeAudioViaPaseo(
+  client: PaseoDictationClient,
+  audioInput: Buffer | ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<string> {
+  if (Buffer.isBuffer(audioInput)) {
+    if (audioInput.length === 0) return "";
+    if (audioInput.length > MAX_AUDIO_INPUT_BYTES) {
+      throw new Error(`Audio attachment exceeds ${Math.round(MAX_AUDIO_INPUT_BYTES / (1024 * 1024))} MB limit`);
+    }
   }
   const dictationId = randomUUID();
   await client.startDictationStream(dictationId, PASEO_STT_PCM_FORMAT);
@@ -185,7 +191,34 @@ export async function transcribeAudioViaPaseo(client: PaseoDictationClient, audi
       });
 
       proc.stdin.once("error", () => {});
-      proc.stdin.end(audioBytes);
+      if (Buffer.isBuffer(audioInput)) {
+        proc.stdin.end(audioInput);
+      } else {
+        void (async () => {
+          const reader = audioInput.getReader();
+          let totalBytes = 0;
+          try {
+            while (true) {
+              const { done, value } = await reader.read();
+              if (done) break;
+              if (settled) break;
+              totalBytes += value.byteLength;
+              if (totalBytes > MAX_AUDIO_INPUT_BYTES) {
+                throw new Error(`Audio attachment exceeds ${Math.round(MAX_AUDIO_INPUT_BYTES / (1024 * 1024))} MB limit`);
+              }
+              if (!proc.stdin.write(value)) {
+                await new Promise<void>((res) => proc.stdin.once("drain", res));
+              }
+            }
+            if (!settled) proc.stdin.end();
+          } catch (error) {
+            proc.kill("SIGTERM");
+            finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+          } finally {
+            reader.releaseLock();
+          }
+        })();
+      }
     });
 
     if (seq === 0) {

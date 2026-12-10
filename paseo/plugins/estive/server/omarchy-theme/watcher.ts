@@ -45,10 +45,10 @@ export function readOmarchyTheme(currentDir: string = omarchyCurrentDir()): Omar
 export type ThemeListener = (snapshot: OmarchyThemeSnapshot) => void;
 
 export function createThemeWatcher(currentDir: string = omarchyCurrentDir(), options: { pollMs?: number; debounceMs?: number } = {}) {
-  const pollMs = options.pollMs ?? 10_000;
+  const pollMs = options.pollMs ?? 60_000;
   const debounceMs = options.debounceMs ?? 150;
   const listeners = new Set<ThemeListener>();
-  let snapshot: OmarchyThemeSnapshot = readOmarchyTheme(currentDir);
+  let snapshot: OmarchyThemeSnapshot = UNAVAILABLE;
   let lastKey = JSON.stringify(snapshot);
   // Each watch remembers the inode it was attached to. fs.watch follows the inode, not the
   // path, so if `current` (or its parent) is replaced, the old watcher keeps running against

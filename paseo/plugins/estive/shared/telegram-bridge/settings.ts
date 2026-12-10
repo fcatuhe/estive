@@ -20,6 +20,7 @@ export const telegramTopicOverrideSchema = z.object({
   agentTitle: z.string().min(1).optional(),
   systemPrompt: z.string().optional(),
   replyToMessageInGroup: z.boolean().optional(),
+  idleCloseMinutes: z.number().int().min(0).max(1440).optional(),
 });
 
 export const telegramRouteSchema = z
@@ -53,6 +54,8 @@ export const telegramRouteSchema = z
     transcribeVoice: z.boolean().default(true),
     echoVoiceTranscript: z.boolean().default(true),
     activeTurnBehavior: z.enum(["steer", "queue", "interrupt"]).default("steer"),
+    /** Close (hibernate) idle Telegram agents after N minutes without archiving (0 = disabled). */
+    idleCloseMinutes: z.number().int().min(0).max(1440).default(0),
   })
   .refine((route) => Boolean(route.profileId || route.provider), {
     message: "Each route must specify either profileId or provider",

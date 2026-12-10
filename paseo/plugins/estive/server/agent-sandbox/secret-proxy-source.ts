@@ -83,6 +83,7 @@ class ProxyState:
         self._proxy_to_real_item = {}
 
         self._next_session_id = 1
+        self._max_sessions = 128
         self._proxy_to_real_session = {}
         self._real_to_proxy_session = {}
 
@@ -129,6 +130,9 @@ class ProxyState:
         self._next_session_id += 1
         self._proxy_to_real_session[proxy_path] = real_str
         self._real_to_proxy_session[real_str] = proxy_path
+        while len(self._proxy_to_real_session) > self._max_sessions:
+            oldest_proxy = next(iter(self._proxy_to_real_session))
+            self.close_session(oldest_proxy)
         return dbus.ObjectPath(proxy_path)
 
     def resolve_session(self, proxy_session_path):
@@ -342,11 +346,20 @@ class FilteredCollection(dbus.service.Object):
 
     @dbus.service.method(IFACE_PROPS, in_signature="ss", out_signature="v")
     def Get(self, interface_name, property_name):
-        all_props = self.GetAll(interface_name)
+        if str(interface_name) != IFACE_COLLECTION:
+            raise dbus.DBusException(f"Unknown property {interface_name}.{property_name}")
         key = str(property_name)
-        if key not in all_props:
-            raise dbus.DBusException(f"Unknown property {interface_name}.{key}")
-        return all_props[key]
+        if key == "Label":
+            return dbus.String("Sandbox Filtered Keyring")
+        if key == "Items":
+            return self.state.allowed_items_in_default_collection()
+        if key == "Locked":
+            _obj, _iface, props = self._real_collection()
+            return dbus.Boolean(props.Get(IFACE_COLLECTION, "Locked"))
+        if key in ("Created", "Modified"):
+            _obj, _iface, props = self._real_collection()
+            return dbus.UInt64(props.Get(IFACE_COLLECTION, key))
+        raise dbus.DBusException(f"Unknown property {interface_name}.{key}")
 
     @dbus.service.method(IFACE_PROPS, in_signature="s", out_signature="a{sv}")
     def GetAll(self, interface_name):
@@ -398,11 +411,19 @@ class FilteredItems(dbus.service.FallbackObject):
 
     @dbus.service.method(IFACE_PROPS, in_signature="ss", out_signature="v", path_keyword="object_path")
     def Get(self, interface_name, property_name, object_path=None):
-        all_props = self.GetAll(interface_name, object_path=object_path)
+        if str(interface_name) != IFACE_ITEM:
+            raise dbus.DBusException(f"Unknown property {interface_name}.{property_name}")
         key = str(property_name)
-        if key not in all_props:
-            raise dbus.DBusException(f"Unknown property {interface_name}.{key}")
-        return all_props[key]
+        _obj, _iface, props = self._real_item(object_path)
+        if key == "Locked":
+            return dbus.Boolean(props.Get(IFACE_ITEM, "Locked"))
+        if key == "Attributes":
+            return dbus.Dictionary(_to_str_dict(props.Get(IFACE_ITEM, "Attributes")), signature="ss")
+        if key in ("Label", "Type"):
+            return dbus.String(props.Get(IFACE_ITEM, key))
+        if key in ("Created", "Modified"):
+            return dbus.UInt64(props.Get(IFACE_ITEM, key))
+        raise dbus.DBusException(f"Unknown property {interface_name}.{key}")
 
     @dbus.service.method(IFACE_PROPS, in_signature="s", out_signature="a{sv}", path_keyword="object_path")
     def GetAll(self, interface_name, object_path=None):

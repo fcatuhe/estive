@@ -3,14 +3,22 @@ import { promisify } from "node:util";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { type listUsage, type readReport, type UsageEntry, usageEntries, usageEntry } from "../../shared/usage-pace/usage.ts";
+import { type LocalDaemonConnection, connectLocalPaseo } from "../telegram-bridge/local-paseo.ts";
 import { CliError, cliHostArgs, inspectArgs, parseCliError, remoteCliError } from "./host-target.ts";
 
 const run = promisify(execFile);
 
 export const ANTIGRAVITY_REFRESH_TTL_MS = 15 * 60_000;
+export const USAGE_LIST_CACHE_TTL_MS = 30_000;
 
 const inFlightInspect = new Map<string, Promise<UsageEntry>>();
 const antigravityCooldown = new Map<string, number>();
+const listCache = new Map<string, { entries: UsageEntry[]; expiresAt: number }>();
+const inFlightList = new Map<string, Promise<UsageEntry[]>>();
+
+let localConn: LocalDaemonConnection | null = null;
+let connectingLocal: Promise<LocalDaemonConnection> | null = null;
+
 /**
  * How long one RPC may spend in the CLI. Paseo gives a plugin RPC 30 s; stopping before that lets
  * a slow peer surface as a routing error the app can fall back from, not an RPC timeout.
@@ -18,6 +26,40 @@ const antigravityCooldown = new Map<string, number>();
 const RPC_BUDGET_MS = 25_000;
 /** Too little time left for an automatic Antigravity refresh to finish. */
 const MIN_REFRESH_MS = 3_000;
+
+async function getLocalDaemon(): Promise<LocalDaemonConnection> {
+  if (localConn) return localConn;
+  if (!connectingLocal) {
+    connectingLocal = connectLocalPaseo()
+      .then((conn) => {
+        localConn = conn;
+        return conn;
+      })
+      .catch((error) => {
+        connectingLocal = null;
+        throw error;
+      });
+  }
+  return connectingLocal;
+}
+
+export async function closeUsageLocalConnection(): Promise<void> {
+  listCache.clear();
+  inFlightList.clear();
+  const inflight = connectingLocal;
+  connectingLocal = null;
+  if (inflight) {
+    const conn = await inflight.catch(() => null);
+    if (conn && conn !== localConn) {
+      await conn.close().catch(() => {});
+    }
+  }
+  if (localConn) {
+    const current = localConn;
+    localConn = null;
+    await current.close().catch(() => {});
+  }
+}
 
 /**
  * Antigravity registers as `refresh: "manual"` in Paseo, so it never auto-updates on its own.
@@ -40,7 +82,18 @@ export function shouldAutoRefreshAntigravity(
   return now - fetchedAt >= ANTIGRAVITY_REFRESH_TTL_MS;
 }
 
-// INFO: fc 30oct26 the plugin SDK only exposes the legacy provider usage list, so we read the current reports through the documented `paseo usage --json` CLI
+async function fetchLocalUsageViaWs(options: { forceRefresh?: boolean; reportIds?: string[] }): Promise<UsageEntry[]> {
+  try {
+    const conn = await getLocalDaemon();
+    const res = await conn.daemonClient.listUsageReports(options);
+    return usageEntries.parse(res.reports);
+  } catch (error) {
+    // Drop a broken WS connection so the next call reconnects cleanly, then rethrow for fallback.
+    await closeUsageLocalConnection();
+    throw error;
+  }
+}
+
 export async function listReports(
   { refresh, serverId }: RpcInput<typeof listUsage>,
   { paseo: api }: PluginHandlerContext,
@@ -48,19 +101,62 @@ export async function listReports(
   const deadline = Date.now() + RPC_BUDGET_MS;
   const hostArgs = await hostCliArgs(serverId, api);
   const hostKey = serverId ?? "local";
-  if (refresh) clearHostCooldowns(hostKey);
-  let stdout: string;
-  try {
-    stdout = await paseo([...hostArgs, "usage", "--json", ...(refresh ? ["--refresh"] : [])], deadline - Date.now());
-  } catch (error) {
-    throw remoteCliError(error, hostArgs);
+  const isLocal = hostArgs.length === 0;
+
+  if (refresh) {
+    clearHostCooldowns(hostKey);
+    listCache.delete(hostKey);
+  } else {
+    const cached = listCache.get(hostKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return { entries: cached.entries };
+    }
+    const inflight = inFlightList.get(hostKey);
+    if (inflight) {
+      return { entries: await inflight };
+    }
   }
-  const entries = usageEntries.parse(JSON.parse(stdout));
-  if (refresh) return { entries };
-  const remaining = deadline - Date.now();
-  if (remaining < MIN_REFRESH_MS) return { entries };
-  const refreshed = await refreshStaleAntigravity(entries, hostArgs, hostKey, remaining);
-  return { entries: refreshed };
+
+  const runFetch = async (): Promise<UsageEntry[]> => {
+    let entries: UsageEntry[];
+    if (isLocal) {
+      try {
+        entries = await fetchLocalUsageViaWs({ forceRefresh: refresh });
+      } catch {
+        // Fall back to CLI if local WS is unavailable.
+        const stdout = await paseo(["usage", "--json", ...(refresh ? ["--refresh"] : [])], deadline - Date.now());
+        entries = usageEntries.parse(JSON.parse(stdout));
+      }
+    } else {
+      let stdout: string;
+      try {
+        stdout = await paseo([...hostArgs, "usage", "--json", ...(refresh ? ["--refresh"] : [])], deadline - Date.now());
+      } catch (error) {
+        throw remoteCliError(error, hostArgs);
+      }
+      entries = usageEntries.parse(JSON.parse(stdout));
+    }
+
+    if (!refresh) {
+      const remaining = deadline - Date.now();
+      if (remaining >= MIN_REFRESH_MS) {
+        entries = await refreshStaleAntigravity(entries, hostArgs, hostKey, remaining);
+      }
+    }
+
+    listCache.set(hostKey, { entries, expiresAt: Date.now() + USAGE_LIST_CACHE_TTL_MS });
+    return entries;
+  };
+
+  if (refresh) {
+    return { entries: await runFetch() };
+  }
+
+  const pending = runFetch().finally(() => {
+    inFlightList.delete(hostKey);
+  });
+  inFlightList.set(hostKey, pending);
+  return { entries: await pending };
 }
 
 export async function refreshReport(
@@ -71,6 +167,7 @@ export async function refreshReport(
   const hostKey = serverId ?? "local";
   const key = `${hostKey}:${id}`;
   antigravityCooldown.delete(key);
+  listCache.delete(hostKey);
   try {
     return { entry: await deduplicatedInspect(key, hostArgs, id, RPC_BUDGET_MS) };
   } catch (error) {
@@ -98,16 +195,32 @@ async function refreshStaleAntigravity(
 
 /**
  * Refreshes one report, joining a refresh of the same report already in flight (an automatic
- * Antigravity refresh and a manual card refresh share one CLI call). Records the Antigravity
+ * Antigravity refresh and a manual card refresh share one call). Records the Antigravity
  * backoff and rejects on failure.
  */
 function deduplicatedInspect(key: string, hostArgs: string[], id: string, timeoutMs: number): Promise<UsageEntry> {
   const existing = inFlightInspect.get(key);
   if (existing) return existing;
+  const isLocal = hostArgs.length === 0;
   const pending = (async () => {
     try {
-      const stdout = await paseo(inspectArgs(hostArgs, id), timeoutMs);
-      const updated = usageEntry.parse(JSON.parse(stdout));
+      let updated: UsageEntry;
+      if (isLocal) {
+        try {
+          const reports = await fetchLocalUsageViaWs({ forceRefresh: true, reportIds: [id] });
+          const match = reports.find((entry) => entry.id === id);
+          if (!match) throw new CliError(`Unknown usage report: ${id}`, "REPORT_NOT_FOUND");
+          updated = match;
+        } catch (error) {
+          if (error instanceof CliError && error.code === "REPORT_NOT_FOUND") throw error;
+          const stdout = await paseo(inspectArgs(hostArgs, id), timeoutMs);
+          updated = usageEntry.parse(JSON.parse(stdout));
+        }
+      } else {
+        const stdout = await paseo(inspectArgs(hostArgs, id), timeoutMs);
+        updated = usageEntry.parse(JSON.parse(stdout));
+      }
+
       if (updated.report.status === "available") {
         antigravityCooldown.delete(key);
       } else {

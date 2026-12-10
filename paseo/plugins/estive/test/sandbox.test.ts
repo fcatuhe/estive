@@ -374,6 +374,11 @@ except dbus.DBusException:
 col_unlocked, col_prompt = svc.Unlock([dbus.ObjectPath("/org/freedesktop/secrets/collection/default")])
 unlock_col_ok = str(col_prompt) == "/" and "/org/freedesktop/secrets/collection/default" in [str(p) for p in col_unlocked]
 
+# 6. Direct property Get() works without enumerating Items via GetAll()
+col_props = dbus.Interface(bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets/collection/default"), "org.freedesktop.DBus.Properties")
+col_label = str(col_props.Get("org.freedesktop.Secret.Collection", "Label"))
+col_locked = bool(col_props.Get("org.freedesktop.Secret.Collection", "Locked"))
+
 print(json.dumps({
     "items": items,
     "bwCount": len(bw_u) + len(bw_l),
@@ -382,6 +387,8 @@ print(json.dumps({
     "extraAttrBlocked": extra_attr_blocked,
     "lockBlocked": lock_blocked,
     "unlockColOk": unlock_col_ok,
+    "colLabel": col_label,
+    "colLocked": col_locked,
 }))
 `;
       const raw = execFileSync("python3", ["-c", pyCheck], {
@@ -396,6 +403,8 @@ print(json.dumps({
         extraAttrBlocked: boolean;
         lockBlocked: boolean;
         unlockColOk: boolean;
+        colLabel: string;
+        colLocked: boolean;
       };
 
       for (const item of report.items) {
@@ -408,6 +417,8 @@ print(json.dumps({
       assert.equal(report.extraAttrBlocked, true);
       assert.equal(report.lockBlocked, true);
       assert.equal(report.unlockColOk, true);
+      assert.equal(report.colLabel, "Sandbox Filtered Keyring");
+      assert.equal(report.colLocked, false);
 
       // Reconcile must stop the proxy if the rule's allowlist signature changes
       manager.reconcile([

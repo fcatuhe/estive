@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { describe, it } from "node:test";
-import { appendAssistantChunk, extractLatestTurnReply, resolveRouteAgentConfig } from "../server/telegram-bridge/bridge.ts";
+import {
+  appendAssistantChunk,
+  computePollRetryDelayMs,
+  extractLatestTurnReply,
+  resolveRouteAgentConfig,
+} from "../server/telegram-bridge/bridge.ts";
 import {
   extractTopicName,
   formatProgressPreview,
@@ -263,6 +268,30 @@ describe("telegram-bridge", () => {
     assert.equal(transcript, "Salut Azade");
     assert.ok(chunks >= 1);
 
+    // Streaming ReadableStream input pipes directly into ffmpeg stdin without full-buffer copy
+    let streamChunks = 0;
+    const oggStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(ogg.subarray(0, Math.floor(ogg.length / 2))));
+        controller.enqueue(new Uint8Array(ogg.subarray(Math.floor(ogg.length / 2))));
+        controller.close();
+      },
+    });
+    const streamedTranscript = await transcribeAudioViaPaseo(
+      {
+        async startDictationStream() {},
+        sendDictationStreamChunk() {
+          streamChunks += 1;
+        },
+        async finishDictationStream(id) {
+          return { dictationId: id, text: "Flux direct" };
+        },
+      },
+      oggStream,
+    );
+    assert.equal(streamedTranscript, "Flux direct");
+    assert.ok(streamChunks >= 1);
+
     // Errors thrown inside sendDictationStreamChunk reject cleanly instead of crashing the process
     let cancelled = false;
     await assert.rejects(
@@ -447,5 +476,37 @@ describe("telegram-bridge", () => {
     // Disabled topic is skipped
     const eff99 = resolveEffectiveRouteForTopic(forumRoute, { ...topic7Msg, message_thread_id: 99 });
     assert.equal(eff99, null);
+
+    // Poll backoff scales exponentially up to 30s and honors Telegram 429 retry_after
+    assert.equal(
+      computePollRetryDelayMs(0, undefined, () => 0.5),
+      1_000,
+    );
+    assert.equal(
+      computePollRetryDelayMs(2, undefined, () => 0.5),
+      4_000,
+    );
+    assert.equal(
+      computePollRetryDelayMs(10, undefined, () => 0.5),
+      30_000,
+    );
+    assert.equal(
+      computePollRetryDelayMs(0, 12, () => 0.5),
+      12_000,
+    );
+
+    // idleCloseMinutes defaults to 0 and supports per-topic overrides
+    assert.equal(forumRoute.idleCloseMinutes, 0);
+    const hibernating = telegramRouteSchema.parse({
+      id: "huttix-vps",
+      chatId: "-1003430407760",
+      allowedUserIds: ["7721714219"],
+      workspaceCwd: "/home/azade/Telegram/huttix",
+      profileId: "huttix",
+      idleCloseMinutes: 30,
+      topicOverrides: { "42": { idleCloseMinutes: 60 } },
+    });
+    assert.equal(hibernating.idleCloseMinutes, 30);
+    assert.equal(hibernating.topicOverrides["42"]?.idleCloseMinutes, 60);
   });
 });

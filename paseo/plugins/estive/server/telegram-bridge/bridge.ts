@@ -97,14 +97,26 @@ import {
   type TelegramMessage,
 } from "./format.ts";
 import { type PaseoDictationClient, transcribeAudioViaPaseo } from "./speech.ts";
-import { TelegramApiClient, resolveRouteBotToken } from "./telegram-api.ts";
+import { TelegramApiClient, TelegramApiError, resolveRouteBotToken } from "./telegram-api.ts";
 
 export interface TelegramDaemonActions extends PaseoDictationClient {
   cancelAgent(agentId: string): Promise<void>;
+  closeItems?(input: { agentIds?: string[]; terminalIds?: string[] }): Promise<unknown>;
 }
 
 const MAX_TOPIC_CACHE_SIZE = 200;
 const MAX_VOICE_DURATION_SECONDS = 300;
+const POLL_BACKOFF_MIN_MS = 1_000;
+const POLL_BACKOFF_MAX_MS = 30_000;
+
+export function computePollRetryDelayMs(attempt: number, retryAfterSeconds?: number, random = Math.random): number {
+  if (typeof retryAfterSeconds === "number" && Number.isFinite(retryAfterSeconds) && retryAfterSeconds > 0) {
+    return Math.ceil(retryAfterSeconds * 1000);
+  }
+  const base = Math.min(POLL_BACKOFF_MAX_MS, POLL_BACKOFF_MIN_MS * 2 ** Math.max(0, attempt));
+  const jitter = 0.8 + random() * 0.4;
+  return Math.round(base * jitter);
+}
 
 export const TELEGRAM_ROUTE_METADATA_KEY = "telegram-bridge.route";
 export const AGENT_CHIME_MUTE_METADATA_KEY = "agent-chime.mute";
@@ -123,11 +135,13 @@ interface RouteRuntime {
   isForum: boolean;
   polling: boolean;
   agentId: string | null;
+  agentVerifiedAt: number;
   lastUsage: AgentUsage | null;
   lastError: string | null;
   recentGroupMessages: string[];
   queuedPrompts: QueuedPrompt[];
   activeReply: ActiveTurnReply | null;
+  idleCloseTimer: ReturnType<typeof setTimeout> | null;
 }
 
 interface ActiveTurnReply {
@@ -196,6 +210,7 @@ export class TelegramBridgeManager {
     this.abortController.abort();
     for (const rt of [...this.runtimes.values(), ...this.topicRuntimes.values()]) {
       rt.queuedPrompts.length = 0;
+      this.clearIdleCloseTimer(rt);
       this.cleanupActiveReply(rt);
       rt.polling = false;
     }
@@ -205,6 +220,7 @@ export class TelegramBridgeManager {
     // that created an activeReply right before abort cannot leak timers or subscriptions.
     for (const rt of [...this.runtimes.values(), ...this.topicRuntimes.values()]) {
       rt.queuedPrompts.length = 0;
+      this.clearIdleCloseTimer(rt);
       this.cleanupActiveReply(rt);
       rt.polling = false;
     }
@@ -236,11 +252,13 @@ export class TelegramBridgeManager {
           isForum: route.perTopicSessions || route.topicId !== undefined,
           polling: false,
           agentId: route.agentId ?? null,
+          agentVerifiedAt: 0,
           lastUsage: null,
           lastError: "Bot token not configured or secret-tool lookup failed",
           recentGroupMessages: [],
           queuedPrompts: [],
           activeReply: null,
+          idleCloseTimer: null,
         };
         this.runtimes.set(route.id, placeholder);
         continue;
@@ -256,11 +274,13 @@ export class TelegramBridgeManager {
         isForum: route.perTopicSessions || route.topicId !== undefined,
         polling: false,
         agentId: route.agentId ?? null,
+        agentVerifiedAt: 0,
         lastUsage: null,
         lastError: null,
         recentGroupMessages: [],
         queuedPrompts: [],
         activeReply: null,
+        idleCloseTimer: null,
       };
       this.runtimes.set(route.id, runtime);
       const group = byToken.get(token) ?? [];
@@ -305,9 +325,11 @@ export class TelegramBridgeManager {
     }
 
     let offset = this.tokenOffsets.get(token) ?? 0;
+    let consecutiveErrors = 0;
     while (!signal.aborted) {
       try {
         const updates = await client.getUpdates(offset, 25, signal);
+        consecutiveErrors = 0;
         for (const update of updates) {
           offset = Math.max(offset, update.update_id + 1);
           this.tokenOffsets.set(token, offset);
@@ -318,9 +340,24 @@ export class TelegramBridgeManager {
       } catch (error) {
         if (signal.aborted) break;
         const message = error instanceof Error ? error.message : String(error);
+        const retryAfter = error instanceof TelegramApiError ? error.retryAfterSeconds : undefined;
+        const delayMs = computePollRetryDelayMs(consecutiveErrors, retryAfter);
+        consecutiveErrors += 1;
         for (const rt of routes) rt.lastError = message;
-        console.error("[telegram-bridge] polling error:", message);
-        await new Promise((resolve) => setTimeout(resolve, 3000));
+        if (consecutiveErrors === 1 || consecutiveErrors % 5 === 0) {
+          console.error(`[telegram-bridge] polling error (attempt ${consecutiveErrors}, retry in ${delayMs}ms):`, message);
+        }
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, delayMs);
+          signal.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(timer);
+              resolve();
+            },
+            { once: true },
+          );
+        });
       }
     }
 
@@ -358,11 +395,13 @@ export class TelegramBridgeManager {
       isForum: parentRt.isForum || isForum,
       polling: parentRt.polling,
       agentId: effectiveRoute.agentId ?? null,
+      agentVerifiedAt: 0,
       lastUsage: null,
       lastError: null,
       recentGroupMessages: [],
       queuedPrompts: [],
       activeReply: null,
+      idleCloseTimer: null,
     };
     this.topicRuntimes.set(effectiveRoute.id, child);
     if (this.topicRuntimes.size > MAX_TOPIC_CACHE_SIZE) {
@@ -442,9 +481,9 @@ export class TelegramBridgeManager {
         }
         void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
         try {
-          const audioBytes = await rt.client.downloadFile(audioAttachment.file_id, this.abortController.signal);
+          const audioStream = await rt.client.downloadFileStream(audioAttachment.file_id, this.abortController.signal);
           const daemonActions = await this.getDaemonActions();
-          const transcript = await transcribeAudioViaPaseo(daemonActions, audioBytes, this.abortController.signal);
+          const transcript = await transcribeAudioViaPaseo(daemonActions, audioStream, this.abortController.signal);
           if (!transcript) {
             if (!effectiveText) {
               await rt.client
@@ -559,8 +598,10 @@ export class TelegramBridgeManager {
           .catch(() => {});
       }
       rt.agentId = null;
+      rt.agentVerifiedAt = 0;
       rt.lastUsage = null;
       rt.queuedPrompts.length = 0;
+      this.clearIdleCloseTimer(rt);
       this.cleanupActiveReply(rt);
       await rt.client.sendMessage(rt.route.chatId, "✨ Nouvelle session démarrée.", {
         topicId: rt.route.topicId,
@@ -580,10 +621,22 @@ export class TelegramBridgeManager {
     const prompt = promptParts.join("\n");
 
     try {
+      this.clearIdleCloseTimer(rt);
       void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
-      const agentId = await this.resolveOrFindAgentId(rt, true);
+      const hadCachedAgent = Boolean(rt.agentId);
+      let agentId = await this.resolveOrFindAgentId(rt, true, { skipRefreshIfRecent: true });
       if (!agentId) throw new Error("Failed to resolve or create Paseo agent");
-      await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId);
+      try {
+        await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId);
+      } catch (firstError) {
+        if (!hadCachedAgent || this.abortController.signal.aborted) throw firstError;
+        // Cached agent may have been archived externally: re-resolve/create once and retry.
+        rt.agentId = null;
+        rt.agentVerifiedAt = 0;
+        agentId = await this.resolveOrFindAgentId(rt, true);
+        if (!agentId) throw firstError;
+        await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId);
+      }
       rt.lastError = null;
     } catch (error) {
       if (this.abortController.signal.aborted) return;
@@ -599,28 +652,61 @@ export class TelegramBridgeManager {
     }
   }
 
-  private async resolveOrFindAgentId(rt: RouteRuntime, createIfMissing: boolean): Promise<string | null> {
+  private clearIdleCloseTimer(rt: RouteRuntime): void {
+    if (rt.idleCloseTimer) {
+      clearTimeout(rt.idleCloseTimer);
+      rt.idleCloseTimer = null;
+    }
+  }
+
+  private scheduleIdleClose(rt: RouteRuntime): void {
+    this.clearIdleCloseTimer(rt);
+    const minutes = rt.route.idleCloseMinutes;
+    if (!minutes || minutes <= 0 || !rt.agentId || !this.getDaemonActions) return;
+    const agentId = rt.agentId;
+    rt.idleCloseTimer = setTimeout(() => {
+      rt.idleCloseTimer = null;
+      if (this.abortController.signal.aborted || rt.activeReply || rt.queuedPrompts.length > 0 || rt.agentId !== agentId) {
+        return;
+      }
+      void this.getDaemonActions?.()
+        .then((daemon) => daemon.closeItems?.({ agentIds: [agentId] }))
+        .catch(() => {});
+    }, minutes * 60_000);
+  }
+
+  private async resolveOrFindAgentId(
+    rt: RouteRuntime,
+    createIfMissing: boolean,
+    options: { skipRefreshIfRecent?: boolean } = {},
+  ): Promise<string | null> {
     const paseo = await this.getPaseo();
     if (rt.agentId) {
+      if (options.skipRefreshIfRecent && Date.now() - rt.agentVerifiedAt < 60_000) {
+        return rt.agentId;
+      }
       const existing = await paseo.agents
         .ref(rt.agentId)
         .refresh()
         .catch(() => null);
       if (existing && !existing.agent.archivedAt) {
+        rt.agentVerifiedAt = Date.now();
         return rt.agentId;
       }
       rt.agentId = null;
+      rt.agentVerifiedAt = 0;
     }
 
     let cursor: string | undefined;
     for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
-      const list = await paseo.agents.list({ page: { limit: 100, ...(cursor ? { cursor } : {}) } }).catch(() => null);
+      const list = await paseo.agents.list({ scope: "active", page: { limit: 100, ...(cursor ? { cursor } : {}) } }).catch(() => null);
       if (!list) break;
       const found = list.entries.find(
         (entry) => !entry.agent.archivedAt && entry.agent.metadata?.[TELEGRAM_ROUTE_METADATA_KEY] === rt.route.id,
       );
       if (found) {
         rt.agentId = found.agent.id;
+        rt.agentVerifiedAt = Date.now();
         if (rt.route.muteChime && found.agent.metadata?.[AGENT_CHIME_MUTE_METADATA_KEY] !== true) {
           await paseo.agents
             .ref(found.agent.id)
@@ -655,6 +741,7 @@ export class TelegramBridgeManager {
     });
 
     rt.agentId = handle.id;
+    rt.agentVerifiedAt = Date.now();
     return handle.id;
   }
 
@@ -844,7 +931,11 @@ export class TelegramBridgeManager {
       } else {
         await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, preview, { html: false });
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof TelegramApiError && error.retryAfterSeconds) {
+        // Honor Telegram 429 retry_after so we stop hammering edits until the window clears.
+        state.lastEditAt = Date.now() + error.retryAfterSeconds * 1000;
+      }
       // Best-effort partial preview; final message will still be delivered cleanly.
     }
   }
@@ -906,28 +997,49 @@ export class TelegramBridgeManager {
       }
     }
 
-    // Drain any prompt queued while this turn was running.
+    // Drain any prompt queued while this turn was running, or schedule idle hibernation.
     if (!this.abortController.signal.aborted && rt.queuedPrompts.length > 0) {
       const next = rt.queuedPrompts.shift();
       if (next) {
         void this.startTurnAndStream(rt, state.agentId, next.prompt, next.replyToMessageId).catch((error) => {
           rt.lastError = error instanceof Error ? error.message : String(error);
         });
+        return;
       }
     }
+    this.scheduleIdleClose(rt);
   }
 
   private async buildStatusHtml(rt: RouteRuntime): Promise<string> {
     const paseo = await this.getPaseo();
-    const agentId = await this.resolveOrFindAgentId(rt, false);
-    const info = agentId
-      ? await paseo.agents
+    let agent: NonNullable<Awaited<ReturnType<ReturnType<PaseoApi["agents"]["ref"]>["refresh"]>>>["agent"] | null = null;
+    let agentId: string | null = rt.agentId;
+
+    if (agentId) {
+      const existing = await paseo.agents
+        .ref(agentId)
+        .refresh()
+        .catch(() => null);
+      if (existing && !existing.agent.archivedAt) {
+        agent = existing.agent;
+        rt.agentVerifiedAt = Date.now();
+      } else {
+        rt.agentId = null;
+        rt.agentVerifiedAt = 0;
+        agentId = null;
+      }
+    }
+    if (!agentId) {
+      agentId = await this.resolveOrFindAgentId(rt, false);
+      if (agentId) {
+        const info = await paseo.agents
           .ref(agentId)
           .refresh()
-          .catch(() => null)
-      : null;
+          .catch(() => null);
+        agent = info?.agent ?? null;
+      }
+    }
 
-    const agent = info?.agent ?? null;
     const provider = agent?.runtimeInfo?.provider ?? agent?.provider ?? rt.route.provider?.split("/")[0] ?? rt.route.profileId ?? "paseo";
     const model =
       agent?.runtimeInfo?.model ??
@@ -944,29 +1056,34 @@ export class TelegramBridgeManager {
     let contextUsedTokens: number | null = rt.lastUsage?.contextWindowUsedTokens ?? rt.lastUsage?.inputTokens ?? null;
     let contextMaxTokens: number | null = rt.lastUsage?.contextWindowMaxTokens ?? null;
 
-    // After a plugin reload, recover the last turn's input token count from the timeline if available.
-    if (agentId && contextUsedTokens === null) {
-      const tl = await paseo.agents
-        .ref(agentId)
-        .timeline.refetch({ direction: "tail", limit: 20 })
-        .catch(() => null);
-      if (tl) {
-        for (let i = tl.entries.length - 1; i >= 0; i--) {
-          const item = tl.entries[i].item as Record<string, unknown>;
-          if (item.type === "plugin" && item.kind === "token-rate" && item.data && typeof item.data === "object") {
-            const data = item.data as Record<string, unknown>;
-            if (typeof data.inputTokens === "number" && data.inputTokens > 0) {
-              contextUsedTokens = data.inputTokens;
-              break;
-            }
+    // Fetch timeline fallback, model catalog (if needed), and provider usage in parallel.
+    const needTimeline = Boolean(agentId && contextUsedTokens === null);
+    const needCatalog = Boolean(contextMaxTokens === null && model);
+    const [tl, catalog, usageResult] = await Promise.all([
+      needTimeline && agentId
+        ? paseo.agents
+            .ref(agentId)
+            .timeline.refetch({ direction: "tail", limit: 20 })
+            .catch(() => null)
+        : Promise.resolve(null),
+      needCatalog ? paseo.providers.listModels(provider).catch(() => null) : Promise.resolve(null),
+      paseo.providers.listUsage().catch(() => null),
+    ]);
+
+    if (tl) {
+      for (let i = tl.entries.length - 1; i >= 0; i--) {
+        const item = tl.entries[i].item as Record<string, unknown>;
+        if (item.type === "plugin" && item.kind === "token-rate" && item.data && typeof item.data === "object") {
+          const data = item.data as Record<string, unknown>;
+          if (typeof data.inputTokens === "number" && data.inputTokens > 0) {
+            contextUsedTokens = data.inputTokens;
+            break;
           }
         }
       }
     }
 
-    // Look up the model's context window max if not already reported by usage events.
     if (contextUsedTokens !== null && contextMaxTokens === null && model) {
-      const catalog = await paseo.providers.listModels(provider).catch(() => null);
       const entry = catalog?.models?.find((m) => m.id === model);
       if (entry && typeof entry.contextWindowMaxTokens === "number" && entry.contextWindowMaxTokens > 0) {
         contextMaxTokens = entry.contextWindowMaxTokens;
@@ -977,7 +1094,6 @@ export class TelegramBridgeManager {
 
     // Gather 5h + weekly consumed quota windows for the active provider/model.
     let quotas: StatusQuotaWindow[] = [];
-    const usageResult = await paseo.providers.listUsage().catch(() => null);
     const providerReports = (usageResult as { providers?: unknown[] } | null)?.providers ?? [];
     for (const rawReport of providerReports) {
       if (!rawReport || typeof rawReport !== "object") continue;

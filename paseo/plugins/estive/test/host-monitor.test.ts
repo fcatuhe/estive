@@ -6,6 +6,7 @@ import {
   parseProcCpuLine,
   parseProcMemAvailable,
   parseVmStat,
+  startSampler,
 } from "../server/host-monitor/sampler.ts";
 import {
   diskPercent,
@@ -131,5 +132,17 @@ describe("host-monitor system parsers", () => {
       { device: "tank/data", mount: "/mnt/my pool", fsType: "zfs" },
     ]);
     assert.deepEqual(parseLocalMounts("", "darwin"), [{ device: "", mount: "/", fsType: "apfs" }]);
+  });
+
+  it("runs lazily on demand and cleans up cleanly on stop", async () => {
+    const sampler = startSampler({ idlePauseMs: 50 });
+    try {
+      const stats = await sampler.read();
+      assert.ok(stats.cpuCount >= 1);
+      assert.ok(stats.memory.totalBytes > 0);
+      assert.ok(stats.history.length >= 1);
+    } finally {
+      sampler.stop();
+    }
   });
 });

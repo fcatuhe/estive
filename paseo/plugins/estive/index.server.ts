@@ -4,7 +4,7 @@ import { registerHostMonitorServer } from "./server/host-monitor/index.ts";
 import { registerOmarchyThemeServer } from "./server/omarchy-theme/index.ts";
 import { registerTelegramBridgeServer } from "./server/telegram-bridge/index.ts";
 import { registerTokenRateServer } from "./server/token-rate/index.ts";
-import registerUsagePaceServer from "./server/usage-pace/index.ts";
+import { registerUsagePaceServer } from "./server/usage-pace/index.ts";
 import {
   createFeatureController,
   DEFAULT_ESTIVE_FEATURES,
@@ -15,7 +15,6 @@ import {
 
 export default function contribute(server: PluginServerContext) {
   const settings = server.registerSettings(estiveSettings);
-  const stopUsage = registerUsagePaceServer(server);
 
   const subscribers = new Set<(features: EstiveFeatures) => void>();
   let current: EstiveFeatures = DEFAULT_ESTIVE_FEATURES;
@@ -49,10 +48,12 @@ export default function contribute(server: PluginServerContext) {
 
   const agentSandbox = registerAgentSandboxServer(server, featuresReady);
   const telegramBridge = registerTelegramBridgeServer(server);
+  const usagePace = registerUsagePaceServer(server);
 
   const controller = createFeatureController({
     omarchyTheme: registerOmarchyThemeServer(server, ready),
     tokenRate: registerTokenRateServer(server),
+    usagePace: usagePace.start,
     hostMonitor: registerHostMonitorServer(server),
     agentSandbox: agentSandbox.start,
     telegramBridge: telegramBridge.start,
@@ -85,8 +86,7 @@ export default function contribute(server: PluginServerContext) {
     stopSettings();
     controller.dispose();
     agentSandbox.dispose();
-    await telegramBridge.shutdown();
-    stopUsage();
+    await Promise.all([telegramBridge.shutdown(), usagePace.shutdown()]);
     subscribers.clear();
   };
 }

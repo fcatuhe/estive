@@ -9,6 +9,8 @@ import {
 import { SANDBOX_METADATA_KEY, buildBwrapWrap, isExecutable, matchSandboxRule, stripPaseoMcp } from "./sandbox.ts";
 import { SecretProxyManager } from "./secret-proxy.ts";
 
+const SECRET_PROXY_IDLE_REAP_MS = 60_000;
+
 export interface AgentSandboxServerHandle {
   start: () => () => void;
   dispose: () => void;
@@ -18,8 +20,95 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   const settingsHandle = server.registerSettings(sandboxSettings);
   const secretProxies = new SecretProxyManager();
   let cachedSettings: SandboxSettings = sandboxSettingsSchema.parse({});
+  let settingsStatus: "loading" | "ready" | "invalid" | "error" = "loading";
+  let settingsError: string | null = null;
+  let settingsReady: Promise<void> | null = null;
   let featureEnabled = false;
   let generation = 0;
+
+  // Track open sandboxed agents per rule so idle Secret Service proxies can be reaped cleanly.
+  const activeAgentsByRule = new Map<string, Set<string>>();
+  const agentRuleById = new Map<string, string>();
+  const reapTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const cancelReapTimer = (ruleId: string) => {
+    const timer = reapTimers.get(ruleId);
+    if (timer) {
+      clearTimeout(timer);
+      reapTimers.delete(ruleId);
+    }
+  };
+
+  const clearAllReapTimers = () => {
+    for (const timer of reapTimers.values()) clearTimeout(timer);
+    reapTimers.clear();
+  };
+
+  const trackAgentOpened = (agentId: string | undefined, ruleId: string) => {
+    cancelReapTimer(ruleId);
+    if (!agentId) return;
+    const prevRule = agentRuleById.get(agentId);
+    if (prevRule && prevRule !== ruleId) {
+      activeAgentsByRule.get(prevRule)?.delete(agentId);
+    }
+    agentRuleById.set(agentId, ruleId);
+    let set = activeAgentsByRule.get(ruleId);
+    if (!set) {
+      set = new Set();
+      activeAgentsByRule.set(ruleId, set);
+    }
+    set.add(agentId);
+  };
+
+  const trackAgentClosed = (agentId: string) => {
+    const ruleId = agentRuleById.get(agentId);
+    if (!ruleId) return;
+    agentRuleById.delete(agentId);
+    const set = activeAgentsByRule.get(ruleId);
+    if (set) {
+      set.delete(agentId);
+      if (set.size === 0) {
+        activeAgentsByRule.delete(ruleId);
+        cancelReapTimer(ruleId);
+        const timer = setTimeout(() => {
+          reapTimers.delete(ruleId);
+          if ((activeAgentsByRule.get(ruleId)?.size ?? 0) === 0) {
+            secretProxies.stopRule(ruleId);
+          }
+        }, SECRET_PROXY_IDLE_REAP_MS);
+        reapTimers.set(ruleId, timer);
+      }
+    }
+  };
+
+  const applySettingsState = (state: Awaited<ReturnType<typeof settingsHandle.read>>, expectedGen: number) => {
+    if (expectedGen !== generation) return;
+    if (state.status === "ready") {
+      cachedSettings = state.values;
+      settingsStatus = "ready";
+      settingsError = null;
+      if (featureEnabled) {
+        secretProxies.reconcile(cachedSettings.enabled ? cachedSettings.rules : []);
+      }
+    } else {
+      settingsStatus = "invalid";
+      settingsError = state.error;
+    }
+  };
+
+  const loadSettingsOnce = (expectedGen: number): Promise<void> => {
+    const promise = settingsHandle
+      .read()
+      .then((state) => applySettingsState(state, expectedGen))
+      .catch((error) => {
+        if (expectedGen !== generation) return;
+        settingsStatus = "error";
+        settingsError = error instanceof Error ? error.message : String(error);
+        console.error("[agent-sandbox] failed to read settings:", error);
+      });
+    settingsReady = promise;
+    return promise;
+  };
 
   const ensureReadySettings = async (): Promise<SandboxSettings | null> => {
     const featuresOk = await featuresReady;
@@ -28,20 +117,23 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     }
     if (!featureEnabled) return null;
 
-    const gen = generation;
-    const state = await settingsHandle.read();
-    if (state.status !== "ready") {
-      throw new Error(`agent-sandbox: refusing to launch unsandboxed because sandbox settings are ${state.status} (${state.error})`);
+    if (!settingsReady) {
+      await loadSettingsOnce(generation);
+    } else {
+      await settingsReady;
     }
-    cachedSettings = state.values;
-    if (featureEnabled && gen === generation) {
-      secretProxies.reconcile(cachedSettings.enabled ? cachedSettings.rules : []);
+    if (!featureEnabled) return null;
+    if (settingsStatus !== "ready") {
+      throw new Error(
+        `agent-sandbox: refusing to launch unsandboxed because sandbox settings are ${settingsStatus} (${settingsError ?? "unknown error"})`,
+      );
     }
     return cachedSettings;
   };
 
   const resolveSecretProxyDir = async (rule: SandboxRule): Promise<string | null> => {
     if (rule.secretServiceAllowlist.length === 0) return null;
+    cancelReapTimer(rule.id);
     return secretProxies.ensureProxy(rule.id, rule.secretServiceAllowlist);
   };
 
@@ -58,13 +150,8 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   server.handle(sandboxStatusRpc, async () => {
     await featuresReady;
     const state = await settingsHandle.read();
+    applySettingsState(state, generation);
     const current = state.status === "ready" ? state.values : cachedSettings;
-    if (state.status === "ready") {
-      cachedSettings = state.values;
-      if (featureEnabled) {
-        secretProxies.reconcile(current.enabled ? current.rules : []);
-      }
-    }
     return {
       platform: process.platform,
       bwrapPath: current.bwrapPath,
@@ -116,6 +203,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
 
     const pastaPath = resolvePastaPath(current, rule);
     const secretProxySocketDir = await resolveSecretProxyDir(rule);
+    trackAgentOpened(request.agentId, rule.id);
     const wrap = buildBwrapWrap({
       bwrapPath: current.bwrapPath,
       pastaPath,
@@ -135,6 +223,16 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       appendSystemPrompt,
       mcpServers: rule.allowPaseoMcp ? request.mcpServers : stripPaseoMcp(request.mcpServers),
     };
+  });
+
+  const stopAgentClose = server.addHook("agent.close.after", async ({ agent }) => {
+    if (!featureEnabled) return;
+    trackAgentClosed(agent.id);
+  });
+
+  const stopAgentArchive = server.addHook("agent.archive.after", async ({ agent }) => {
+    if (!featureEnabled) return;
+    trackAgentClosed(agent.id);
   });
 
   const stopTerminalCreate = server.addHook("terminal.create.before", async ({ request }) => {
@@ -197,31 +295,24 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   return {
     start() {
       featureEnabled = true;
-      generation += 1;
-
-      void settingsHandle
-        .read()
-        .then((state) => {
-          if (!featureEnabled) return;
-          if (state.status === "ready") {
-            cachedSettings = state.values;
-            secretProxies.reconcile(cachedSettings.enabled ? cachedSettings.rules : []);
-          }
-        })
-        .catch((error) => console.error("[agent-sandbox] failed to read settings:", error));
+      const startGen = ++generation;
+      settingsStatus = "loading";
+      settingsError = null;
+      void loadSettingsOnce(startGen);
 
       const stopSettings = settingsHandle.subscribe((state) => {
         if (!featureEnabled) return;
-        if (state.status === "ready") {
-          cachedSettings = state.values;
-          secretProxies.reconcile(cachedSettings.enabled ? cachedSettings.rules : []);
-        }
+        applySettingsState(state, startGen);
       });
 
       return () => {
         featureEnabled = false;
         generation += 1;
+        settingsReady = null;
         stopSettings();
+        clearAllReapTimers();
+        activeAgentsByRule.clear();
+        agentRuleById.clear();
         secretProxies.stopAll();
       };
     },
@@ -229,8 +320,14 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     dispose() {
       featureEnabled = false;
       generation += 1;
+      settingsReady = null;
+      clearAllReapTimers();
+      activeAgentsByRule.clear();
+      agentRuleById.clear();
       stopAgentCreate();
       stopAgentOpen();
+      stopAgentClose();
+      stopAgentArchive();
       stopTerminalCreate();
       stopCommandRun();
       secretProxies.stopAll();
