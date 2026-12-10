@@ -4,8 +4,10 @@ import { describe, it } from "node:test";
 import {
   appendAssistantChunk,
   computePollRetryDelayMs,
+  deliverTelegramReply,
   extractLatestTurnReply,
   resolveRouteAgentConfig,
+  type TelegramReplyDeliveryClient,
 } from "../server/telegram-bridge/bridge.ts";
 import {
   extractTopicName,
@@ -25,6 +27,14 @@ import {
   stripHtmlTags,
   type TelegramMessage,
 } from "../server/telegram-bridge/format.ts";
+import {
+  convertMarkdownTablesToCodeBlocks,
+  hasMarkdownTable,
+  markdownToTelegramRichBlocks,
+  parseInlineRichText,
+  splitTelegramRichMessages,
+  type TelegramRichMessage,
+} from "../server/telegram-bridge/rich.ts";
 import {
   PASEO_STT_PCM_FORMAT,
   decodeAudioToPcm16,
@@ -558,5 +568,208 @@ describe("telegram-bridge", () => {
       }),
       "@raph: J'ai un bug\n@fcatuhe: On fait quoi ?",
     );
+  });
+
+  it("detects GFM pipe tables outside fenced code blocks and converts Markdown into Telegram rich blocks", () => {
+    assert.equal(hasMarkdownTable("Simple text | with a pipe"), false);
+    assert.equal(hasMarkdownTable("```md\n| A | B |\n|---|---|\n| 1 | 2 |\n```"), false);
+    assert.equal(hasMarkdownTable("| A | B |\n|---|\n| 1 | 2 |"), false);
+    assert.equal(hasMarkdownTable("| A | B |\n|---|---|\n| 1 | 2 |"), true);
+
+    const md = [
+      "### Bilan météo",
+      "",
+      "Voir **LFBD** (*VFR*) `QNH 1018` ~~old~~ [doc](https://example.com) et [local](file:///tmp/x).",
+      "",
+      "| Terrain | Vent | QNH | Notes |",
+      "| :--- | :---: | ---: | --- |",
+      "| **LFBD** | `270/12\\|G18` | 1018 | a \\| b |",
+      "| LFBP | | 1015 | *IFR* |",
+      "",
+      "- Point 1",
+      "- Point **2**",
+      "",
+      "1. Étape un",
+      "2. Étape deux",
+      "",
+      "> Note importante",
+      "",
+      "```ts",
+      "const qnh = 1018;",
+      "```",
+    ].join("\n");
+
+    const blocks = markdownToTelegramRichBlocks(md);
+    assert.equal(blocks[0]?.type, "heading");
+    if (blocks[0]?.type === "heading") {
+      assert.equal(blocks[0].size, 3);
+      assert.equal(blocks[0].text, "Bilan météo");
+    }
+
+    assert.equal(blocks[1]?.type, "paragraph");
+    if (blocks[1]?.type === "paragraph") {
+      assert.deepEqual(blocks[1].text, [
+        "Voir ",
+        { type: "bold", text: "LFBD" },
+        " (",
+        { type: "italic", text: "VFR" },
+        ") ",
+        { type: "code", text: "QNH 1018" },
+        " ",
+        { type: "strikethrough", text: "old" },
+        " ",
+        { type: "url", text: "doc", url: "https://example.com" },
+        " et local.",
+      ]);
+    }
+
+    assert.equal(blocks[2]?.type, "table");
+    if (blocks[2]?.type === "table") {
+      assert.equal(blocks[2].is_bordered, true);
+      assert.equal(blocks[2].is_striped, true);
+      assert.equal(blocks[2].cells.length, 3);
+      assert.deepEqual(
+        blocks[2].cells[0].map((c) => ({ is_header: c.is_header, align: c.align, text: c.text })),
+        [
+          { is_header: true, align: "left", text: "Terrain" },
+          { is_header: true, align: "center", text: "Vent" },
+          { is_header: true, align: "right", text: "QNH" },
+          { is_header: true, align: "left", text: "Notes" },
+        ],
+      );
+      assert.deepEqual(blocks[2].cells[1][0].text, { type: "bold", text: "LFBD" });
+      assert.deepEqual(blocks[2].cells[1][1].text, { type: "code", text: "270/12\\|G18" });
+      assert.equal(blocks[2].cells[1][3].text, "a | b");
+      // Empty cell omits `text`
+      assert.equal("text" in blocks[2].cells[2][1], false);
+      assert.deepEqual(blocks[2].cells[2][3].text, { type: "italic", text: "IFR" });
+    }
+
+    assert.equal(blocks[3]?.type, "list");
+    assert.equal(blocks[4]?.type, "list");
+    if (blocks[4]?.type === "list") {
+      assert.equal(blocks[4].items[0].value, 1);
+      assert.equal(blocks[4].items[1].value, 2);
+    }
+    assert.equal(blocks[5]?.type, "blockquote");
+    assert.equal(blocks[6]?.type, "pre");
+    if (blocks[6]?.type === "pre") {
+      assert.equal(blocks[6].language, "ts");
+      assert.equal(blocks[6].text, "const qnh = 1018;");
+    }
+
+    // >20 columns degrades cleanly to a monospace pre block
+    const wideCols = Array.from({ length: 21 }, (_, idx) => `C${idx + 1}`);
+    const wideTable = [
+      `| ${wideCols.join(" | ")} |`,
+      `| ${wideCols.map(() => "---").join(" | ")} |`,
+      `| ${wideCols.map((_, idx) => String(idx)).join(" | ")} |`,
+    ].join("\n");
+    const wideBlocks = markdownToTelegramRichBlocks(wideTable);
+    assert.equal(wideBlocks.length, 1);
+    assert.equal(wideBlocks[0]?.type, "pre");
+
+    // Inline nesting parses cleanly
+    assert.deepEqual(parseInlineRichText("[**gras**](https://azade.dev)"), {
+      type: "url",
+      url: "https://azade.dev",
+      text: { type: "bold", text: "gras" },
+    });
+
+    // Oversized table splits across rich messages repeating the header row, and sets skip_entity_detection on emails
+    const bigTableMd = [
+      "| Col | Valeur |",
+      "| --- | --- |",
+      "| mail | test@example.com |",
+      `| r1 | ${"x".repeat(60)} |`,
+      `| r2 | ${"y".repeat(60)} |`,
+    ].join("\n");
+    const split = splitTelegramRichMessages(markdownToTelegramRichBlocks(bigTableMd), 100);
+    assert.ok(split.length >= 2);
+    assert.equal(split[0].skip_entity_detection, true);
+    for (const msg of split) {
+      assert.equal(msg.blocks[0]?.type, "table");
+      if (msg.blocks[0]?.type === "table") {
+        assert.equal(msg.blocks[0].cells[0][0].is_header, true);
+      }
+    }
+
+    // Fallback table converter leaves fenced code untouched and aligns real tables
+    const fallback = convertMarkdownTablesToCodeBlocks("```md\n| a | b |\n|---|---|\n```\n\n| A | BB |\n|---|---|\n| 1 | 22 |");
+    assert.match(fallback, /```md\n\| a \| b \|\n\|---\|---\|\n```/);
+    assert.match(fallback, /```\n\| A\s+\| BB\s+\|\n\| --- \| --- \|\n\| 1\s+\| 22\s+\|\n```/);
+  });
+
+  it("delivers replies with tables via sendRichMessage, cleans up streaming draft, and falls back to HTML on error", async () => {
+    const makeMockClient = (opts: { failRich?: boolean } = {}) => {
+      const calls: string[] = [];
+      const richPayloads: TelegramRichMessage[] = [];
+      const editedTexts: string[] = [];
+      const client: TelegramReplyDeliveryClient = {
+        async sendMessage(_chatId, text) {
+          calls.push(`sendMessage:${text.slice(0, 12)}`);
+          return { message_id: 200, date: 1, chat: { id: 1, type: "private" } };
+        },
+        async editMessageText(_chatId, messageId, text) {
+          calls.push(`editMessageText:${messageId}`);
+          editedTexts.push(text);
+        },
+        async sendRichMessage(_chatId, richMessage) {
+          calls.push("sendRichMessage");
+          if (opts.failRich) throw new Error("Telegram sendRichMessage failed (400): unsupported");
+          richPayloads.push(richMessage);
+          return { message_id: 300, date: 1, chat: { id: 1, type: "private" } };
+        },
+        async deleteMessage(_chatId, messageId) {
+          calls.push(`deleteMessage:${messageId}`);
+        },
+      };
+      return { client, calls, richPayloads, editedTexts };
+    };
+
+    // 1. Plain reply without table stays on standard editMessageText HTML path
+    const plain = makeMockClient();
+    await deliverTelegramReply({
+      client: plain.client,
+      chatId: "42",
+      text: "Salut **François** !",
+      draftMessageId: 10,
+    });
+    assert.deepEqual(plain.calls, ["editMessageText:10"]);
+
+    // 2. Reply with Markdown table uses sendRichMessage and deletes the plain-text draft
+    const tableMd = "Résumé :\n\n| A | B |\n| --- | --- |\n| 1 | 2 |";
+    const rich = makeMockClient();
+    await deliverTelegramReply({
+      client: rich.client,
+      chatId: "42",
+      text: tableMd,
+      draftMessageId: 11,
+    });
+    assert.deepEqual(rich.calls, ["sendRichMessage", "deleteMessage:11"]);
+    assert.equal(rich.richPayloads.length, 1);
+    assert.equal(rich.richPayloads[0].blocks[1]?.type, "table");
+
+    // 3. When sendRichMessage fails, falls back cleanly to editing the draft with code-block table
+    const fallback = makeMockClient({ failRich: true });
+    await deliverTelegramReply({
+      client: fallback.client,
+      chatId: "42",
+      text: tableMd,
+      draftMessageId: 12,
+    });
+    assert.deepEqual(fallback.calls, ["sendRichMessage", "editMessageText:12"]);
+    assert.match(fallback.editedTexts[0] ?? "", /```\n\| A/);
+
+    // 4. allowRich: false bypasses sendRichMessage even if text contains a table
+    const disabled = makeMockClient();
+    await deliverTelegramReply({
+      client: disabled.client,
+      chatId: "42",
+      text: tableMd,
+      draftMessageId: 13,
+      allowRich: false,
+    });
+    assert.deepEqual(disabled.calls, ["editMessageText:13"]);
   });
 });

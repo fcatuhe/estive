@@ -9,6 +9,7 @@ import {
   type TelegramUpdate,
   type TelegramUser,
 } from "./format.ts";
+import type { TelegramRichMessage } from "./rich.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -174,6 +175,35 @@ export class TelegramApiClient {
     }
 
     return this.call<TelegramMessage>("sendMessage", { ...base, text });
+  }
+
+  async sendRichMessage(
+    chatId: string,
+    richMessage: TelegramRichMessage,
+    options: { topicId?: number; replyToMessageId?: number } = {},
+  ): Promise<TelegramMessage> {
+    const threadId = normalizeOutboundTopicId(options.topicId);
+    const payload: Record<string, unknown> = {
+      chat_id: chatId,
+      rich_message: richMessage,
+      ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+      ...(options.replyToMessageId !== undefined
+        ? {
+            reply_parameters: {
+              message_id: options.replyToMessageId,
+              allow_sending_without_reply: true,
+            },
+          }
+        : {}),
+    };
+    return this.call<TelegramMessage>("sendRichMessage", payload);
+  }
+
+  async deleteMessage(chatId: string, messageId: number): Promise<void> {
+    await this.call<boolean>("deleteMessage", {
+      chat_id: chatId,
+      message_id: messageId,
+    });
   }
 
   async editMessageText(chatId: string, messageId: number, text: string, options: { html?: boolean } = {}): Promise<void> {

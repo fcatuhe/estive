@@ -107,8 +107,104 @@ import {
   type StatusQuotaWindow,
   type TelegramMessage,
 } from "./format.ts";
+import {
+  convertMarkdownTablesToCodeBlocks,
+  hasMarkdownTable,
+  markdownToTelegramRichBlocks,
+  richMessageToPlainText,
+  splitTelegramRichMessages,
+  type TelegramRichMessage,
+} from "./rich.ts";
 import { type PaseoDictationClient, transcribeAudioViaPaseo } from "./speech.ts";
 import { TelegramApiClient, TelegramApiError, resolveRouteBotToken } from "./telegram-api.ts";
+
+export interface TelegramReplyDeliveryClient {
+  sendMessage(
+    chatId: string,
+    text: string,
+    options?: { topicId?: number; replyToMessageId?: number; html?: boolean; rawHtml?: boolean },
+  ): Promise<TelegramMessage>;
+  editMessageText(chatId: string, messageId: number, text: string, options?: { html?: boolean }): Promise<void>;
+  sendRichMessage(
+    chatId: string,
+    richMessage: TelegramRichMessage,
+    options?: { topicId?: number; replyToMessageId?: number },
+  ): Promise<TelegramMessage>;
+  deleteMessage(chatId: string, messageId: number): Promise<void>;
+}
+
+/**
+ * Delivers a finalized assistant reply to Telegram.
+ * Uses Bot API 10.3 `sendRichMessage` when the reply contains a Markdown table (deleting any
+ * plain-text streaming draft once the rich message lands), and falls back cleanly to standard
+ * HTML `sendMessage`/`editMessageText` if `sendRichMessage` fails or no table is present.
+ */
+export async function deliverTelegramReply(params: {
+  client: TelegramReplyDeliveryClient;
+  chatId: string;
+  text: string;
+  topicId?: number;
+  replyToMessageId?: number;
+  draftMessageId: number | null;
+  allowRich?: boolean;
+}): Promise<void> {
+  const { client, chatId, text, topicId, replyToMessageId, draftMessageId, allowRich = true } = params;
+  if (!text) return;
+
+  let htmlFallbackText = text;
+  if (allowRich && hasMarkdownTable(text)) {
+    const richMessages = splitTelegramRichMessages(markdownToTelegramRichBlocks(text));
+    if (richMessages.length > 0) {
+      try {
+        await client.sendRichMessage(chatId, richMessages[0], { topicId, replyToMessageId });
+        if (draftMessageId !== null) {
+          await client.deleteMessage(chatId, draftMessageId).catch(() => {});
+        }
+        for (let i = 1; i < richMessages.length; i++) {
+          try {
+            await client.sendRichMessage(chatId, richMessages[i], { topicId });
+          } catch (chunkError) {
+            const msg = chunkError instanceof Error ? chunkError.message : String(chunkError);
+            console.error("[telegram-bridge] sendRichMessage continuation chunk failed, falling back to plain text:", msg);
+            const fallbackChunks = splitTelegramChunks(richMessageToPlainText(richMessages[i]), 4000);
+            for (const fallbackChunk of fallbackChunks) {
+              await client.sendMessage(chatId, fallbackChunk, { topicId, html: false });
+            }
+          }
+        }
+        return;
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.error("[telegram-bridge] sendRichMessage failed, falling back to HTML sendMessage:", msg);
+        htmlFallbackText = convertMarkdownTablesToCodeBlocks(text);
+      }
+    }
+  }
+
+  const chunks = splitTelegramChunks(htmlFallbackText, 4000);
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i];
+    if (i === 0 && draftMessageId !== null) {
+      await client.editMessageText(chatId, draftMessageId, chunk, { html: true }).catch(async (error) => {
+        // Telegram returns 400 "message is not modified" when the plain-text preview already matches
+        // the final HTML text byte-for-byte; treat that as already delivered instead of double-sending.
+        const msg = error instanceof Error ? error.message : String(error);
+        if (/message is not modified/i.test(msg)) return;
+        await client.sendMessage(chatId, chunk, {
+          topicId,
+          replyToMessageId,
+          html: true,
+        });
+      });
+    } else {
+      await client.sendMessage(chatId, chunk, {
+        topicId,
+        replyToMessageId: i === 0 ? replyToMessageId : undefined,
+        html: true,
+      });
+    }
+  }
+}
 
 export interface TelegramDaemonActions extends PaseoDictationClient {
   cancelAgent(agentId: string): Promise<void>;
@@ -1037,29 +1133,15 @@ export class TelegramBridgeManager {
 
     const finalBody = errorText ?? authoritativeText;
     if (finalBody) {
-      const chunks = splitTelegramChunks(finalBody, 4000);
-      for (let i = 0; i < chunks.length; i++) {
-        const chunk = chunks[i];
-        if (i === 0 && state.draftMessageId !== null) {
-          await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, chunk, { html: true }).catch(async (error) => {
-            // Telegram returns 400 "message is not modified" when the plain-text preview already matches
-            // the final HTML text byte-for-byte; treat that as already delivered instead of double-sending.
-            const msg = error instanceof Error ? error.message : String(error);
-            if (/message is not modified/i.test(msg)) return;
-            await rt.client.sendMessage(rt.route.chatId, chunk, {
-              topicId: rt.route.topicId,
-              replyToMessageId: state.replyToMessageId,
-              html: true,
-            });
-          });
-        } else {
-          await rt.client.sendMessage(rt.route.chatId, chunk, {
-            topicId: rt.route.topicId,
-            replyToMessageId: i === 0 ? state.replyToMessageId : undefined,
-            html: true,
-          });
-        }
-      }
+      await deliverTelegramReply({
+        client: rt.client,
+        chatId: rt.route.chatId,
+        text: finalBody,
+        topicId: rt.route.topicId,
+        replyToMessageId: state.replyToMessageId,
+        draftMessageId: state.draftMessageId,
+        allowRich: !errorText,
+      });
     }
 
     // Drain any prompt queued while this turn was running, or schedule idle hibernation.
