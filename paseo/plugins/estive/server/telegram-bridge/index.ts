@@ -17,7 +17,6 @@ export interface TelegramBridgeServerHandle {
 export function registerTelegramBridgeServer(server: PluginServerContext): TelegramBridgeServerHandle {
   const settingsHandle = server.registerSettings(telegramSettings);
   let cachedSettings: TelegramSettings = telegramSettingsSchema.parse({});
-  let hostPaseo: PaseoApi | null = null;
   let localConn: LocalDaemonConnection | null = null;
   let connectingLocal: Promise<LocalDaemonConnection> | null = null;
   let featureEnabled = false;
@@ -67,20 +66,18 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
   };
 
   const getPaseo = async (): Promise<PaseoApi> => {
-    if (hostPaseo) return hostPaseo;
     const conn = await ensureLocalConnection();
     return conn.paseo;
   };
 
-  const getDictationClient = async () => {
+  const getDaemonActions = async () => {
     const conn = await ensureLocalConnection();
     return conn.daemonClient;
   };
 
-  const manager = new TelegramBridgeManager(getPaseo, getDictationClient);
+  const manager = new TelegramBridgeManager(getPaseo, getDaemonActions);
 
-  server.handle(telegramStatusRpc, async (_input, { paseo }) => {
-    hostPaseo = paseo;
+  server.handle(telegramStatusRpc, async () => {
     return manager.getStatus(featureEnabled && cachedSettings.enabled);
   });
 
@@ -99,6 +96,9 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
           if (!featureEnabled || startGen !== generation) return;
           cachedSettings = nextSettings;
           await manager.applySettings(cachedSettings);
+          if (!cachedSettings.enabled) {
+            await closeLocalConnection();
+          }
         });
 
       void enqueue(async () => {
@@ -108,6 +108,9 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
         if (state.status === "ready") {
           cachedSettings = state.values;
           await manager.applySettings(cachedSettings);
+          if (!cachedSettings.enabled) {
+            await closeLocalConnection();
+          }
         }
       }).catch((error) => console.error("[telegram-bridge] startup failed:", error));
 
@@ -118,16 +121,10 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
         }
       });
 
-      // Capture the host-managed PaseoApi whenever any hook executes.
-      const stopTurnBefore = server.addHook("agent.turn.before", async (_payload, { paseo }) => {
-        hostPaseo = paseo;
-      });
-
       return () => {
         featureEnabled = false;
         generation += 1;
         stopSettings();
-        stopTurnBefore();
         void enqueue(stopRuntime);
       };
     },

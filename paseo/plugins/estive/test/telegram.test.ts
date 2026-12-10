@@ -6,6 +6,7 @@ import {
   extractTopicName,
   formatProgressPreview,
   formatStatusMessage,
+  isSenderAllowed,
   markdownToTelegramHtml,
   matchesRouteChat,
   normalizeChatActionTopicId,
@@ -18,7 +19,12 @@ import {
   stripHtmlTags,
   type TelegramMessage,
 } from "../server/telegram-bridge/format.ts";
-import { PASEO_STT_PCM_FORMAT, decodeAudioToPcm16, transcribePcmViaPaseo } from "../server/telegram-bridge/speech.ts";
+import {
+  PASEO_STT_PCM_FORMAT,
+  decodeAudioToPcm16,
+  transcribeAudioViaPaseo,
+  transcribePcmViaPaseo,
+} from "../server/telegram-bridge/speech.ts";
 import { telegramRouteSchema } from "../shared/telegram-bridge/settings.ts";
 
 function hasFfmpeg(): boolean {
@@ -69,6 +75,23 @@ describe("telegram-bridge", () => {
       shouldTriggerRoute(groupRoute, baseMsg({ from: { id: 999, first_name: "Stranger" }, text: "@huttix_bot hi" }), "huttix_bot", 777),
       false,
     );
+    // Group routes require non-empty allowedUserIds in schema and fail closed in isSenderAllowed
+    assert.throws(
+      () =>
+        telegramRouteSchema.parse({
+          id: "open-group",
+          chatId: "-100123456",
+          allowedUserIds: [],
+          workspaceCwd: "~/Work/huttix",
+          profileId: "huttix",
+        }),
+      /allowedUserIds/,
+    );
+    assert.equal(isSenderAllowed({ ...groupRoute, allowedUserIds: [] }, baseMsg()), false);
+    // Slash commands targeting another bot do not trigger this bot
+    assert.equal(shouldTriggerRoute(groupRoute, baseMsg({ text: "/status@other_bot" }), "huttix_bot", 777), false);
+    assert.equal(shouldTriggerRoute(groupRoute, baseMsg({ text: "/status@huttix_bot" }), "huttix_bot", 777), true);
+    assert.equal(shouldTriggerRoute(groupRoute, baseMsg({ text: "/status" }), "huttix_bot", 777), true);
     // Voice-only private DM triggers when transcribeVoice is enabled
     const dmRoute = telegramRouteSchema.parse({
       id: "dm",
@@ -161,6 +184,18 @@ describe("telegram-bridge", () => {
       { type: "assistant_message", text: "Deuxième paragraphe." },
     ]);
     assert.equal(full, "Premier paragraphe.\n\nDeuxième paragraphe.");
+
+    // When a turn was steered mid-flight, includePriorUserTurns preserves text produced before the steer
+    const steered = extractLatestTurnReply(
+      [
+        { type: "user_message", text: "initial" },
+        { type: "assistant_message", text: "Avant steer." },
+        { type: "user_message", text: "steer" },
+        { type: "assistant_message", text: " Après steer." },
+      ],
+      1,
+    );
+    assert.equal(steered, "Avant steer. Après steer.");
   });
 
   it("streams PCM16 chunks through Paseo's native dictation client", async () => {
@@ -210,6 +245,46 @@ describe("telegram-bridge", () => {
     const pcm = await decodeAudioToPcm16(ogg);
     // 0.25s at 16 kHz mono 16-bit PCM ≈ 8,000 bytes (Opus framing adds slight padding)
     assert.ok(pcm.length >= 6000 && pcm.length <= 12000, `unexpected PCM length: ${pcm.length}`);
+
+    // Production pipeline: transcribeAudioViaPaseo streams ffmpeg stdout directly to dictation client
+    let chunks = 0;
+    const transcript = await transcribeAudioViaPaseo(
+      {
+        async startDictationStream() {},
+        sendDictationStreamChunk() {
+          chunks += 1;
+        },
+        async finishDictationStream(id) {
+          return { dictationId: id, text: "  Salut Azade  " };
+        },
+      },
+      ogg,
+    );
+    assert.equal(transcript, "Salut Azade");
+    assert.ok(chunks >= 1);
+
+    // Errors thrown inside sendDictationStreamChunk reject cleanly instead of crashing the process
+    let cancelled = false;
+    await assert.rejects(
+      () =>
+        transcribeAudioViaPaseo(
+          {
+            async startDictationStream() {},
+            sendDictationStreamChunk() {
+              throw new Error("socket closed");
+            },
+            async finishDictationStream(id) {
+              return { dictationId: id, text: "" };
+            },
+            cancelDictationStream() {
+              cancelled = true;
+            },
+          },
+          ogg,
+        ),
+      /socket closed/,
+    );
+    assert.equal(cancelled, true);
   });
 
   it("formats a concise French /status summary with 5h + weekly pace, reset countdown, and context %", () => {
@@ -319,10 +394,23 @@ describe("telegram-bridge", () => {
       id: "general-only",
       chatId: "-1003430407760",
       topicId: 1,
+      allowedUserIds: ["7721714219"],
       workspaceCwd: "/home/azade/Telegram/huttix",
       profileId: "huttix",
     });
     assert.equal(matchesRouteChat(explicitGeneralRoute, { ...generalMsg, message_thread_id: undefined }), true);
+
+    // Non-forum supergroup reply chains with message_thread_id (without is_topic_message/is_forum) stay in general
+    const nonForumReplyMsg = baseMsg({
+      chat: { id: -1003430407760, type: "supergroup", title: "Normal Group" },
+      from: { id: 7721714219, first_name: "François" },
+      message_thread_id: 555,
+      text: "Reply chain in normal group",
+    });
+    const effNonForum = resolveEffectiveRouteForTopic(forumRoute, nonForumReplyMsg);
+    assert.ok(effNonForum);
+    assert.equal(effNonForum.id, "huttix-forum:topic:general");
+    assert.equal(effNonForum.topicId, undefined);
 
     // Numbered topic with auto-detected topic name from forum_topic_created stub
     const topic7Msg = baseMsg({

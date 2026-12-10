@@ -45,6 +45,9 @@ def _to_str_dict(raw):
     return {str(k): str(v) for k, v in dict(raw).items()}
 
 
+ALLOWED_WRITE_EXTRA_ATTR_KEYS = {"xdg:schema"}
+
+
 def matches_allowlist(attrs, allowlist):
     str_attrs = _to_str_dict(attrs)
     for rule in allowlist:
@@ -52,6 +55,19 @@ def matches_allowlist(attrs, allowlist):
             continue
         if all(str_attrs.get(k) == v for k, v in rule.items()):
             return True
+    return False
+
+
+def matches_allowlist_strict(attrs, allowlist):
+    """For write operations (CreateItem / Set Attributes), reject extra keys outside the matched rule."""
+    str_attrs = _to_str_dict(attrs)
+    for rule in allowlist:
+        if not rule:
+            continue
+        if all(str_attrs.get(k) == v for k, v in rule.items()):
+            allowed_keys = set(rule.keys()) | ALLOWED_WRITE_EXTRA_ATTR_KEYS
+            if set(str_attrs.keys()).issubset(allowed_keys):
+                return True
     return False
 
 
@@ -203,13 +219,10 @@ class FilteredService(dbus.service.Object):
         for obj_path in objects:
             s = str(obj_path)
             if s in (COLLECTION_PATH, ALIAS_DEFAULT_PATH):
-                real_col = self.state.default_collection_real_path()
-                real_objects.append(dbus.ObjectPath(real_col))
-                reverse_map[real_col] = s
-            else:
-                real_item = self.state.resolve_proxy_item(s)
-                real_objects.append(dbus.ObjectPath(real_item))
-                reverse_map[real_item] = s
+                raise dbus.DBusException("Unlocking the host collection is denied in sandbox", name=ERR_ACCESS_DENIED)
+            real_item = self.state.resolve_proxy_item(s)
+            real_objects.append(dbus.ObjectPath(real_item))
+            reverse_map[real_item] = s
         if not real_objects:
             return dbus.Array([], signature="o"), dbus.ObjectPath("/")
         unlocked_real, _prompt = self.state.upstream_service.Unlock(dbus.Array(real_objects, signature="o"))
@@ -307,9 +320,9 @@ class FilteredCollection(dbus.service.Object):
     @dbus.service.method(IFACE_COLLECTION, in_signature="a{sv}(oayays)b", out_signature="oo")
     def CreateItem(self, properties, secret, replace):
         attrs = properties.get("org.freedesktop.Secret.Item.Attributes")
-        if attrs is None or not matches_allowlist(attrs, self.state.allowlist):
+        if attrs is None or not matches_allowlist_strict(attrs, self.state.allowlist):
             raise dbus.DBusException(
-                "CreateItem denied: attributes do not match sandbox secretServiceAllowlist",
+                "CreateItem denied: attributes do not strictly match sandbox secretServiceAllowlist",
                 name=ERR_ACCESS_DENIED,
             )
         real_secret = self.state.rewrite_secret_to_real(secret)
@@ -409,8 +422,8 @@ class FilteredItems(dbus.service.FallbackObject):
         key = str(property_name)
         _obj, _iface, props = self._real_item(object_path)
         if key == "Attributes":
-            if not matches_allowlist(value, self.state.allowlist):
-                raise dbus.DBusException("Cannot modify attributes outside allowlist", name=ERR_ACCESS_DENIED)
+            if not matches_allowlist_strict(value, self.state.allowlist):
+                raise dbus.DBusException("Cannot modify attributes outside strict allowlist", name=ERR_ACCESS_DENIED)
             props.Set(IFACE_ITEM, key, dbus.Dictionary(_to_str_dict(value), signature="ss"))
             return
         if key == "Label":

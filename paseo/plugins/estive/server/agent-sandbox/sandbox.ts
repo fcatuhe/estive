@@ -8,14 +8,10 @@ export const SANDBOX_METADATA_KEY = "agent-sandbox.rule";
 
 const SYSTEM_RO_DIRS = ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt"] as const;
 
-const UNSET_ENV_VARS = [
-  "DBUS_SESSION_BUS_ADDRESS",
-  "WAYLAND_DISPLAY",
-  "DISPLAY",
-  "SSH_AUTH_SOCK",
-  "BW_SESSION",
-  "GNOME_KEYRING_CONTROL",
-] as const;
+const SAFE_INHERITED_ENV_VARS = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "TZ", "USER", "LOGNAME", "SHELL"] as const;
+
+const FORBIDDEN_SYSTEM_PREFIXES = ["/etc", "/proc", "/sys", "/dev", "/run"] as const;
+const FORBIDDEN_HOME_SUBPATHS = [".ssh", ".gnupg", ".paseo", ".config", ".local/share/keyrings"] as const;
 
 export interface MatchContext {
   workspaceId?: string | null;
@@ -30,36 +26,91 @@ export function expandHome(inputPath: string, homeDir: string = homedir()): stri
   return resolve(inputPath);
 }
 
+export function canonicalizePath(
+  inputPath: string,
+  homeDir: string = homedir(),
+  resolveRealPath: (p: string) => string = realpathSync,
+): string {
+  const expanded = expandHome(inputPath, homeDir);
+  try {
+    return resolveRealPath(expanded);
+  } catch {
+    return expanded;
+  }
+}
+
 /**
  * Checks whether `candidate` equals `prefix` or is strictly inside it,
- * respecting path-segment boundaries (`/a/b-2` does NOT match `/a/b`).
+ * resolving symlinks when paths exist and respecting path-segment boundaries
+ * (`/a/b-2` does NOT match `/a/b`).
  */
-export function isPathWithin(candidate: string, prefix: string, homeDir: string = homedir()): boolean {
-  const normCandidate = resolve(expandHome(candidate, homeDir));
-  const normPrefix = resolve(expandHome(prefix, homeDir));
+export function isPathWithin(
+  candidate: string,
+  prefix: string,
+  homeDir: string = homedir(),
+  resolveRealPath: (p: string) => string = realpathSync,
+): boolean {
+  const normCandidate = canonicalizePath(candidate, homeDir, resolveRealPath);
+  const normPrefix = canonicalizePath(prefix, homeDir, resolveRealPath);
   if (normCandidate === normPrefix) return true;
   const withSlash = normPrefix.endsWith("/") ? normPrefix : `${normPrefix}/`;
   return normCandidate.startsWith(withSlash);
 }
 
-export function matchSandboxRule(settings: SandboxSettings, ctx: MatchContext, homeDir: string = homedir()): SandboxRule | null {
+/**
+ * Rejects dangerous working directories that would undo `--tmpfs $HOME` or expose host internals.
+ */
+export function assertSafeSandboxCwd(
+  resolvedCwd: string,
+  homeDir: string = homedir(),
+  resolveRealPath: (p: string) => string = realpathSync,
+): void {
+  const realCwd = canonicalizePath(resolvedCwd, homeDir, resolveRealPath);
+  const realHome = canonicalizePath(homeDir, homeDir, resolveRealPath);
+
+  if (realCwd === "/") {
+    throw new Error(`agent-sandbox: refusing to bind-mount root directory "/" as sandbox cwd`);
+  }
+  if (realCwd === realHome || isPathWithin(realHome, realCwd, realHome, resolveRealPath)) {
+    throw new Error(`agent-sandbox: refusing to bind-mount host home or ancestor "${realCwd}" as sandbox cwd`);
+  }
+  for (const sysPrefix of FORBIDDEN_SYSTEM_PREFIXES) {
+    if (isPathWithin(realCwd, sysPrefix, realHome, resolveRealPath)) {
+      throw new Error(`agent-sandbox: refusing to bind-mount sensitive system directory "${realCwd}" as sandbox cwd`);
+    }
+  }
+  for (const rel of FORBIDDEN_HOME_SUBPATHS) {
+    const forbidden = posix.join(realHome, rel);
+    if (isPathWithin(realCwd, forbidden, realHome, resolveRealPath)) {
+      throw new Error(`agent-sandbox: refusing to bind-mount sensitive host path "${realCwd}" as sandbox cwd`);
+    }
+  }
+}
+
+export function matchSandboxRule(
+  settings: SandboxSettings,
+  ctx: MatchContext,
+  homeDir: string = homedir(),
+  resolveRealPath: (p: string) => string = realpathSync,
+): SandboxRule | null {
   if (!settings.enabled) return null;
 
-  // Explicit rule propagated by agent.create.before always wins first.
-  const forcedRuleId = typeof ctx.metadata?.[SANDBOX_METADATA_KEY] === "string" ? ctx.metadata[SANDBOX_METADATA_KEY] : null;
-  if (forcedRuleId) {
-    const forced = settings.rules.find((rule) => rule.enabled && rule.id === forcedRuleId);
-    if (forced) return forced;
-  }
-
+  // Match explicit host rules first so caller-controlled metadata cannot downgrade a stricter workspace/cwd rule.
   for (const rule of settings.rules) {
     if (!rule.enabled) continue;
     const { workspaceIds, cwdPrefixes, metadataKey, labelKey } = rule.match;
 
     if (ctx.workspaceId && workspaceIds.includes(ctx.workspaceId)) return rule;
-    if (ctx.cwd && cwdPrefixes.some((prefix) => isPathWithin(ctx.cwd as string, prefix, homeDir))) return rule;
+    if (ctx.cwd && cwdPrefixes.some((prefix) => isPathWithin(ctx.cwd as string, prefix, homeDir, resolveRealPath))) return rule;
     if (metadataKey && ctx.metadata && ctx.metadata[metadataKey] === true) return rule;
     if (labelKey && ctx.labels && Object.prototype.hasOwnProperty.call(ctx.labels, labelKey)) return rule;
+  }
+
+  // Fallback to rule ID stamped at creation time (e.g. if workspace metadata outlived a prefix rename).
+  const forcedRuleId = typeof ctx.metadata?.[SANDBOX_METADATA_KEY] === "string" ? ctx.metadata[SANDBOX_METADATA_KEY] : null;
+  if (forcedRuleId) {
+    const forced = settings.rules.find((rule) => rule.enabled && rule.id === forcedRuleId);
+    if (forced) return forced;
   }
 
   return null;
@@ -74,6 +125,7 @@ export interface BuildWrapOptions {
   xdgRuntimeDir?: string | null;
   newSession?: boolean;
   secretProxySocketDir?: string | null;
+  hostEnv?: Readonly<Record<string, string | undefined>>;
   pathExists?: (p: string) => boolean;
   resolveRealPath?: (p: string) => string;
 }
@@ -87,6 +139,7 @@ export function buildBwrapWrap({
   xdgRuntimeDir = process.env.XDG_RUNTIME_DIR ?? null,
   newSession = true,
   secretProxySocketDir = null,
+  hostEnv = process.env,
   pathExists = existsSync,
   resolveRealPath = realpathSync,
 }: BuildWrapOptions): PluginLaunchWrap {
@@ -97,7 +150,11 @@ export function buildBwrapWrap({
   if (usePasta && !isAbsolute(pastaPath as string)) {
     throw new Error(`agent-sandbox: pastaPath must be absolute, got "${pastaPath}"`);
   }
-  const resolvedCwd = expandHome(cwd, homeDir);
+
+  const realHome = canonicalizePath(homeDir, homeDir, resolveRealPath);
+  const resolvedCwd = canonicalizePath(cwd, realHome, resolveRealPath);
+  assertSafeSandboxCwd(resolvedCwd, realHome, resolveRealPath);
+
   const args: string[] = ["--die-with-parent", "--unshare-pid"];
 
   if (newSession) {
@@ -135,27 +192,27 @@ export function buildBwrapWrap({
     }
   }
 
-  // Keep /proc, /dev, and shared /tmp (Paseo writes Pi extensions and tool outputs under /tmp).
-  args.push("--proc", "/proc", "--dev", "/dev", "--bind", "/tmp", "/tmp");
+  // Mount fresh /proc, /dev, and private /tmp (never share host /tmp sockets like tmux/X11/ssh-agent).
+  args.push("--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp");
 
-  // Shadow host $HOME and $XDG_RUNTIME_DIR so Azade's keys, keyrings, browser, and daemon files vanish.
-  args.push("--tmpfs", homeDir);
+  // Shadow host $HOME and $XDG_RUNTIME_DIR so host SSH keys, keyrings, browser profiles, and daemon files vanish.
+  args.push("--tmpfs", realHome);
   if (xdgRuntimeDir && isAbsolute(xdgRuntimeDir)) {
     args.push("--tmpfs", xdgRuntimeDir);
   }
 
   // Keep mise shims/installs available read-only when present so node/tools work inside the sandbox.
-  const miseDir = posix.join(homeDir, ".local", "share", "mise");
+  const miseDir = posix.join(realHome, ".local", "share", "mise");
   if (pathExists(miseDir)) {
     args.push("--ro-bind", miseDir, miseDir);
   }
 
-  // Mount the target workspace read-write.
+  // Mount the validated real workspace read-write.
   args.push("--bind", resolvedCwd, resolvedCwd);
 
   // Mount explicitly configured read-only paths.
   for (const rawPath of rule.extraRoBinds) {
-    const resolved = expandHome(rawPath, homeDir);
+    const resolved = canonicalizePath(rawPath, realHome, resolveRealPath);
     if (pathExists(resolved)) {
       args.push("--ro-bind", resolved, resolved);
     }
@@ -163,7 +220,7 @@ export function buildBwrapWrap({
 
   // Mount explicitly configured read-write paths.
   for (const rawPath of rule.extraRwBinds) {
-    const resolved = expandHome(rawPath, homeDir);
+    const resolved = canonicalizePath(rawPath, realHome, resolveRealPath);
     if (pathExists(resolved)) {
       args.push("--bind", resolved, resolved);
     }
@@ -171,30 +228,59 @@ export function buildBwrapWrap({
 
   // Mount dedicated provider auth/config dirs (mapped to expected sandbox paths).
   for (const mount of rule.providerAuthBinds) {
-    const hostPath = expandHome(mount.host, homeDir);
-    const sandboxPath = expandHome(mount.sandbox, homeDir);
+    const hostPath = canonicalizePath(mount.host, realHome, resolveRealPath);
+    const sandboxPath = expandHome(mount.sandbox, realHome);
     if (pathExists(hostPath)) {
       args.push(mount.readOnly ? "--ro-bind" : "--bind", hostPath, sandboxPath);
     }
   }
 
-  for (const envName of UNSET_ENV_VARS) {
-    args.push("--unsetenv", envName);
+  // Wipe inherited host environment completely so API keys, tokens, and session vars cannot leak,
+  // then re-inject only a minimal safe allowlist.
+  args.push("--clearenv");
+  for (const envName of SAFE_INHERITED_ENV_VARS) {
+    const val = hostEnv[envName];
+    if (typeof val === "string" && val.length > 0) {
+      args.push("--setenv", envName, val);
+    }
+  }
+  args.push(
+    "--setenv",
+    "HOME",
+    realHome,
+    "--setenv",
+    "TMPDIR",
+    "/tmp",
+    "--setenv",
+    "XDG_CONFIG_HOME",
+    posix.join(realHome, ".config"),
+    "--setenv",
+    "XDG_CACHE_HOME",
+    posix.join(realHome, ".cache"),
+    "--setenv",
+    "XDG_DATA_HOME",
+    posix.join(realHome, ".local", "share"),
+    "--setenv",
+    "XDG_STATE_HOME",
+    posix.join(realHome, ".local", "state"),
+  );
+  if (xdgRuntimeDir && isAbsolute(xdgRuntimeDir)) {
+    args.push("--setenv", "XDG_RUNTIME_DIR", xdgRuntimeDir);
   }
 
-  // Expose ONLY the filtered Secret Service proxy bus when configured for this rule.
+  // Apply explicit per-rule environment variables before the Secret Service proxy override.
+  for (const [key, value] of Object.entries(rule.extraEnv)) {
+    args.push("--setenv", key, value);
+  }
+
+  // Expose ONLY the filtered Secret Service proxy bus (read-only mount; connect() works on RO dir).
   if (secretProxySocketDir && isAbsolute(secretProxySocketDir)) {
     const sandboxSecretDir =
       xdgRuntimeDir && isAbsolute(xdgRuntimeDir)
         ? posix.join(xdgRuntimeDir, "paseo-sandbox-secrets")
-        : posix.join(homeDir, ".paseo-sandbox-secrets");
-    args.push("--bind", secretProxySocketDir, sandboxSecretDir);
+        : posix.join(realHome, ".paseo-sandbox-secrets");
+    args.push("--ro-bind", secretProxySocketDir, sandboxSecretDir);
     args.push("--setenv", "DBUS_SESSION_BUS_ADDRESS", `unix:path=${posix.join(sandboxSecretDir, "bus")}`);
-  }
-
-  // Apply explicit per-rule environment variables (e.g., GEMINI_API_KEY, HTTP_PROXY).
-  for (const [key, value] of Object.entries(rule.extraEnv)) {
-    args.push("--setenv", key, value);
   }
 
   args.push("--chdir", resolvedCwd, "--");

@@ -8,4 +8,4 @@ Unified Paseo companion plugin that bundles seven features inside one plugin pro
 - **Agent sandbox** *(opt-in)*: isolates matching Linux agents and terminals with bubblewrap, rootless `pasta` loopback isolation, and a filtered D-Bus Secret Service proxy (configured under Settings → Sandbox).
 - **Telegram bridge** *(opt-in)*: bridges Telegram DMs, groups, and Forum topics (`perTopicSessions` + `topicOverrides`) to persistent Paseo agents over long polling with voice STT, live progress previews, and `/status` / `/new` / `/stop` commands (configured under Settings → Telegram).
 
-Disabling any feature tears down its server hooks, file watchers, secret proxies, Telegram polling loops, and client listeners immediately with no reload required.
+Disabling a feature tears down its watchers, secret proxies, Telegram polling loops, and client listeners without reloading Paseo (already-running sandboxed agent processes remain wrapped until closed).

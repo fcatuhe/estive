@@ -45,6 +45,13 @@ export async function resolveRouteBotToken(route: TelegramRoute): Promise<string
   return null;
 }
 
+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+
+function combineSignals(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
+  const timeout = AbortSignal.timeout(timeoutMs);
+  return signal ? AbortSignal.any([signal, timeout]) : timeout;
+}
+
 export class TelegramApiClient {
   private readonly token: string;
   private readonly baseUrl: string;
@@ -54,12 +61,17 @@ export class TelegramApiClient {
     this.baseUrl = `https://api.telegram.org/bot${token}`;
   }
 
-  private async call<T>(method: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+  private async call<T>(
+    method: string,
+    payload: Record<string, unknown>,
+    signal?: AbortSignal,
+    timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+  ): Promise<T> {
     const response = await fetch(`${this.baseUrl}/${method}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
-      signal,
+      signal: combineSignals(signal, timeoutMs),
     });
     const data = (await response.json()) as TelegramApiResponse<T>;
     if (!data.ok || data.result === undefined) {
@@ -81,6 +93,7 @@ export class TelegramApiClient {
         allowed_updates: ["message"],
       },
       signal,
+      Math.max((timeoutSeconds + 15) * 1000, DEFAULT_REQUEST_TIMEOUT_MS),
     );
   }
 
@@ -189,7 +202,7 @@ export class TelegramApiClient {
       throw new Error("Telegram getFile returned no file_path");
     }
     const url = `https://api.telegram.org/file/bot${this.token}/${file.file_path}`;
-    const response = await fetch(url, { signal });
+    const response = await fetch(url, { signal: combineSignals(signal, DEFAULT_REQUEST_TIMEOUT_MS) });
     if (!response.ok) {
       throw new Error(`Telegram file download failed (HTTP ${response.status})`);
     }

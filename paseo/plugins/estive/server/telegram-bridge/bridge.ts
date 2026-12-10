@@ -1,6 +1,4 @@
-import { execFile } from "node:child_process";
 import { homedir } from "node:os";
-import { promisify } from "node:util";
 import type { PaseoApi } from "@getpaseo/client";
 import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import type { AgentTimelineItem, AgentUsage } from "@getpaseo/protocol/agent-types";
@@ -51,12 +49,16 @@ export function appendAssistantChunk(current: string, chunk: string, hadToolBrea
   return `${current}${chunk}`;
 }
 
-export function extractLatestTurnReply(items: readonly AgentTimelineItem[]): string {
+export function extractLatestTurnReply(items: readonly AgentTimelineItem[], includePriorUserTurns = 0): string {
   let startIndex = 0;
+  let remainingUserTurns = Math.max(0, includePriorUserTurns) + 1;
   for (let i = items.length - 1; i >= 0; i--) {
     if (items[i].type === "user_message") {
-      startIndex = i + 1;
-      break;
+      remainingUserTurns -= 1;
+      if (remainingUserTurns === 0) {
+        startIndex = i + 1;
+        break;
+      }
     }
   }
 
@@ -79,7 +81,9 @@ import {
   formatProgressPreview,
   formatSenderName,
   formatStatusMessage,
+  getForumThreadId,
   inferContextWindowMaxTokens,
+  isSenderAllowed,
   matchesRouteChat,
   normalizeChatActionTopicId,
   normalizeOutboundTopicId,
@@ -95,10 +99,20 @@ import {
 import { type PaseoDictationClient, transcribeAudioViaPaseo } from "./speech.ts";
 import { TelegramApiClient, resolveRouteBotToken } from "./telegram-api.ts";
 
-const execFileAsync = promisify(execFile);
+export interface TelegramDaemonActions extends PaseoDictationClient {
+  cancelAgent(agentId: string): Promise<void>;
+}
+
+const MAX_TOPIC_CACHE_SIZE = 200;
+const MAX_VOICE_DURATION_SECONDS = 300;
 
 export const TELEGRAM_ROUTE_METADATA_KEY = "telegram-bridge.route";
 export const AGENT_CHIME_MUTE_METADATA_KEY = "agent-chime.mute";
+
+interface QueuedPrompt {
+  prompt: string;
+  replyToMessageId?: number;
+}
 
 interface RouteRuntime {
   route: TelegramRoute;
@@ -112,6 +126,7 @@ interface RouteRuntime {
   lastUsage: AgentUsage | null;
   lastError: string | null;
   recentGroupMessages: string[];
+  queuedPrompts: QueuedPrompt[];
   activeReply: ActiveTurnReply | null;
 }
 
@@ -123,6 +138,7 @@ interface ActiveTurnReply {
   hadToolBreak: boolean;
   activeTool: string | null;
   thinkingShown: boolean;
+  steerCount: number;
   lastEditAt: number;
   lastRenderedText: string;
   typingTimer: ReturnType<typeof setInterval>;
@@ -134,11 +150,12 @@ interface ActiveTurnReply {
 
 export class TelegramBridgeManager {
   private readonly getPaseo: () => Promise<PaseoApi>;
-  private readonly getDictationClient?: () => Promise<PaseoDictationClient>;
+  private readonly getDaemonActions?: () => Promise<TelegramDaemonActions>;
   private abortController = new AbortController();
   private readonly runtimes = new Map<string, RouteRuntime>();
   private readonly topicRuntimes = new Map<string, RouteRuntime>();
   private readonly topicNames = new Map<string, string>();
+  private readonly tokenOffsets = new Map<string, number>();
   private readonly recentUnmatched = new Map<
     string,
     {
@@ -154,9 +171,9 @@ export class TelegramBridgeManager {
   >();
   private readonly botLoops: Promise<void>[] = [];
 
-  constructor(getPaseo: () => Promise<PaseoApi>, getDictationClient?: () => Promise<PaseoDictationClient>) {
+  constructor(getPaseo: () => Promise<PaseoApi>, getDaemonActions?: () => Promise<TelegramDaemonActions>) {
     this.getPaseo = getPaseo;
-    this.getDictationClient = getDictationClient;
+    this.getDaemonActions = getDaemonActions;
   }
 
   getStatus(enabled: boolean) {
@@ -178,13 +195,22 @@ export class TelegramBridgeManager {
   async stop(): Promise<void> {
     this.abortController.abort();
     for (const rt of [...this.runtimes.values(), ...this.topicRuntimes.values()]) {
+      rt.queuedPrompts.length = 0;
       this.cleanupActiveReply(rt);
       rt.polling = false;
     }
     await Promise.allSettled(this.botLoops);
     this.botLoops.length = 0;
+    // Run cleanup a second time after botLoops settle so any in-flight handleIncomingMessage
+    // that created an activeReply right before abort cannot leak timers or subscriptions.
+    for (const rt of [...this.runtimes.values(), ...this.topicRuntimes.values()]) {
+      rt.queuedPrompts.length = 0;
+      this.cleanupActiveReply(rt);
+      rt.polling = false;
+    }
     this.runtimes.clear();
     this.topicRuntimes.clear();
+    this.topicNames.clear();
   }
 
   async applySettings(settings: TelegramSettings): Promise<void> {
@@ -213,6 +239,7 @@ export class TelegramBridgeManager {
           lastUsage: null,
           lastError: "Bot token not configured or secret-tool lookup failed",
           recentGroupMessages: [],
+          queuedPrompts: [],
           activeReply: null,
         };
         this.runtimes.set(route.id, placeholder);
@@ -232,6 +259,7 @@ export class TelegramBridgeManager {
         lastUsage: null,
         lastError: null,
         recentGroupMessages: [],
+        queuedPrompts: [],
         activeReply: null,
       };
       this.runtimes.set(route.id, runtime);
@@ -246,7 +274,7 @@ export class TelegramBridgeManager {
     }
   }
 
-  private async runBotLoop(_token: string, client: TelegramApiClient, routes: RouteRuntime[], signal: AbortSignal): Promise<void> {
+  private async runBotLoop(token: string, client: TelegramApiClient, routes: RouteRuntime[], signal: AbortSignal): Promise<void> {
     try {
       const me = await client.getMe(signal);
       for (const rt of routes) {
@@ -276,12 +304,14 @@ export class TelegramBridgeManager {
       return;
     }
 
-    let offset = 0;
+    let offset = this.tokenOffsets.get(token) ?? 0;
     while (!signal.aborted) {
       try {
         const updates = await client.getUpdates(offset, 25, signal);
         for (const update of updates) {
           offset = Math.max(offset, update.update_id + 1);
+          this.tokenOffsets.set(token, offset);
+          if (signal.aborted) break;
           if (!update.message) continue;
           await this.handleIncomingMessage(routes, update.message);
         }
@@ -331,13 +361,23 @@ export class TelegramBridgeManager {
       lastUsage: null,
       lastError: null,
       recentGroupMessages: [],
+      queuedPrompts: [],
       activeReply: null,
     };
     this.topicRuntimes.set(effectiveRoute.id, child);
+    if (this.topicRuntimes.size > MAX_TOPIC_CACHE_SIZE) {
+      for (const [id, rt] of this.topicRuntimes.entries()) {
+        if (!rt.activeReply && rt.queuedPrompts.length === 0 && id !== effectiveRoute.id) {
+          this.topicRuntimes.delete(id);
+          if (this.topicRuntimes.size <= MAX_TOPIC_CACHE_SIZE) break;
+        }
+      }
+    }
     return child;
   }
 
   private async handleIncomingMessage(routes: RouteRuntime[], msg: TelegramMessage): Promise<void> {
+    if (this.abortController.signal.aborted) return;
     if (msg.from?.is_bot) return;
 
     const audioAttachment = msg.voice ?? msg.audio ?? msg.video_note;
@@ -348,23 +388,33 @@ export class TelegramBridgeManager {
 
     let matchedAny = false;
     for (const parentRt of candidates) {
+      if (this.abortController.signal.aborted) return;
       matchedAny = true;
 
       let rt = parentRt;
       const msgIsForum = Boolean(msg.chat.is_forum || msg.is_topic_message);
       if (msgIsForum) parentRt.isForum = true;
       if (parentRt.route.perTopicSessions && parentRt.route.topicId === undefined) {
-        const outboundTopicId = normalizeOutboundTopicId(msg.message_thread_id);
+        const outboundTopicId = normalizeOutboundTopicId(getForumThreadId(msg));
         const topicCacheKey = `${parentRt.route.id}:${outboundTopicId ?? "general"}`;
         const discoveredName = extractTopicName(msg);
-        if (discoveredName) this.topicNames.set(topicCacheKey, discoveredName);
+        if (discoveredName) {
+          this.topicNames.set(topicCacheKey, discoveredName);
+          if (this.topicNames.size > MAX_TOPIC_CACHE_SIZE) {
+            const oldestKey = this.topicNames.keys().next().value;
+            if (oldestKey !== undefined) this.topicNames.delete(oldestKey);
+          }
+        }
         const effectiveRoute = resolveEffectiveRouteForTopic(parentRt.route, msg, this.topicNames.get(topicCacheKey));
         if (!effectiveRoute) continue;
         rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum);
       }
 
+      // Drop messages from unauthorized senders BEFORE buffering group context to prevent prompt injection.
+      if (!isSenderAllowed(rt.route, msg)) continue;
+
       const rawText = (msg.text ?? msg.caption ?? "").trim();
-      const canTranscribeAudio = Boolean(audioAttachment && rt.route.transcribeVoice && this.getDictationClient);
+      const canTranscribeAudio = Boolean(audioAttachment && rt.route.transcribeVoice && this.getDaemonActions);
       if (!rawText && !canTranscribeAudio) continue;
 
       const triggered = shouldTriggerRoute(rt.route, msg, rt.botUsername, rt.botId);
@@ -379,13 +429,22 @@ export class TelegramBridgeManager {
       }
 
       let effectiveText = rawText;
-      if (canTranscribeAudio && audioAttachment && this.getDictationClient) {
+      if (canTranscribeAudio && audioAttachment && this.getDaemonActions) {
         const replyToMessageId = this.computeReplyToMessageId(rt.route, msg);
+        if (typeof audioAttachment.duration === "number" && audioAttachment.duration > MAX_VOICE_DURATION_SECONDS) {
+          await rt.client
+            .sendMessage(rt.route.chatId, `⚠️ Message vocal trop long (max ${Math.floor(MAX_VOICE_DURATION_SECONDS / 60)} min).`, {
+              topicId: rt.route.topicId,
+              replyToMessageId,
+            })
+            .catch(() => {});
+          continue;
+        }
         void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
         try {
           const audioBytes = await rt.client.downloadFile(audioAttachment.file_id, this.abortController.signal);
-          const dictationClient = await this.getDictationClient();
-          const transcript = await transcribeAudioViaPaseo(dictationClient, audioBytes, this.abortController.signal);
+          const daemonActions = await this.getDaemonActions();
+          const transcript = await transcribeAudioViaPaseo(daemonActions, audioBytes, this.abortController.signal);
           if (!transcript) {
             if (!effectiveText) {
               await rt.client
@@ -410,10 +469,11 @@ export class TelegramBridgeManager {
             effectiveText = effectiveText ? `${effectiveText}\n\n[Voice message]\n${transcript}` : `[Voice message]\n${transcript}`;
           }
         } catch (error) {
+          if (this.abortController.signal.aborted) return;
           const message = error instanceof Error ? error.message : String(error);
           rt.lastError = `Voice STT failed: ${message}`;
           await rt.client
-            .sendMessage(rt.route.chatId, `⚠️ Voice transcription failed: ${message}`, {
+            .sendMessage(rt.route.chatId, "⚠️ Échec de la transcription vocale.", {
               topicId: rt.route.topicId,
               replyToMessageId,
             })
@@ -464,9 +524,19 @@ export class TelegramBridgeManager {
     if (command === "/stop") {
       const agentId = await this.resolveOrFindAgentId(rt, false);
       if (agentId) {
-        await execFileAsync("paseo", ["stop", agentId]).catch(() => {});
+        rt.queuedPrompts.length = 0;
+        let cancelled = false;
+        if (this.getDaemonActions) {
+          try {
+            const daemon = await this.getDaemonActions();
+            await daemon.cancelAgent(agentId);
+            cancelled = true;
+          } catch (error) {
+            rt.lastError = `cancelAgent failed: ${error instanceof Error ? error.message : String(error)}`;
+          }
+        }
         this.cleanupActiveReply(rt);
-        await rt.client.sendMessage(rt.route.chatId, "⏹ Réponse arrêtée.", {
+        await rt.client.sendMessage(rt.route.chatId, cancelled ? "⏹ Réponse arrêtée." : "⚠️ Impossible d’arrêter l’agent côté Paseo.", {
           topicId: rt.route.topicId,
           replyToMessageId,
         });
@@ -490,6 +560,7 @@ export class TelegramBridgeManager {
       }
       rt.agentId = null;
       rt.lastUsage = null;
+      rt.queuedPrompts.length = 0;
       this.cleanupActiveReply(rt);
       await rt.client.sendMessage(rt.route.chatId, "✨ Nouvelle session démarrée.", {
         topicId: rt.route.topicId,
@@ -515,10 +586,12 @@ export class TelegramBridgeManager {
       await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId);
       rt.lastError = null;
     } catch (error) {
+      if (this.abortController.signal.aborted) return;
       const message = error instanceof Error ? error.message : String(error);
       rt.lastError = message;
+      const userFacingError = msg.chat.type === "private" ? `⚠️ ${message}` : "⚠️ Erreur lors du traitement du message.";
       await rt.client
-        .sendMessage(rt.route.chatId, `⚠️ ${message}`, {
+        .sendMessage(rt.route.chatId, userFacingError, {
           topicId: rt.route.topicId,
           replyToMessageId,
         })
@@ -539,8 +612,10 @@ export class TelegramBridgeManager {
       rt.agentId = null;
     }
 
-    const list = await paseo.agents.list({ page: { limit: 50 } }).catch(() => null);
-    if (list) {
+    let cursor: string | undefined;
+    for (let pageIndex = 0; pageIndex < 5; pageIndex++) {
+      const list = await paseo.agents.list({ page: { limit: 100, ...(cursor ? { cursor } : {}) } }).catch(() => null);
+      if (!list) break;
       const found = list.entries.find(
         (entry) => !entry.agent.archivedAt && entry.agent.metadata?.[TELEGRAM_ROUTE_METADATA_KEY] === rt.route.id,
       );
@@ -554,6 +629,8 @@ export class TelegramBridgeManager {
         }
         return rt.agentId;
       }
+      cursor = list.pageInfo?.nextCursor ?? undefined;
+      if (!cursor) break;
     }
 
     if (!createIfMissing) return null;
@@ -581,16 +658,34 @@ export class TelegramBridgeManager {
     return handle.id;
   }
 
-  private async startTurnAndStream(rt: RouteRuntime, agentId: string, prompt: string, replyToMessageId?: number): Promise<void> {
+  private async startTurnAndStream(
+    rt: RouteRuntime,
+    agentId: string,
+    prompt: string,
+    replyToMessageId?: number,
+    sendBehavior?: "steer" | "queue" | "interrupt",
+  ): Promise<void> {
+    if (this.abortController.signal.aborted) return;
     const paseo = await this.getPaseo();
     const agent = paseo.agents.ref(agentId);
 
-    // If a turn is already active on this route, steer/queue into the live session without tearing down the stream.
+    // Handle a message arriving while a turn is already active on this route.
     if (rt.activeReply && !rt.activeReply.finished) {
-      await agent.send(prompt, { activeTurnBehavior: rt.route.activeTurnBehavior });
-      return;
+      if (rt.route.activeTurnBehavior === "queue") {
+        rt.queuedPrompts.push({ prompt, replyToMessageId });
+        return;
+      }
+      if (rt.route.activeTurnBehavior === "steer") {
+        rt.activeReply.steerCount += 1;
+        await agent.send(prompt, { activeTurnBehavior: "steer" });
+        return;
+      }
+      // "interrupt": tear down the interrupted turn's reply tracking and stream the new turn cleanly.
+      this.cleanupActiveReply(rt);
+      sendBehavior = "interrupt";
     }
 
+    if (this.abortController.signal.aborted) return;
     this.cleanupActiveReply(rt);
 
     const typingTopicId = this.getChatActionTopicId(rt);
@@ -605,6 +700,7 @@ export class TelegramBridgeManager {
       hadToolBreak: false,
       activeTool: null,
       thinkingShown: false,
+      steerCount: 0,
       lastEditAt: 0,
       lastRenderedText: "",
       typingTimer: setInterval(() => {
@@ -669,8 +765,17 @@ export class TelegramBridgeManager {
     });
 
     replyState.unsubscribeTimeline = subscription;
-    await subscription.ready;
-    await agent.send(prompt, { activeTurnBehavior: rt.route.activeTurnBehavior });
+    try {
+      await subscription.ready;
+      if (replyState.finished || this.abortController.signal.aborted) {
+        this.cleanupActiveReply(rt);
+        return;
+      }
+      await agent.send(prompt, { activeTurnBehavior: sendBehavior ?? rt.route.activeTurnBehavior });
+    } catch (error) {
+      this.cleanupActiveReply(rt);
+      throw error;
+    }
   }
 
   private applyTimelineItem(state: ActiveTurnReply, item: AgentTimelineItem, onLongThinking: () => void): boolean {
@@ -766,7 +871,10 @@ export class TelegramBridgeManager {
       try {
         const paseo = await this.getPaseo();
         const tl = await paseo.agents.ref(state.agentId).timeline.refetch({ limit: 30 });
-        const extracted = extractLatestTurnReply(tl.entries.map((entry) => entry.item));
+        const extracted = extractLatestTurnReply(
+          tl.entries.map((entry) => entry.item),
+          state.steerCount,
+        );
         if (extracted.length > 0) {
           authoritativeText = extracted;
         }
@@ -776,24 +884,34 @@ export class TelegramBridgeManager {
     }
 
     const finalBody = errorText ?? authoritativeText;
-    if (!finalBody) return;
-
-    const chunks = splitTelegramChunks(finalBody, 4000);
-    for (let i = 0; i < chunks.length; i++) {
-      const chunk = chunks[i];
-      if (i === 0 && state.draftMessageId !== null) {
-        await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, chunk, { html: true }).catch(async () => {
+    if (finalBody) {
+      const chunks = splitTelegramChunks(finalBody, 4000);
+      for (let i = 0; i < chunks.length; i++) {
+        const chunk = chunks[i];
+        if (i === 0 && state.draftMessageId !== null) {
+          await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, chunk, { html: true }).catch(async () => {
+            await rt.client.sendMessage(rt.route.chatId, chunk, {
+              topicId: rt.route.topicId,
+              replyToMessageId: state.replyToMessageId,
+              html: true,
+            });
+          });
+        } else {
           await rt.client.sendMessage(rt.route.chatId, chunk, {
             topicId: rt.route.topicId,
-            replyToMessageId: state.replyToMessageId,
+            replyToMessageId: i === 0 ? state.replyToMessageId : undefined,
             html: true,
           });
-        });
-      } else {
-        await rt.client.sendMessage(rt.route.chatId, chunk, {
-          topicId: rt.route.topicId,
-          replyToMessageId: i === 0 ? state.replyToMessageId : undefined,
-          html: true,
+        }
+      }
+    }
+
+    // Drain any prompt queued while this turn was running.
+    if (!this.abortController.signal.aborted && rt.queuedPrompts.length > 0) {
+      const next = rt.queuedPrompts.shift();
+      if (next) {
+        void this.startTurnAndStream(rt, state.agentId, next.prompt, next.replyToMessageId).catch((error) => {
+          rt.lastError = error instanceof Error ? error.message : String(error);
         });
       }
     }

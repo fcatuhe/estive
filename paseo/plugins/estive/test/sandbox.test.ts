@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import {
   SANDBOX_METADATA_KEY,
+  assertSafeSandboxCwd,
   buildBwrapWrap,
   isExecutable,
   isPathWithin,
@@ -106,21 +107,52 @@ describe("agent-sandbox", () => {
     ],
   });
 
-  it("checks path boundaries strictly", () => {
+  it("checks path boundaries strictly, resolves symlinks, and rejects dangerous cwds", () => {
     assert.equal(isPathWithin("/home/azade/Work/huttix", "~/Work/huttix", "/home/azade"), true);
     assert.equal(isPathWithin("/home/azade/Work/huttix/notes", "~/Work/huttix", "/home/azade"), true);
     assert.equal(isPathWithin("/home/azade/Work/huttix-evil", "~/Work/huttix", "/home/azade"), false);
+
+    // Symlink resolution prevents bypassing prefix checks or escaping to $HOME
+    const fakeReal = (p: string) => (p === "/home/azade/Projects/escape" ? "/home/azade" : p);
+    assert.equal(isPathWithin("/home/azade/Projects/escape", "~/Projects", "/home/azade", fakeReal), false);
+    assert.throws(() => assertSafeSandboxCwd("/", "/home/azade", (p) => p), /root directory/);
+    assert.throws(() => assertSafeSandboxCwd("/home/azade", "/home/azade", (p) => p), /host home/);
+    assert.throws(() => assertSafeSandboxCwd("/home", "/home/azade", (p) => p), /host home/);
+    assert.throws(() => assertSafeSandboxCwd("/home/azade/.ssh", "/home/azade", (p) => p), /sensitive host path/);
+    assert.throws(() => assertSafeSandboxCwd("/home/azade/.paseo", "/home/azade", (p) => p), /sensitive host path/);
+    assert.throws(() => assertSafeSandboxCwd("/etc", "/home/azade", (p) => p), /sensitive system directory/);
+    assert.throws(() => assertSafeSandboxCwd("/home/azade/Projects/escape", "/home/azade", fakeReal), /host home/);
+    assert.doesNotThrow(() => assertSafeSandboxCwd("/home/azade/Work/huttix", "/home/azade", (p) => p));
   });
 
-  it("matches rules by workspaceId, cwd prefix, metadataKey, and forced metadata", () => {
+  it("matches rules by workspaceId, cwd prefix, metadataKey, and forced metadata without metadata downgrade", () => {
+    const multiSettings = sandboxSettingsSchema.parse({
+      enabled: true,
+      bwrapPath: "/usr/bin/bwrap",
+      rules: [
+        baseSettings.rules[0],
+        {
+          id: "relaxed",
+          label: "Relaxed",
+          enabled: true,
+          match: { cwdPrefixes: ["~/Scratch"] },
+        },
+      ],
+    });
     assert.equal(matchSandboxRule(baseSettings, { workspaceId: "wks_huttix" }, "/home/azade")?.id, "huttix");
     assert.equal(matchSandboxRule(baseSettings, { cwd: "/home/azade/Work/huttix/sub" }, "/home/azade")?.id, "huttix");
     assert.equal(matchSandboxRule(baseSettings, { metadata: { huttix: true } }, "/home/azade")?.id, "huttix");
     assert.equal(matchSandboxRule(baseSettings, { metadata: { [SANDBOX_METADATA_KEY]: "huttix" } }, "/home/azade")?.id, "huttix");
     assert.equal(matchSandboxRule(baseSettings, { cwd: "/home/azade/Projects/other" }, "/home/azade"), null);
+    // Crafted metadata pointing to "relaxed" cannot downgrade a workspace matched by cwd rule "huttix"
+    assert.equal(
+      matchSandboxRule(multiSettings, { cwd: "/home/azade/Work/huttix", metadata: { [SANDBOX_METADATA_KEY]: "relaxed" } }, "/home/azade")
+        ?.id,
+      "huttix",
+    );
   });
 
-  it("builds a complete bwrap launch wrap with tmpfs HOME, unset env, and auth binds", () => {
+  it("builds a complete bwrap launch wrap with tmpfs HOME, private /tmp, clearenv, and auth binds", () => {
     const rule = baseSettings.rules[0];
     const wrap = buildBwrapWrap({
       bwrapPath: "/usr/bin/bwrap",
@@ -128,18 +160,24 @@ describe("agent-sandbox", () => {
       cwd: "/home/azade/Work/huttix",
       homeDir: "/home/azade",
       xdgRuntimeDir: "/run/user/1000",
+      hostEnv: { PATH: "/usr/bin", ANTHROPIC_API_KEY: "sk-ant-secret", BW_SESSION: "bw-secret" },
       pathExists: (p) =>
         p === "/usr" || p === "/lib" || p === "/etc" || p === "/home/azade/.huttix-pi-auth" || p === "/home/azade/.local/share/mise",
+      resolveRealPath: (p) => p,
     });
 
     assert.equal(wrap[0], "/usr/bin/bwrap");
     assert.ok(wrap.includes("--new-session"));
     assert.ok(wrap.includes("--unshare-net"));
-    assert.ok(wrap.includes("--tmpfs"));
+    assert.ok(wrap.includes("--clearenv"));
+    // Private /tmp must use --tmpfs, never --bind /tmp /tmp
+    const tmpIdx = wrap.indexOf("/tmp");
+    assert.ok(tmpIdx > 0);
+    assert.equal(wrap[tmpIdx - 1], "--tmpfs");
     assert.ok(wrap.includes("/home/azade"));
     assert.ok(wrap.includes("/run/user/1000"));
-    assert.ok(wrap.includes("DBUS_SESSION_BUS_ADDRESS"));
-    assert.ok(wrap.includes("BW_SESSION"));
+    assert.equal(wrap.includes("sk-ant-secret"), false);
+    assert.equal(wrap.includes("bw-secret"), false);
     assert.equal(wrap[wrap.length - 1], "--");
 
     const ptyWrap = buildBwrapWrap({
@@ -149,6 +187,7 @@ describe("agent-sandbox", () => {
       homeDir: "/home/azade",
       newSession: false,
       pathExists: () => false,
+      resolveRealPath: (p) => p,
     });
     assert.equal(ptyWrap.includes("--new-session"), false);
   });
@@ -161,8 +200,12 @@ describe("agent-sandbox", () => {
     assert.deepEqual(Object.keys(stripped), ["docs"]);
   });
 
-  it("executes a real bwrap sandbox hiding host HOME while exposing workspace", { skip: !canRunBwrap() }, () => {
+  it("executes a real bwrap sandbox hiding host HOME, /tmp, and secret env while exposing workspace", {
+    skip: !canRunBwrap(),
+  }, () => {
     const workspace = mkdtempSync(join(tmpdir(), "paseo-sandbox-test-"));
+    const hostTmpSentinel = join(tmpdir(), `paseo-host-tmp-sentinel-${process.pid}-${Date.now()}`);
+    writeFileSync(hostTmpSentinel, "HOST_TMP_SECRET");
     try {
       writeFileSync(join(workspace, "hello.txt"), "huttix-ok");
       const wrap = buildBwrapWrap({
@@ -177,22 +220,47 @@ describe("agent-sandbox", () => {
           ...wrap.slice(1),
           "/bin/sh",
           "-c",
-          'cat hello.txt && echo "|ssh=$(test -e "$HOME/.ssh" && echo LEAK || echo HIDDEN)|dbus=${DBUS_SESSION_BUS_ADDRESS:-UNSET}|resolv=$(test -r /etc/resolv.conf && echo OK || echo BROKEN)"',
+          `cat hello.txt && echo "|ssh=$(test -e "$HOME/.ssh" && echo LEAK || echo HIDDEN)|dbus=\${DBUS_SESSION_BUS_ADDRESS:-UNSET}|api=\${ANTHROPIC_API_KEY:-UNSET}|tmp=$(test -e "${hostTmpSentinel}" && echo LEAK || echo HIDDEN)|resolv=$(test -r /etc/resolv.conf && echo OK || echo BROKEN)"`,
         ],
         {
           encoding: "utf8",
-          env: { ...process.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus" },
+          env: {
+            ...process.env,
+            DBUS_SESSION_BUS_ADDRESS: "unix:path=/run/user/1000/bus",
+            ANTHROPIC_API_KEY: "sk-ant-should-not-leak",
+          },
         },
       );
       assert.match(out, /huttix-ok/);
-      assert.match(out, /\|ssh=HIDDEN\|dbus=UNSET\|resolv=OK/);
+      assert.match(out, /\|ssh=HIDDEN\|dbus=UNSET\|api=UNSET\|tmp=HIDDEN\|resolv=OK/);
       assert.equal(existsSync(join(workspace, "hello.txt")), true);
     } finally {
+      rmSync(hostTmpSentinel, { force: true });
       rmSync(workspace, { recursive: true, force: true });
     }
   });
 
-  it("supports extraEnv, secretServiceAllowlist validation, and filtered D-Bus proxy mount", () => {
+  it("resolves real symlinks on disk when matching and refuses symlink to HOME", () => {
+    const dir = mkdtempSync(join(tmpdir(), "paseo-symlink-test-"));
+    try {
+      const linkToHome = join(dir, "sneaky");
+      symlinkSync(process.env.HOME ?? "/home/azade", linkToHome);
+      assert.throws(
+        () =>
+          buildBwrapWrap({
+            bwrapPath: "/usr/bin/bwrap",
+            rule: baseSettings.rules[0],
+            cwd: linkToHome,
+            homeDir: process.env.HOME ?? "/home/azade",
+          }),
+        /host home/,
+      );
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("supports extraEnv, secretServiceAllowlist validation, and read-only filtered D-Bus proxy mount", () => {
     assert.throws(() =>
       sandboxSettingsSchema.parse({
         rules: [{ id: "bad", label: "Bad", match: {}, secretServiceAllowlist: [{}] }],
@@ -205,7 +273,7 @@ describe("agent-sandbox", () => {
           id: "agy",
           label: "Antigravity",
           match: { cwdPrefixes: ["~/SandboxTest"] },
-          extraEnv: { HTTP_PROXY: "http://127.0.0.1:8888" },
+          extraEnv: { HTTP_PROXY: "http://127.0.0.1:8888", DBUS_SESSION_BUS_ADDRESS: "unix:path=/evil" },
           secretServiceAllowlist: [{ service: "gemini", username: "antigravity" }],
         },
       ],
@@ -218,11 +286,17 @@ describe("agent-sandbox", () => {
       xdgRuntimeDir: "/run/user/1000",
       secretProxySocketDir: "/run/user/1000/paseo-agent-sandbox/rule-abc/sock",
       pathExists: () => false,
+      resolveRealPath: (p) => p,
     });
 
-    assert.ok(wrap.includes("/run/user/1000/paseo-agent-sandbox/rule-abc/sock"));
+    const proxyIdx = wrap.indexOf("/run/user/1000/paseo-agent-sandbox/rule-abc/sock");
+    assert.ok(proxyIdx > 0);
+    assert.equal(wrap[proxyIdx - 1], "--ro-bind");
     assert.ok(wrap.includes("/run/user/1000/paseo-sandbox-secrets"));
-    assert.ok(wrap.includes("unix:path=/run/user/1000/paseo-sandbox-secrets/bus"));
+    // Proxy DBUS_SESSION_BUS_ADDRESS must come AFTER extraEnv so extraEnv cannot override it
+    const evilIdx = wrap.indexOf("unix:path=/evil");
+    const proxyBusIdx = wrap.indexOf("unix:path=/run/user/1000/paseo-sandbox-secrets/bus");
+    assert.ok(proxyBusIdx > evilIdx);
     assert.ok(wrap.includes("HTTP_PROXY"));
     assert.ok(wrap.includes("http://127.0.0.1:8888"));
   });
@@ -275,19 +349,42 @@ except dbus.DBusException:
 finally:
     dbus.Interface(bus.get_object("org.freedesktop.secrets", sess), "org.freedesktop.Secret.Session").Close()
 
-# 5. LockService must be denied
+# 4b. CreateItem with allowlisted attrs PLUS extra non-allowlisted attr (e.g. application=chrome) must be denied
+extra_attr_blocked = False
+out2, sess2 = svc.OpenSession("plain", dbus.String(""))
+try:
+    col = dbus.Interface(bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets/collection/default"), "org.freedesktop.Secret.Collection")
+    col.CreateItem(
+        {"org.freedesktop.Secret.Item.Label": "sneaky", "org.freedesktop.Secret.Item.Attributes": dbus.Dictionary({"service": "gemini", "username": "antigravity", "application": "chrome"}, signature="ss")},
+        (sess2, dbus.Array([], signature="y"), dbus.Array(b"x", signature="y"), "text/plain"),
+        True,
+    )
+except dbus.DBusException:
+    extra_attr_blocked = True
+finally:
+    dbus.Interface(bus.get_object("org.freedesktop.secrets", sess2), "org.freedesktop.Secret.Session").Close()
+
+# 5. LockService and collection Unlock must be denied
 lock_blocked = False
 try:
     svc.LockService()
 except dbus.DBusException:
     lock_blocked = True
 
+unlock_col_blocked = False
+try:
+    svc.Unlock([dbus.ObjectPath("/org/freedesktop/secrets/collection/default")])
+except dbus.DBusException:
+    unlock_col_blocked = True
+
 print(json.dumps({
     "items": items,
     "bwCount": len(bw_u) + len(bw_l),
     "guessBlocked": guess_blocked,
     "createBlocked": create_blocked,
+    "extraAttrBlocked": extra_attr_blocked,
     "lockBlocked": lock_blocked,
+    "unlockColBlocked": unlock_col_blocked,
 }))
 `;
       const raw = execFileSync("python3", ["-c", pyCheck], {
@@ -299,7 +396,9 @@ print(json.dumps({
         bwCount: number;
         guessBlocked: boolean;
         createBlocked: boolean;
+        extraAttrBlocked: boolean;
         lockBlocked: boolean;
+        unlockColBlocked: boolean;
       };
 
       for (const item of report.items) {
@@ -309,7 +408,17 @@ print(json.dumps({
       assert.equal(report.bwCount, 0);
       assert.equal(report.guessBlocked, true);
       assert.equal(report.createBlocked, true);
+      assert.equal(report.extraAttrBlocked, true);
       assert.equal(report.lockBlocked, true);
+      assert.equal(report.unlockColBlocked, true);
+
+      // Reconcile must stop the proxy if the rule's allowlist signature changes
+      manager.reconcile([
+        sandboxSettingsSchema.parse({
+          rules: [{ id: "test-rule", label: "Updated", match: {}, secretServiceAllowlist: [{ service: "other" }] }],
+        }).rules[0],
+      ]);
+      assert.equal(manager.activeCount(), 0);
     } finally {
       manager.stopAll();
       rmSync(baseDir, { recursive: true, force: true });
@@ -328,7 +437,7 @@ print(json.dumps({
       homeDir: "/home/azade",
       pathExists: (p) =>
         p === "/etc/resolv.conf" || p === "/run/systemd/resolve/stub-resolv.conf" || p === "/run/systemd/resolve/resolv.conf",
-      resolveRealPath: () => "/run/systemd/resolve/stub-resolv.conf",
+      resolveRealPath: (p) => (p === "/etc/resolv.conf" ? "/run/systemd/resolve/stub-resolv.conf" : p),
     });
 
     assert.equal(wrap[0], "/usr/bin/pasta");

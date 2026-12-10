@@ -14,6 +14,13 @@ interface RunningProxy {
   proxyProc: ChildProcess;
 }
 
+interface PendingProxyStart {
+  ruleId: string;
+  signature: string;
+  cancelled: boolean;
+  promise: Promise<string>;
+}
+
 function defaultBaseDir(): string {
   const xdg = process.env.XDG_RUNTIME_DIR;
   if (xdg && existsSync(xdg)) {
@@ -30,6 +37,10 @@ function resolveUpstreamDbusAddress(): string {
     return `unix:path=${join(xdg, "bus")}`;
   }
   return "";
+}
+
+function computeSignature(ruleId: string, allowlist: readonly SecretServiceMatcher[]): string {
+  return createHash("sha256").update(JSON.stringify({ ruleId, allowlist })).digest("hex").slice(0, 16);
 }
 
 function buildDbusConfigXml(busPath: string): string {
@@ -104,6 +115,11 @@ function waitForLine(proc: ChildProcess, match: (line: string) => boolean, label
   });
 }
 
+function drainStdio(proc: ChildProcess | undefined): void {
+  proc?.stdout?.resume();
+  proc?.stderr?.resume();
+}
+
 function killQuietly(proc: ChildProcess | undefined): void {
   if (!proc || proc.killed || proc.exitCode !== null) return;
   try {
@@ -116,7 +132,7 @@ function killQuietly(proc: ChildProcess | undefined): void {
 export class SecretProxyManager {
   private readonly baseDir: string;
   private readonly proxies = new Map<string, RunningProxy>();
-  private readonly starting = new Map<string, Promise<string>>();
+  private readonly starting = new Map<string, PendingProxyStart>();
 
   constructor(baseDir: string = defaultBaseDir()) {
     this.baseDir = baseDir;
@@ -131,7 +147,8 @@ export class SecretProxyManager {
       throw new Error(`agent-sandbox: ensureProxy called with empty allowlist for rule "${ruleId}"`);
     }
 
-    const signature = createHash("sha256").update(JSON.stringify({ ruleId, allowlist })).digest("hex").slice(0, 16);
+    const signature = computeSignature(ruleId, allowlist);
+    const startKey = `${ruleId}:${signature}`;
 
     const existing = this.proxies.get(ruleId);
     if (
@@ -148,19 +165,40 @@ export class SecretProxyManager {
       this.stopRule(ruleId);
     }
 
-    const inflight = this.starting.get(ruleId);
-    if (inflight) {
-      return inflight;
+    // Cancel any in-flight start for this rule that had a stale allowlist signature.
+    for (const [key, pending] of this.starting.entries()) {
+      if (pending.ruleId === ruleId && pending.signature !== signature) {
+        pending.cancelled = true;
+        this.starting.delete(key);
+      }
     }
 
-    const promise = this.startProxy(ruleId, signature, allowlist).finally(() => {
-      this.starting.delete(ruleId);
+    const inflight = this.starting.get(startKey);
+    if (inflight && !inflight.cancelled) {
+      return inflight.promise;
+    }
+
+    const entry: PendingProxyStart = {
+      ruleId,
+      signature,
+      cancelled: false,
+      promise: Promise.resolve(""),
+    };
+    entry.promise = this.startProxy(ruleId, signature, allowlist, entry).finally(() => {
+      if (this.starting.get(startKey) === entry) {
+        this.starting.delete(startKey);
+      }
     });
-    this.starting.set(ruleId, promise);
-    return promise;
+    this.starting.set(startKey, entry);
+    return entry.promise;
   }
 
-  private async startProxy(ruleId: string, signature: string, allowlist: readonly SecretServiceMatcher[]): Promise<string> {
+  private async startProxy(
+    ruleId: string,
+    signature: string,
+    allowlist: readonly SecretServiceMatcher[],
+    entry: PendingProxyStart,
+  ): Promise<string> {
     const upstreamAddr = resolveUpstreamDbusAddress();
     if (!upstreamAddr) {
       throw new Error(
@@ -188,6 +226,11 @@ export class SecretProxyManager {
     let proxyProc: ChildProcess | undefined;
     try {
       const listenAddr = await waitForLine(dbusProc, (line) => line.startsWith("unix:"), "dbus-daemon");
+      drainStdio(dbusProc);
+
+      if (entry.cancelled) {
+        throw new Error(`agent-sandbox: Secret Service proxy start cancelled for rule "${ruleId}"`);
+      }
 
       proxyProc = spawn("python3", [proxyPyPath], {
         stdio: ["ignore", "pipe", "pipe"],
@@ -201,6 +244,11 @@ export class SecretProxyManager {
       });
 
       await waitForLine(proxyProc, (line) => line.trim() === "READY", "secret-proxy.py");
+      drainStdio(proxyProc);
+
+      if (entry.cancelled) {
+        throw new Error(`agent-sandbox: Secret Service proxy start cancelled for rule "${ruleId}"`);
+      }
 
       const running: RunningProxy = {
         signature,
@@ -229,6 +277,12 @@ export class SecretProxyManager {
   }
 
   stopRule(ruleId: string): void {
+    for (const [key, pending] of this.starting.entries()) {
+      if (pending.ruleId === ruleId) {
+        pending.cancelled = true;
+        this.starting.delete(key);
+      }
+    }
     const running = this.proxies.get(ruleId);
     if (!running) return;
     this.proxies.delete(ruleId);
@@ -238,15 +292,32 @@ export class SecretProxyManager {
   }
 
   reconcile(rules: readonly SandboxRule[]): void {
-    const activeIds = new Set(rules.filter((rule) => rule.enabled && rule.secretServiceAllowlist.length > 0).map((rule) => rule.id));
-    for (const ruleId of [...this.proxies.keys()]) {
-      if (!activeIds.has(ruleId)) {
+    const activeSignatures = new Map<string, string>();
+    for (const rule of rules) {
+      if (rule.enabled && rule.secretServiceAllowlist.length > 0) {
+        activeSignatures.set(rule.id, computeSignature(rule.id, rule.secretServiceAllowlist));
+      }
+    }
+
+    for (const [key, pending] of this.starting.entries()) {
+      if (activeSignatures.get(pending.ruleId) !== pending.signature) {
+        pending.cancelled = true;
+        this.starting.delete(key);
+      }
+    }
+
+    for (const [ruleId, running] of [...this.proxies.entries()]) {
+      if (activeSignatures.get(ruleId) !== running.signature) {
         this.stopRule(ruleId);
       }
     }
   }
 
   stopAll(): void {
+    for (const pending of this.starting.values()) {
+      pending.cancelled = true;
+    }
+    this.starting.clear();
     for (const ruleId of [...this.proxies.keys()]) {
       this.stopRule(ruleId);
     }

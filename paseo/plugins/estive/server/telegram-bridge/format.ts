@@ -163,6 +163,18 @@ export function extractTopicName(msg: TelegramMessage): string | null {
   return null;
 }
 
+/**
+ * Returns the forum topic thread ID only for genuine Telegram Forum topic messages.
+ * Regular supergroup reply chains also carry `message_thread_id` without `is_topic_message`
+ * or `chat.is_forum`, and must NOT be treated as forum topics.
+ */
+export function getForumThreadId(msg: TelegramMessage): number | undefined {
+  if (msg.is_topic_message || msg.chat.is_forum) {
+    return msg.message_thread_id;
+  }
+  return undefined;
+}
+
 export function resolveEffectiveRouteForTopic(
   route: TelegramRoute,
   msg: TelegramMessage,
@@ -171,7 +183,7 @@ export function resolveEffectiveRouteForTopic(
   if (!route.perTopicSessions || route.topicId !== undefined) {
     return route;
   }
-  const outboundTopicId = normalizeOutboundTopicId(msg.message_thread_id);
+  const outboundTopicId = normalizeOutboundTopicId(getForumThreadId(msg));
   const topicKey = outboundTopicId !== undefined ? String(outboundTopicId) : "general";
   const override = route.topicOverrides[topicKey] ?? (topicKey === "general" ? route.topicOverrides["1"] : undefined);
   if (override?.enabled === false) return null;
@@ -197,7 +209,7 @@ export function resolveEffectiveRouteForTopic(
 export function matchesRouteChat(route: TelegramRoute, msg: TelegramMessage): boolean {
   if (String(msg.chat.id) !== route.chatId) return false;
   if (route.topicId !== undefined) {
-    const incoming = normalizeOutboundTopicId(msg.message_thread_id);
+    const incoming = normalizeOutboundTopicId(getForumThreadId(msg));
     const expected = normalizeOutboundTopicId(route.topicId);
     if (incoming !== expected) return false;
   }
@@ -205,7 +217,10 @@ export function matchesRouteChat(route: TelegramRoute, msg: TelegramMessage): bo
 }
 
 export function isSenderAllowed(route: TelegramRoute, msg: TelegramMessage): boolean {
-  if (route.allowedUserIds.length === 0) return true;
+  if (route.allowedUserIds.length === 0) {
+    // Fail closed for groups/supergroups; in private DMs chatId already pins the single user.
+    return msg.chat.type === "private";
+  }
   if (!msg.from) return false;
   return route.allowedUserIds.includes(String(msg.from.id));
 }
@@ -221,7 +236,13 @@ export function shouldTriggerRoute(route: TelegramRoute, msg: TelegramMessage, b
   if (msg.chat.type === "private") return true;
   if (!route.requireMentionInGroup) return true;
 
-  if (body.startsWith("/")) return true;
+  if (body.startsWith("/")) {
+    const cmdToken = body.split(/\s+/)[0] ?? "";
+    const atIdx = cmdToken.indexOf("@");
+    if (atIdx === -1) return true;
+    const targetBot = cmdToken.slice(atIdx + 1).toLowerCase();
+    return Boolean(botUsername && targetBot === botUsername.toLowerCase());
+  }
   const isTopicCreationStub = Boolean(msg.reply_to_message?.forum_topic_created);
   if (!isTopicCreationStub && botId !== null && msg.reply_to_message?.from?.id === botId) return true;
   if (botUsername && new RegExp(`@${botUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(body)) {

@@ -42,7 +42,7 @@ export async function connectLocalPaseo(
 ): Promise<LocalDaemonConnection> {
   const target = readLocalListenTarget(paseoHome);
   const daemonClient = createHostClient(target, {
-    clientId: "paseo-plugin-telegram-bridge",
+    clientId: "paseo-plugin-estive-telegram",
     localCredential: () => readLocalCredential(paseoHome),
   });
   await daemonClient.connect();

@@ -4,6 +4,7 @@ import { randomUUID } from "node:crypto";
 export const PASEO_STT_PCM_FORMAT = "audio/pcm;rate=16000;bits=16";
 // 1 second of 16 kHz 16-bit mono PCM = 32,000 bytes (keeps WebSocket frames compact).
 export const PCM_CHUNK_BYTES = 32_000;
+export const MAX_AUDIO_INPUT_BYTES = 20 * 1024 * 1024;
 
 export interface PaseoDictationClient {
   startDictationStream(dictationId: string, format: string): Promise<void>;
@@ -101,6 +102,9 @@ export async function transcribePcmViaPaseo(
 
 export async function transcribeAudioViaPaseo(client: PaseoDictationClient, audioBytes: Buffer, signal?: AbortSignal): Promise<string> {
   if (audioBytes.length === 0) return "";
+  if (audioBytes.length > MAX_AUDIO_INPUT_BYTES) {
+    throw new Error(`Audio attachment exceeds ${Math.round(MAX_AUDIO_INPUT_BYTES / (1024 * 1024))} MB limit`);
+  }
   const dictationId = randomUUID();
   await client.startDictationStream(dictationId, PASEO_STT_PCM_FORMAT);
 
@@ -151,8 +155,14 @@ export async function transcribeAudioViaPaseo(client: PaseoDictationClient, audi
       signal?.addEventListener("abort", onAbort, { once: true });
 
       proc.stdout.on("data", (chunk: Buffer) => {
-        pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
-        flushCompleteChunks(false);
+        if (settled) return;
+        try {
+          pending = pending.length > 0 ? Buffer.concat([pending, chunk]) : chunk;
+          flushCompleteChunks(false);
+        } catch (error) {
+          proc.kill("SIGTERM");
+          finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+        }
       });
       proc.stderr.on("data", (chunk: Buffer | string) => {
         stderrText += chunk.toString();
@@ -161,9 +171,14 @@ export async function transcribeAudioViaPaseo(client: PaseoDictationClient, audi
         finish(() => reject(new Error(`ffmpeg failed to start: ${error.message}`)));
       });
       proc.once("close", (code) => {
+        if (settled) return;
         if (code === 0) {
-          flushCompleteChunks(true);
-          finish(() => resolve());
+          try {
+            flushCompleteChunks(true);
+            finish(() => resolve());
+          } catch (error) {
+            finish(() => reject(error instanceof Error ? error : new Error(String(error))));
+          }
         } else {
           finish(() => reject(new Error(`ffmpeg exited with code ${code}${stderrText ? `: ${stderrText.trim()}` : ""}`)));
         }

@@ -56,6 +56,9 @@ export const telegramRouteSchema = z
   })
   .refine((route) => Boolean(route.profileId || route.provider), {
     message: "Each route must specify either profileId or provider",
+  })
+  .refine((route) => !route.chatId.startsWith("-") || route.allowedUserIds.length > 0, {
+    message: "Group routes (negative chatId) must specify a non-empty allowedUserIds allowlist",
   });
 
 export const telegramSettingsSchema = z.object({

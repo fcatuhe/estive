@@ -29,21 +29,30 @@ export default function contribute(server: PluginServerContext) {
     }
   };
 
-  const ready = settings
+  const featuresReady: Promise<boolean> = settings
     .read()
     .then((state) => {
-      applyFeatures(state.status === "ready" ? state.values : DEFAULT_ESTIVE_FEATURES);
+      if (state.status === "ready") {
+        applyFeatures(state.values);
+        return true;
+      }
+      applyFeatures(DEFAULT_ESTIVE_FEATURES);
+      return false;
     })
     .catch(() => {
       applyFeatures(DEFAULT_ESTIVE_FEATURES);
+      return false;
     });
 
+  const ready = featuresReady.then(() => undefined);
+
+  const agentSandbox = registerAgentSandboxServer(server, featuresReady);
   const telegramBridge = registerTelegramBridgeServer(server);
 
   const controller = createFeatureController({
     omarchyTheme: registerOmarchyThemeServer(server, ready),
     tokenRate: registerTokenRateServer(server),
-    agentSandbox: registerAgentSandboxServer(server),
+    agentSandbox: agentSandbox.start,
     telegramBridge: telegramBridge.start,
   });
 
@@ -73,6 +82,7 @@ export default function contribute(server: PluginServerContext) {
     stopped = true;
     stopSettings();
     controller.dispose();
+    agentSandbox.dispose();
     await telegramBridge.shutdown();
     stopUsage();
     subscribers.clear();
