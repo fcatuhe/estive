@@ -1,5 +1,20 @@
 import type { TimelineRow, TurnRate } from "./rate.ts";
 
+export const LIVE_STEP_MS = 500;
+
+export function quantizeLiveMs(elapsedMs: number): number {
+  return Math.floor(Math.max(0, elapsedMs) / LIVE_STEP_MS) * LIVE_STEP_MS;
+}
+
+export function liveToolMs(rate: Pick<TurnRate, "toolWaitMs" | "tooling">, receivedAt: number, now: number): number {
+  return rate.toolWaitMs + (rate.tooling ? Math.max(0, now - receivedAt) : 0);
+}
+
+export function displayToolMs(rate: Pick<TurnRate, "toolWaitMs" | "tooling">, receivedAt: number, now: number, floorMs = 0): number {
+  if (!rate.tooling) return rate.toolWaitMs;
+  return Math.max(floorMs, quantizeLiveMs(liveToolMs(rate, receivedAt, now)));
+}
+
 export function formatRate(rate: number, estimated = false): string {
   const prefix = estimated ? "≈" : "";
   const formatted = rate >= 100 ? Math.round(rate).toString() : rate.toFixed(1);

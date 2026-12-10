@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createAgentMeter } from "../server/token-rate/meter.ts";
 import {
+  displayToolMs,
   formatDuration,
   formatLiveStatus,
   formatPercent,
@@ -501,5 +502,16 @@ describe("token-rate formatting", () => {
       }),
       "TTFT 1.4s · tool 1.3s · 0.0 tok/s",
     );
+  });
+
+  it("keeps live tool time monotonic from the previous total and snaps onto 0.5s steps", () => {
+    const floorMs = 1_230;
+    const running = { toolWaitMs: 1_230, tooling: true };
+    assert.equal(formatDuration(displayToolMs(running, 10_000, 10_000, floorMs)), "1.2s");
+    assert.equal(formatDuration(displayToolMs(running, 10_000, 10_200, floorMs)), "1.2s");
+    assert.equal(formatDuration(displayToolMs(running, 10_000, 10_270, floorMs)), "1.5s");
+    assert.equal(formatDuration(displayToolMs(running, 10_000, 10_770, floorMs)), "2.0s");
+    assert.equal(formatDuration(displayToolMs({ toolWaitMs: 1_720, tooling: true }, 10_490, 10_490, floorMs)), "1.5s");
+    assert.equal(formatDuration(displayToolMs({ toolWaitMs: 1_340, tooling: false }, 10_110, 10_500, floorMs)), "1.3s");
   });
 });
