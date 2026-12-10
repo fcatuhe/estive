@@ -1,0 +1,199 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import type { TelegramRoute } from "../../shared/telegram-bridge/settings.ts";
+import {
+  markdownToTelegramHtml,
+  normalizeOutboundTopicId,
+  stripHtmlTags,
+  type TelegramMessage,
+  type TelegramUpdate,
+  type TelegramUser,
+} from "./format.ts";
+
+const execFileAsync = promisify(execFile);
+
+interface TelegramApiResponse<T> {
+  ok: boolean;
+  result?: T;
+  description?: string;
+  error_code?: number;
+}
+
+export async function resolveRouteBotToken(route: TelegramRoute): Promise<string | null> {
+  if (route.botToken && route.botToken.trim().length > 0) {
+    return route.botToken.trim();
+  }
+  if (route.botTokenEnv) {
+    const val = process.env[route.botTokenEnv]?.trim();
+    if (val) return val;
+  }
+  if (route.botTokenSecretTool) {
+    try {
+      const { stdout } = await execFileAsync("secret-tool", [
+        "lookup",
+        "service",
+        route.botTokenSecretTool.service,
+        "type",
+        route.botTokenSecretTool.type,
+      ]);
+      const val = stdout.trim();
+      if (val) return val;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+export class TelegramApiClient {
+  private readonly token: string;
+  private readonly baseUrl: string;
+
+  constructor(token: string) {
+    this.token = token;
+    this.baseUrl = `https://api.telegram.org/bot${token}`;
+  }
+
+  private async call<T>(method: string, payload: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
+    const response = await fetch(`${this.baseUrl}/${method}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+      signal,
+    });
+    const data = (await response.json()) as TelegramApiResponse<T>;
+    if (!data.ok || data.result === undefined) {
+      throw new Error(`Telegram ${method} failed (${data.error_code ?? response.status}): ${data.description ?? "unknown error"}`);
+    }
+    return data.result;
+  }
+
+  getMe(signal?: AbortSignal): Promise<TelegramUser> {
+    return this.call<TelegramUser>("getMe", {}, signal);
+  }
+
+  getUpdates(offset: number, timeoutSeconds: number, signal?: AbortSignal): Promise<TelegramUpdate[]> {
+    return this.call<TelegramUpdate[]>(
+      "getUpdates",
+      {
+        offset,
+        timeout: timeoutSeconds,
+        allowed_updates: ["message"],
+      },
+      signal,
+    );
+  }
+
+  async sendChatAction(chatId: string, action: "typing", topicId?: number): Promise<void> {
+    const threadId = topicId !== undefined && topicId >= 1 ? topicId : undefined;
+    await this.call<boolean>("sendChatAction", {
+      chat_id: chatId,
+      action,
+      ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+    });
+  }
+
+  async sendMessage(
+    chatId: string,
+    text: string,
+    options: { topicId?: number; replyToMessageId?: number; html?: boolean; rawHtml?: boolean } = {},
+  ): Promise<TelegramMessage> {
+    const threadId = normalizeOutboundTopicId(options.topicId);
+    const base: Record<string, unknown> = {
+      chat_id: chatId,
+      disable_web_page_preview: true,
+      ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+      ...(options.replyToMessageId !== undefined ? { reply_to_message_id: options.replyToMessageId } : {}),
+    };
+
+    if (options.rawHtml) {
+      try {
+        return await this.call<TelegramMessage>("sendMessage", {
+          ...base,
+          text,
+          parse_mode: "HTML",
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.error("[telegram-bridge] rawHtml sendMessage failed:", msg);
+        if (!msg.includes("(400)")) {
+          // Transient network error: retry once with HTML preserved before giving up.
+          return await this.call<TelegramMessage>("sendMessage", {
+            ...base,
+            text,
+            parse_mode: "HTML",
+          });
+        }
+        return this.call<TelegramMessage>("sendMessage", { ...base, text: stripHtmlTags(text) });
+      }
+    }
+
+    if (options.html) {
+      try {
+        return await this.call<TelegramMessage>("sendMessage", {
+          ...base,
+          text: markdownToTelegramHtml(text),
+          parse_mode: "HTML",
+        });
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        console.error("[telegram-bridge] html sendMessage failed, falling back to plain text:", msg);
+      }
+    }
+
+    return this.call<TelegramMessage>("sendMessage", { ...base, text });
+  }
+
+  async editMessageText(chatId: string, messageId: number, text: string, options: { html?: boolean } = {}): Promise<void> {
+    const base: Record<string, unknown> = {
+      chat_id: chatId,
+      message_id: messageId,
+      disable_web_page_preview: true,
+    };
+
+    try {
+      if (options.html) {
+        await this.call("editMessageText", {
+          ...base,
+          text: markdownToTelegramHtml(text),
+          parse_mode: "HTML",
+        });
+        return;
+      }
+      await this.call("editMessageText", { ...base, text });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (msg.includes("message is not modified")) return;
+      if (options.html) {
+        try {
+          await this.call("editMessageText", { ...base, text });
+          return;
+        } catch {
+          // Ignore secondary edit errors on partial previews.
+        }
+      }
+      throw error;
+    }
+  }
+
+  async syncBotCommands(commands: ReadonlyArray<{ command: string; description: string }>, signal?: AbortSignal): Promise<void> {
+    for (const scope of [{ type: "all_private_chats" }, { type: "all_group_chats" }]) {
+      await this.call("deleteMyCommands", { scope }, signal).catch(() => {});
+    }
+    await this.call("setMyCommands", { commands }, signal);
+  }
+
+  async downloadFile(fileId: string, signal?: AbortSignal): Promise<Buffer> {
+    const file = await this.call<{ file_id: string; file_path?: string; file_size?: number }>("getFile", { file_id: fileId }, signal);
+    if (!file.file_path) {
+      throw new Error("Telegram getFile returned no file_path");
+    }
+    const url = `https://api.telegram.org/file/bot${this.token}/${file.file_path}`;
+    const response = await fetch(url, { signal });
+    if (!response.ok) {
+      throw new Error(`Telegram file download failed (HTTP ${response.status})`);
+    }
+    const arrayBuffer = await response.arrayBuffer();
+    return Buffer.from(arrayBuffer);
+  }
+}

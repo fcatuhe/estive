@@ -2,13 +2,15 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createFeatureController, DEFAULT_ESTIVE_FEATURES, estiveFeaturesSchema } from "../shared/features.ts";
 
-test("all five Estive features default to enabled", () => {
+test("Estive UI features default to enabled and host opt-in features default to disabled", () => {
   assert.deepEqual(estiveFeaturesSchema.parse({}), {
     omarchyTheme: true,
     tokenRate: true,
     usagePace: true,
     agentChime: true,
     pageScroll: true,
+    agentSandbox: false,
+    telegramBridge: false,
   });
 });
 

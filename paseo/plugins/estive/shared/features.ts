@@ -7,6 +7,8 @@ export const estiveFeaturesSchema = z.object({
   usagePace: z.boolean().default(true),
   agentChime: z.boolean().default(true),
   pageScroll: z.boolean().default(true),
+  agentSandbox: z.boolean().default(false),
+  telegramBridge: z.boolean().default(false),
 });
 
 export type EstiveFeatures = z.infer<typeof estiveFeaturesSchema>;
@@ -56,6 +58,16 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "pageScroll",
     label: "Page scroll",
     hint: "Page Up and Page Down scroll the agent chat even while the message box has focus",
+  },
+  {
+    key: "agentSandbox",
+    label: "Agent sandbox",
+    hint: "Isolate matching Linux agents and terminals with bubblewrap, pasta loopback isolation, and a filtered Secret Service proxy",
+  },
+  {
+    key: "telegramBridge",
+    label: "Telegram bridge",
+    hint: "Bridge Telegram DMs, groups, and Forum topics to persistent Paseo agents over long polling with voice STT",
   },
 ];
 

@@ -1,5 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { registerAgentSandboxServer } from "./server/agent-sandbox/index.ts";
 import { registerOmarchyThemeServer } from "./server/omarchy-theme/index.ts";
+import { registerTelegramBridgeServer } from "./server/telegram-bridge/index.ts";
 import { registerTokenRateServer } from "./server/token-rate/index.ts";
 import registerUsagePaceServer from "./server/usage-pace/index.ts";
 import {
@@ -36,9 +38,13 @@ export default function contribute(server: PluginServerContext) {
       applyFeatures(DEFAULT_ESTIVE_FEATURES);
     });
 
+  const telegramBridge = registerTelegramBridgeServer(server);
+
   const controller = createFeatureController({
     omarchyTheme: registerOmarchyThemeServer(server, ready),
     tokenRate: registerTokenRateServer(server),
+    agentSandbox: registerAgentSandboxServer(server),
+    telegramBridge: telegramBridge.start,
   });
 
   const stopSettings = settings.subscribe((state) => {
@@ -63,10 +69,11 @@ export default function contribute(server: PluginServerContext) {
     );
   });
 
-  return () => {
+  return async () => {
     stopped = true;
     stopSettings();
     controller.dispose();
+    await telegramBridge.shutdown();
     stopUsage();
     subscribers.clear();
   };

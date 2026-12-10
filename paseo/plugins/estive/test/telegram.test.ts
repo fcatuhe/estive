@@ -1,0 +1,363 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { describe, it } from "node:test";
+import { appendAssistantChunk, extractLatestTurnReply, resolveRouteAgentConfig } from "../server/telegram-bridge/bridge.ts";
+import {
+  extractTopicName,
+  formatProgressPreview,
+  formatStatusMessage,
+  markdownToTelegramHtml,
+  matchesRouteChat,
+  normalizeChatActionTopicId,
+  normalizeOutboundTopicId,
+  resolveEffectiveRouteForTopic,
+  selectQuotaWindows,
+  shouldTriggerRoute,
+  splitTelegramChunks,
+  stripBotMention,
+  stripHtmlTags,
+  type TelegramMessage,
+} from "../server/telegram-bridge/format.ts";
+import { PASEO_STT_PCM_FORMAT, decodeAudioToPcm16, transcribePcmViaPaseo } from "../server/telegram-bridge/speech.ts";
+import { telegramRouteSchema } from "../shared/telegram-bridge/settings.ts";
+
+function hasFfmpeg(): boolean {
+  try {
+    execFileSync("ffmpeg", ["-version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+describe("telegram-bridge", () => {
+  const groupRoute = telegramRouteSchema.parse({
+    id: "huttix-group",
+    chatId: "-100123456",
+    allowedUserIds: ["42", "99"],
+    requireMentionInGroup: true,
+    workspaceCwd: "~/Work/huttix",
+    provider: "pi/anthropic/claude-sonnet-5-5",
+  });
+
+  const baseMsg = (overrides: Partial<TelegramMessage> = {}): TelegramMessage => ({
+    message_id: 10,
+    date: 1700000000,
+    from: { id: 42, first_name: "François", username: "fcatuhe" },
+    chat: { id: -100123456, type: "supergroup", title: "La Hutte" },
+    text: "Salut",
+    ...overrides,
+  });
+
+  it("gates group messages by chatId, allowlist, mention, or reply to bot", () => {
+    assert.equal(shouldTriggerRoute(groupRoute, baseMsg({ text: "just chatting" }), "huttix_bot", 777), false);
+    assert.equal(shouldTriggerRoute(groupRoute, baseMsg({ text: "hey @huttix_bot check this" }), "huttix_bot", 777), true);
+    assert.equal(
+      shouldTriggerRoute(
+        groupRoute,
+        baseMsg({
+          text: "yes please",
+          reply_to_message: baseMsg({ from: { id: 777, is_bot: true, username: "huttix_bot" } }),
+        }),
+        "huttix_bot",
+        777,
+      ),
+      true,
+    );
+    // Disallowed user is rejected even when mentioning the bot
+    assert.equal(
+      shouldTriggerRoute(groupRoute, baseMsg({ from: { id: 999, first_name: "Stranger" }, text: "@huttix_bot hi" }), "huttix_bot", 777),
+      false,
+    );
+    // Voice-only private DM triggers when transcribeVoice is enabled
+    const dmRoute = telegramRouteSchema.parse({
+      id: "dm",
+      chatId: "42",
+      allowedUserIds: ["42"],
+      workspaceCwd: "/home/azade/Telegram/azade",
+      profileId: "azade",
+    });
+    assert.equal(
+      shouldTriggerRoute(
+        dmRoute,
+        { message_id: 2, date: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, voice: { file_id: "v1" } },
+        "AzadeCrabaBot",
+        777,
+      ),
+      true,
+    );
+  });
+
+  it("strips bot mentions cleanly", () => {
+    assert.equal(stripBotMention("@huttix_bot   quelle météo ?", "huttix_bot"), "quelle météo ?");
+  });
+
+  it("converts Markdown to safe Telegram HTML", () => {
+    const html = markdownToTelegramHtml("**Bonjour** `a < b` & [lien](https://azade.dev)\n```ts\nconst x = a < b;\n```");
+    assert.equal(
+      html,
+      '<b>Bonjour</b> <code>a &lt; b</code> &amp; <a href="https://azade.dev">lien</a>\n<pre><code class="language-ts">const x = a &lt; b;</code></pre>',
+    );
+    assert.equal(stripHtmlTags("🎙️ <i>Bonjour &amp; a &lt; b</i>"), "🎙️ Bonjour & a < b");
+  });
+
+  it("splits long replies cleanly within Telegram limits", () => {
+    const long = `${"a".repeat(2500)}\n\n${"b".repeat(2500)}`;
+    const chunks = splitTelegramChunks(long, 4000);
+    assert.equal(chunks.length, 2);
+    assert.ok(chunks.every((c) => c.length <= 4000));
+  });
+
+  it("formats live streaming previews with friendly tool labels, cloud for thinking, or silent typing", () => {
+    assert.equal(formatProgressPreview({ partialText: "", activeTool: null }), null);
+    assert.equal(formatProgressPreview({ partialText: "", activeTool: null, thinking: true }), "💭 Réflexion…");
+    assert.equal(formatProgressPreview({ partialText: "", activeTool: "bash" }), "💻 À l'ouvrage…");
+    assert.equal(formatProgressPreview({ partialText: "", activeTool: "search_web" }), "🔍 Recherche web…");
+    assert.equal(formatProgressPreview({ partialText: "", activeTool: "custom_mcp_tool" }), "⚙️ custom_mcp_tool…");
+    assert.equal(formatProgressPreview({ partialText: "En cours", activeTool: null }), "En cours");
+    assert.equal(formatProgressPreview({ partialText: "En cours", activeTool: "read" }), "En cours\n\n📖 Lecture…");
+  });
+
+  it("resolves Paseo agent profileId defaults and merges route overrides", () => {
+    const profileRoute = telegramRouteSchema.parse({
+      id: "azade-dm",
+      chatId: "7721714219",
+      workspaceCwd: "/home/azade/Telegram/azade",
+      profileId: "azade",
+      systemPrompt: "Canal Telegram.",
+    });
+    const resolved = resolveRouteAgentConfig(profileRoute, [
+      {
+        id: "azade",
+        name: "Azade 🐐",
+        provider: "antigravity",
+        model: "gemini-4-neon",
+        modeId: "full-access",
+        thinkingOptionId: "high",
+        systemPrompt: "Tu es Azade 🐐.",
+      },
+    ]);
+    assert.equal(resolved.provider, "antigravity/gemini-4-neon");
+    assert.equal(resolved.modeId, "full-access");
+    assert.equal(resolved.thinkingOptionId, "high");
+    assert.equal(resolved.title, "Azade 🐐");
+    assert.equal(resolved.systemPrompt, "Tu es Azade 🐐.\n\nCanal Telegram.");
+  });
+
+  it("accumulates streamed assistant chunks and extracts the full multi-block turn reply", () => {
+    let acc = "";
+    acc = appendAssistantChunk(acc, "Ligne 1.\n", false);
+    acc = appendAssistantChunk(acc, "Ligne 2.", false);
+    acc = appendAssistantChunk(acc, "Après outil.", true);
+    assert.equal(acc, "Ligne 1.\nLigne 2.\n\nAprès outil.");
+
+    const full = extractLatestTurnReply([
+      { type: "user_message", text: "old" },
+      { type: "assistant_message", text: "old reply" },
+      { type: "user_message", text: "new" },
+      { type: "assistant_message", text: "Premier " },
+      { type: "assistant_message", text: "paragraphe." },
+      { type: "tool_call", callId: "1", name: "run_command", status: "completed", error: null },
+      { type: "assistant_message", text: "Deuxième paragraphe." },
+    ]);
+    assert.equal(full, "Premier paragraphe.\n\nDeuxième paragraphe.");
+  });
+
+  it("streams PCM16 chunks through Paseo's native dictation client", async () => {
+    const calls: string[] = [];
+    const mockClient = {
+      async startDictationStream(id: string, format: string) {
+        calls.push(`start:${id}:${format}`);
+      },
+      sendDictationStreamChunk(id: string, seq: number, audio: string, format: string) {
+        calls.push(`chunk:${id}:${seq}:${Buffer.from(audio, "base64").length}:${format}`);
+      },
+      async finishDictationStream(id: string, finalSeq: number) {
+        calls.push(`finish:${id}:${finalSeq}`);
+        return { dictationId: id, text: "  Bonjour Azade  " };
+      },
+    };
+
+    const pcm = Buffer.alloc(100, 1);
+    const text = await transcribePcmViaPaseo(mockClient, pcm, { dictationId: "d1", chunkBytes: 40 });
+    assert.equal(text, "Bonjour Azade");
+    assert.deepEqual(calls, [
+      `start:d1:${PASEO_STT_PCM_FORMAT}`,
+      `chunk:d1:0:40:${PASEO_STT_PCM_FORMAT}`,
+      `chunk:d1:1:40:${PASEO_STT_PCM_FORMAT}`,
+      `chunk:d1:2:20:${PASEO_STT_PCM_FORMAT}`,
+      "finish:d1:2",
+    ]);
+  });
+
+  it("decodes OGG/Opus voice bytes into 16kHz mono PCM16 with ffmpeg", { skip: !hasFfmpeg() }, async () => {
+    const ogg = execFileSync("ffmpeg", [
+      "-hide_banner",
+      "-loglevel",
+      "error",
+      "-f",
+      "lavfi",
+      "-i",
+      "anullsrc=r=48000:cl=mono",
+      "-t",
+      "0.25",
+      "-c:a",
+      "libopus",
+      "-f",
+      "ogg",
+      "pipe:1",
+    ]);
+    const pcm = await decodeAudioToPcm16(ogg);
+    // 0.25s at 16 kHz mono 16-bit PCM ≈ 8,000 bytes (Opus framing adds slight padding)
+    assert.ok(pcm.length >= 6000 && pcm.length <= 12000, `unexpected PCM length: ${pcm.length}`);
+  });
+
+  it("formats a concise French /status summary with 5h + weekly pace, reset countdown, and context %", () => {
+    const now = Date.parse("2026-12-10T01:08:00Z");
+    const selected = selectQuotaWindows(
+      [
+        {
+          id: "gemini-weekly",
+          summary: true,
+          usedPct: 17.3,
+          resetsAt: "2026-12-16T12:20:00Z",
+          durationSeconds: 604800,
+        },
+        // Intentionally omit `summary: true` on gemini-5h (real Antigravity payload)
+        {
+          id: "gemini-5h",
+          usedPct: 11.9,
+          resetsAt: "2026-12-10T03:20:00Z",
+          durationSeconds: 18000,
+        },
+        { id: "3p-weekly", summary: true, usedPct: 0, durationSeconds: 604800 },
+        { id: "3p-5h", usedPct: 0, durationSeconds: 18000 },
+      ],
+      "antigravity",
+      "gemini-4-neon",
+    );
+    assert.equal(selected.length, 2);
+    assert.equal(selected[0].label, "5h");
+    assert.equal(selected[1].label, "Semaine");
+
+    const html = formatStatusMessage({
+      title: "Telegram Azade 🐐",
+      status: "closed",
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      thinking: "high",
+      cwd: "/home/azade/Telegram/azade",
+      homeDir: "/home/azade",
+      sandboxRule: "telegram-azade",
+      contextUsedTokens: 16247,
+      contextMaxTokens: 1_000_000,
+      pendingPermissions: 0,
+      quotas: selected,
+      now,
+    });
+    assert.match(html, /<b>Telegram Azade 🐐<\/b> · en veille/);
+    assert.match(html, /🧠 Contexte : 🟢 16k \/ 1M \(2 %\)/);
+    assert.match(html, /📊 5h : 12 % · 🟢 44 % de marge · dans 2h 12m/);
+    assert.match(html, /📊 Semaine : 17 % · 🟡 \+10 % au-dessus · dans 6j 11h/);
+
+    const warnHtml = formatStatusMessage({
+      title: "Azade",
+      status: "idle",
+      provider: "antigravity",
+      model: "gemini-4-neon",
+      thinking: null,
+      cwd: "/home/azade/Telegram/azade",
+      contextUsedTokens: 420_000,
+      contextMaxTokens: 1_000_000,
+      pendingPermissions: 0,
+      quotas: [],
+    });
+    assert.match(warnHtml, /🧠 Contexte : 🟡 420k \/ 1M \(42 %\)/);
+  });
+
+  it("handles Telegram Forum topics with perTopicSessions, General normalization, and per-topic overrides", () => {
+    assert.equal(normalizeOutboundTopicId(undefined), undefined);
+    assert.equal(normalizeOutboundTopicId(1), undefined);
+    assert.equal(normalizeOutboundTopicId(42), 42);
+    assert.equal(normalizeChatActionTopicId(undefined, false), undefined);
+    assert.equal(normalizeChatActionTopicId(undefined, true), 1);
+    assert.equal(normalizeChatActionTopicId(1, true), 1);
+    assert.equal(normalizeChatActionTopicId(42, true), 42);
+
+    const forumRoute = telegramRouteSchema.parse({
+      id: "huttix-forum",
+      chatId: "-1003430407760",
+      allowedUserIds: ["7721714219"],
+      perTopicSessions: true,
+      requireMentionInGroup: false,
+      workspaceCwd: "/home/azade/Telegram/huttix",
+      profileId: "huttix",
+      agentTitle: "Huttix 🦫",
+      topicOverrides: {
+        general: { requireMentionInGroup: true },
+        "42": { requireMentionInGroup: true, agentTitle: "Huttix · Veille" },
+        "99": { enabled: false },
+      },
+    });
+
+    const generalMsg = baseMsg({
+      chat: { id: -1003430407760, type: "supergroup", title: "La Hutte" },
+      from: { id: 7721714219, first_name: "François" },
+      message_thread_id: 1,
+      text: "Salut sans mention",
+    });
+    const effGeneral = resolveEffectiveRouteForTopic(forumRoute, generalMsg);
+    assert.ok(effGeneral);
+    assert.equal(effGeneral.id, "huttix-forum:topic:general");
+    assert.equal(effGeneral.topicId, undefined);
+    assert.equal(effGeneral.requireMentionInGroup, true);
+    assert.equal(effGeneral.agentTitle, "Huttix 🦫 · Général");
+    assert.equal(shouldTriggerRoute(effGeneral, generalMsg, "HuttixBot", 777), false);
+
+    // Explicit General route with topicId: 1 also matches messages with no message_thread_id
+    const explicitGeneralRoute = telegramRouteSchema.parse({
+      id: "general-only",
+      chatId: "-1003430407760",
+      topicId: 1,
+      workspaceCwd: "/home/azade/Telegram/huttix",
+      profileId: "huttix",
+    });
+    assert.equal(matchesRouteChat(explicitGeneralRoute, { ...generalMsg, message_thread_id: undefined }), true);
+
+    // Numbered topic with auto-detected topic name from forum_topic_created stub
+    const topic7Msg = baseMsg({
+      chat: { id: -1003430407760, type: "supergroup", title: "La Hutte" },
+      from: { id: 7721714219, first_name: "François" },
+      message_thread_id: 7,
+      is_topic_message: true,
+      text: "Check météo LFBD",
+      reply_to_message: {
+        message_id: 7,
+        date: 1700000000,
+        from: { id: 777, is_bot: true, username: "HuttixBot" },
+        chat: { id: -1003430407760, type: "supergroup" },
+        forum_topic_created: { name: "Aviation" },
+      },
+    });
+    assert.equal(extractTopicName(topic7Msg), "Aviation");
+    const eff7 = resolveEffectiveRouteForTopic(forumRoute, topic7Msg);
+    assert.ok(eff7);
+    assert.equal(eff7.id, "huttix-forum:topic:7");
+    assert.equal(eff7.topicId, 7);
+    assert.equal(eff7.requireMentionInGroup, false);
+    assert.equal(eff7.agentTitle, "Huttix 🦫 · Aviation");
+    assert.equal(shouldTriggerRoute(eff7, topic7Msg, "HuttixBot", 777), true);
+
+    // A bot-created topic's forum_topic_created stub must NOT bypass requireMentionInGroup: true
+    const topic42Msg = { ...topic7Msg, message_thread_id: 42 };
+    const eff42 = resolveEffectiveRouteForTopic(forumRoute, topic42Msg);
+    assert.ok(eff42);
+    assert.equal(eff42.requireMentionInGroup, true);
+    assert.equal(eff42.agentTitle, "Huttix · Veille");
+    assert.equal(shouldTriggerRoute(eff42, topic42Msg, "HuttixBot", 777), false);
+
+    // Disabled topic is skipped
+    const eff99 = resolveEffectiveRouteForTopic(forumRoute, { ...topic7Msg, message_thread_id: 99 });
+    assert.equal(eff99, null);
+  });
+});

@@ -1,8 +1,10 @@
 import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
-import { EstiveSettingsScreen } from "./client/settings.tsx";
 import contributeAgentChime from "./client/agent-chime/index.ts";
+import contributeAgentSandbox from "./client/agent-sandbox/index.ts";
 import contributeOmarchyTheme from "./client/omarchy-theme/index.ts";
 import contributePageScroll from "./client/page-scroll/index.ts";
+import { EstiveSettingsScreen } from "./client/settings.tsx";
+import contributeTelegramBridge from "./client/telegram-bridge/index.ts";
 import contributeTokenRate from "./client/token-rate/index.tsx";
 import contributeUsagePace from "./client/usage-pace/index.tsx";
 import { createFeatureController, estiveFeatureEvents } from "./shared/features.ts";
@@ -23,6 +25,8 @@ export default function contribute(client: PluginClientContext) {
     usagePace: () => contributeUsagePace(client),
     agentChime: () => contributeAgentChime(client),
     pageScroll: () => contributePageScroll(client),
+    agentSandbox: () => contributeAgentSandbox(client),
+    telegramBridge: () => contributeTelegramBridge(client),
   });
 
   let stopped = false;

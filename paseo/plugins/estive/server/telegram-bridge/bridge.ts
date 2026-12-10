@@ -1,0 +1,898 @@
+import { execFile } from "node:child_process";
+import { homedir } from "node:os";
+import { promisify } from "node:util";
+import type { PaseoApi } from "@getpaseo/client";
+import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
+import type { AgentTimelineItem, AgentUsage } from "@getpaseo/protocol/agent-types";
+import type { TelegramRoute, TelegramSettings } from "../../shared/telegram-bridge/settings.ts";
+
+export interface ResolvedRouteAgentConfig {
+  provider: string;
+  modeId?: string;
+  thinkingOptionId?: string;
+  systemPrompt?: string;
+  title: string;
+}
+
+export function resolveRouteAgentConfig(route: TelegramRoute, profiles: readonly AgentProfile[]): ResolvedRouteAgentConfig {
+  let profile: AgentProfile | undefined;
+  if (route.profileId) {
+    profile = profiles.find((p) => p.id === route.profileId);
+    if (!profile) {
+      throw new Error(`Paseo agent profile "${route.profileId}" not found`);
+    }
+  }
+
+  const profileProvider = profile ? (profile.model ? `${profile.provider}/${profile.model}` : profile.provider) : undefined;
+  const provider = route.provider ?? profileProvider;
+  if (!provider) {
+    throw new Error(`Route "${route.id}" has neither provider nor profileId`);
+  }
+
+  const promptParts = [profile?.systemPrompt?.trim(), route.systemPrompt?.trim()].filter((part): part is string =>
+    Boolean(part && part.length > 0),
+  );
+
+  return {
+    provider,
+    modeId: route.modeId ?? profile?.modeId,
+    thinkingOptionId: route.thinkingOptionId ?? profile?.thinkingOptionId,
+    systemPrompt: promptParts.length > 0 ? promptParts.join("\n\n") : undefined,
+    title: route.agentTitle ?? profile?.name ?? `Telegram: ${route.id}`,
+  };
+}
+
+export function appendAssistantChunk(current: string, chunk: string, hadToolBreak: boolean): string {
+  if (!chunk) return current;
+  if (!current) return chunk;
+  if (hadToolBreak && current.trim().length > 0 && !current.endsWith("\n")) {
+    return `${current}\n\n${chunk}`;
+  }
+  return `${current}${chunk}`;
+}
+
+export function extractLatestTurnReply(items: readonly AgentTimelineItem[]): string {
+  let startIndex = 0;
+  for (let i = items.length - 1; i >= 0; i--) {
+    if (items[i].type === "user_message") {
+      startIndex = i + 1;
+      break;
+    }
+  }
+
+  let acc = "";
+  let sawNonAssistantSinceText = false;
+  for (let i = startIndex; i < items.length; i++) {
+    const item = items[i];
+    if (item.type === "assistant_message" && typeof item.text === "string") {
+      acc = appendAssistantChunk(acc, item.text, sawNonAssistantSinceText);
+      sawNonAssistantSinceText = false;
+    } else if (acc.length > 0 && item.type === "tool_call") {
+      sawNonAssistantSinceText = true;
+    }
+  }
+  return acc.trim();
+}
+import {
+  escapeHtml,
+  extractTopicName,
+  formatProgressPreview,
+  formatSenderName,
+  formatStatusMessage,
+  inferContextWindowMaxTokens,
+  matchesRouteChat,
+  normalizeChatActionTopicId,
+  normalizeOutboundTopicId,
+  type RawProviderQuotaWindow,
+  resolveEffectiveRouteForTopic,
+  selectQuotaWindows,
+  shouldTriggerRoute,
+  splitTelegramChunks,
+  stripBotMention,
+  type StatusQuotaWindow,
+  type TelegramMessage,
+} from "./format.ts";
+import { type PaseoDictationClient, transcribeAudioViaPaseo } from "./speech.ts";
+import { TelegramApiClient, resolveRouteBotToken } from "./telegram-api.ts";
+
+const execFileAsync = promisify(execFile);
+
+export const TELEGRAM_ROUTE_METADATA_KEY = "telegram-bridge.route";
+export const AGENT_CHIME_MUTE_METADATA_KEY = "agent-chime.mute";
+
+interface RouteRuntime {
+  route: TelegramRoute;
+  token: string;
+  client: TelegramApiClient;
+  botId: number | null;
+  botUsername: string | null;
+  isForum: boolean;
+  polling: boolean;
+  agentId: string | null;
+  lastUsage: AgentUsage | null;
+  lastError: string | null;
+  recentGroupMessages: string[];
+  activeReply: ActiveTurnReply | null;
+}
+
+interface ActiveTurnReply {
+  agentId: string;
+  replyToMessageId?: number;
+  draftMessageId: number | null;
+  partialText: string;
+  hadToolBreak: boolean;
+  activeTool: string | null;
+  thinkingShown: boolean;
+  lastEditAt: number;
+  lastRenderedText: string;
+  typingTimer: ReturnType<typeof setInterval>;
+  thinkingTimer: ReturnType<typeof setTimeout> | null;
+  flushTimer: ReturnType<typeof setTimeout> | null;
+  unsubscribeTimeline: () => void;
+  finished: boolean;
+}
+
+export class TelegramBridgeManager {
+  private readonly getPaseo: () => Promise<PaseoApi>;
+  private readonly getDictationClient?: () => Promise<PaseoDictationClient>;
+  private abortController = new AbortController();
+  private readonly runtimes = new Map<string, RouteRuntime>();
+  private readonly topicRuntimes = new Map<string, RouteRuntime>();
+  private readonly topicNames = new Map<string, string>();
+  private readonly recentUnmatched = new Map<
+    string,
+    {
+      chatId: string;
+      chatType: string;
+      title: string | null;
+      topicId: number | null;
+      fromId: string | null;
+      fromName: string | null;
+      botUsername: string | null;
+      seenAt: string;
+    }
+  >();
+  private readonly botLoops: Promise<void>[] = [];
+
+  constructor(getPaseo: () => Promise<PaseoApi>, getDictationClient?: () => Promise<PaseoDictationClient>) {
+    this.getPaseo = getPaseo;
+    this.getDictationClient = getDictationClient;
+  }
+
+  getStatus(enabled: boolean) {
+    const allRuntimes = [...this.runtimes.values(), ...this.topicRuntimes.values()];
+    return {
+      enabled,
+      routes: allRuntimes.map((rt) => ({
+        routeId: rt.route.id,
+        chatId: rt.route.chatId,
+        botUsername: rt.botUsername,
+        polling: rt.polling,
+        agentId: rt.agentId,
+        lastError: rt.lastError,
+      })),
+      recentUnmatchedChats: Array.from(this.recentUnmatched.values()).slice(-10),
+    };
+  }
+
+  async stop(): Promise<void> {
+    this.abortController.abort();
+    for (const rt of [...this.runtimes.values(), ...this.topicRuntimes.values()]) {
+      this.cleanupActiveReply(rt);
+      rt.polling = false;
+    }
+    await Promise.allSettled(this.botLoops);
+    this.botLoops.length = 0;
+    this.runtimes.clear();
+    this.topicRuntimes.clear();
+  }
+
+  async applySettings(settings: TelegramSettings): Promise<void> {
+    await this.stop();
+    if (!settings.enabled) return;
+
+    this.abortController = new AbortController();
+    const signal = this.abortController.signal;
+
+    // Group enabled routes by resolved bot token so each token runs exactly one getUpdates loop.
+    const byToken = new Map<string, RouteRuntime[]>();
+
+    for (const route of settings.routes) {
+      if (!route.enabled) continue;
+      const token = await resolveRouteBotToken(route);
+      if (!token) {
+        const placeholder: RouteRuntime = {
+          route,
+          token: "",
+          client: new TelegramApiClient("missing"),
+          botId: null,
+          botUsername: null,
+          isForum: route.perTopicSessions || route.topicId !== undefined,
+          polling: false,
+          agentId: route.agentId ?? null,
+          lastUsage: null,
+          lastError: "Bot token not configured or secret-tool lookup failed",
+          recentGroupMessages: [],
+          activeReply: null,
+        };
+        this.runtimes.set(route.id, placeholder);
+        continue;
+      }
+
+      const client = new TelegramApiClient(token);
+      const runtime: RouteRuntime = {
+        route,
+        token,
+        client,
+        botId: null,
+        botUsername: null,
+        isForum: route.perTopicSessions || route.topicId !== undefined,
+        polling: false,
+        agentId: route.agentId ?? null,
+        lastUsage: null,
+        lastError: null,
+        recentGroupMessages: [],
+        activeReply: null,
+      };
+      this.runtimes.set(route.id, runtime);
+      const group = byToken.get(token) ?? [];
+      group.push(runtime);
+      byToken.set(token, group);
+    }
+
+    for (const [token, group] of byToken.entries()) {
+      const client = group[0].client;
+      this.botLoops.push(this.runBotLoop(token, client, group, signal));
+    }
+  }
+
+  private async runBotLoop(_token: string, client: TelegramApiClient, routes: RouteRuntime[], signal: AbortSignal): Promise<void> {
+    try {
+      const me = await client.getMe(signal);
+      for (const rt of routes) {
+        rt.botId = me.id;
+        rt.botUsername = me.username ?? null;
+        rt.polling = true;
+        rt.lastError = null;
+      }
+      await client
+        .syncBotCommands(
+          [
+            { command: "status", description: "Voir l'état de la session" },
+            { command: "new", description: "Démarrer une nouvelle session" },
+            { command: "stop", description: "Arrêter la réponse en cours" },
+          ],
+          signal,
+        )
+        .catch(() => {});
+    } catch (error) {
+      if (signal.aborted) return;
+      const message = error instanceof Error ? error.message : String(error);
+      for (const rt of routes) {
+        rt.polling = false;
+        rt.lastError = `getMe failed: ${message}`;
+      }
+      console.error("[telegram-bridge] getMe failed:", message);
+      return;
+    }
+
+    let offset = 0;
+    while (!signal.aborted) {
+      try {
+        const updates = await client.getUpdates(offset, 25, signal);
+        for (const update of updates) {
+          offset = Math.max(offset, update.update_id + 1);
+          if (!update.message) continue;
+          await this.handleIncomingMessage(routes, update.message);
+        }
+      } catch (error) {
+        if (signal.aborted) break;
+        const message = error instanceof Error ? error.message : String(error);
+        for (const rt of routes) rt.lastError = message;
+        console.error("[telegram-bridge] polling error:", message);
+        await new Promise((resolve) => setTimeout(resolve, 3000));
+      }
+    }
+
+    for (const rt of routes) rt.polling = false;
+  }
+
+  private computeReplyToMessageId(route: TelegramRoute, msg: TelegramMessage): number | undefined {
+    if (msg.chat.type === "private") {
+      return route.replyToMessageInPrivate ? msg.message_id : undefined;
+    }
+    const replyInGroup = route.replyToMessageInGroup ?? route.requireMentionInGroup;
+    return replyInGroup ? msg.message_id : undefined;
+  }
+
+  private getChatActionTopicId(rt: RouteRuntime): number | undefined {
+    return normalizeChatActionTopicId(rt.route.topicId, rt.isForum);
+  }
+
+  private getOrCreateTopicRuntime(parentRt: RouteRuntime, effectiveRoute: TelegramRoute, isForum: boolean): RouteRuntime {
+    const existing = this.topicRuntimes.get(effectiveRoute.id);
+    if (existing) {
+      existing.route = effectiveRoute;
+      existing.botId = parentRt.botId;
+      existing.botUsername = parentRt.botUsername;
+      existing.isForum = existing.isForum || isForum;
+      existing.polling = parentRt.polling;
+      return existing;
+    }
+    const child: RouteRuntime = {
+      route: effectiveRoute,
+      token: parentRt.token,
+      client: parentRt.client,
+      botId: parentRt.botId,
+      botUsername: parentRt.botUsername,
+      isForum: parentRt.isForum || isForum,
+      polling: parentRt.polling,
+      agentId: effectiveRoute.agentId ?? null,
+      lastUsage: null,
+      lastError: null,
+      recentGroupMessages: [],
+      activeReply: null,
+    };
+    this.topicRuntimes.set(effectiveRoute.id, child);
+    return child;
+  }
+
+  private async handleIncomingMessage(routes: RouteRuntime[], msg: TelegramMessage): Promise<void> {
+    if (msg.from?.is_bot) return;
+
+    const audioAttachment = msg.voice ?? msg.audio ?? msg.video_note;
+
+    // Prefer explicit topicId routes over catch-all perTopicSessions routes for the same chat.
+    const explicitMatches = routes.filter((rt) => rt.route.topicId !== undefined && matchesRouteChat(rt.route, msg));
+    const candidates = explicitMatches.length > 0 ? explicitMatches : routes.filter((rt) => matchesRouteChat(rt.route, msg));
+
+    let matchedAny = false;
+    for (const parentRt of candidates) {
+      matchedAny = true;
+
+      let rt = parentRt;
+      const msgIsForum = Boolean(msg.chat.is_forum || msg.is_topic_message);
+      if (msgIsForum) parentRt.isForum = true;
+      if (parentRt.route.perTopicSessions && parentRt.route.topicId === undefined) {
+        const outboundTopicId = normalizeOutboundTopicId(msg.message_thread_id);
+        const topicCacheKey = `${parentRt.route.id}:${outboundTopicId ?? "general"}`;
+        const discoveredName = extractTopicName(msg);
+        if (discoveredName) this.topicNames.set(topicCacheKey, discoveredName);
+        const effectiveRoute = resolveEffectiveRouteForTopic(parentRt.route, msg, this.topicNames.get(topicCacheKey));
+        if (!effectiveRoute) continue;
+        rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum);
+      }
+
+      const rawText = (msg.text ?? msg.caption ?? "").trim();
+      const canTranscribeAudio = Boolean(audioAttachment && rt.route.transcribeVoice && this.getDictationClient);
+      if (!rawText && !canTranscribeAudio) continue;
+
+      const triggered = shouldTriggerRoute(rt.route, msg, rt.botUsername, rt.botId);
+      if (!triggered) {
+        if (rt.route.groupContextWindow > 0 && msg.chat.type !== "private" && rawText) {
+          rt.recentGroupMessages.push(`${formatSenderName(msg.from)}: ${rawText}`);
+          if (rt.recentGroupMessages.length > rt.route.groupContextWindow) {
+            rt.recentGroupMessages.shift();
+          }
+        }
+        continue;
+      }
+
+      let effectiveText = rawText;
+      if (canTranscribeAudio && audioAttachment && this.getDictationClient) {
+        const replyToMessageId = this.computeReplyToMessageId(rt.route, msg);
+        void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
+        try {
+          const audioBytes = await rt.client.downloadFile(audioAttachment.file_id, this.abortController.signal);
+          const dictationClient = await this.getDictationClient();
+          const transcript = await transcribeAudioViaPaseo(dictationClient, audioBytes, this.abortController.signal);
+          if (!transcript) {
+            if (!effectiveText) {
+              await rt.client
+                .sendMessage(rt.route.chatId, "⚠️ Message vocal vide ou incompréhensible.", {
+                  topicId: rt.route.topicId,
+                  replyToMessageId,
+                })
+                .catch(() => {});
+              continue;
+            }
+          } else {
+            if (rt.route.echoVoiceTranscript) {
+              await rt.client
+                .sendMessage(rt.route.chatId, `🎙️ <i>${escapeHtml(transcript)}</i>`, {
+                  topicId: rt.route.topicId,
+                  replyToMessageId,
+                  rawHtml: true,
+                })
+                .catch(() => {});
+              void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
+            }
+            effectiveText = effectiveText ? `${effectiveText}\n\n[Voice message]\n${transcript}` : `[Voice message]\n${transcript}`;
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : String(error);
+          rt.lastError = `Voice STT failed: ${message}`;
+          await rt.client
+            .sendMessage(rt.route.chatId, `⚠️ Voice transcription failed: ${message}`, {
+              topicId: rt.route.topicId,
+              replyToMessageId,
+            })
+            .catch(() => {});
+          continue;
+        }
+      }
+
+      await this.dispatchTriggeredMessage(rt, msg, effectiveText);
+    }
+
+    if (!matchedAny) {
+      const chatId = String(msg.chat.id);
+      const topicId = msg.message_thread_id ?? null;
+      const key = `${chatId}:${topicId ?? ""}`;
+      this.recentUnmatched.set(key, {
+        chatId,
+        chatType: msg.chat.type,
+        title: msg.chat.title ?? msg.chat.username ?? null,
+        topicId,
+        fromId: msg.from ? String(msg.from.id) : null,
+        fromName: formatSenderName(msg.from),
+        botUsername: routes[0]?.botUsername ?? null,
+        seenAt: new Date().toISOString(),
+      });
+      if (this.recentUnmatched.size > 10) {
+        const oldestKey = this.recentUnmatched.keys().next().value;
+        if (oldestKey !== undefined) this.recentUnmatched.delete(oldestKey);
+      }
+    }
+  }
+
+  private async dispatchTriggeredMessage(rt: RouteRuntime, msg: TelegramMessage, rawText: string): Promise<void> {
+    const cleaned = stripBotMention(rawText, rt.botUsername);
+    const command = cleaned.split(/\s+/)[0]?.toLowerCase().split("@")[0];
+    const replyToMessageId = this.computeReplyToMessageId(rt.route, msg);
+
+    if (command === "/status") {
+      const html = await this.buildStatusHtml(rt);
+      await rt.client.sendMessage(rt.route.chatId, html, {
+        topicId: rt.route.topicId,
+        replyToMessageId,
+        rawHtml: true,
+      });
+      return;
+    }
+
+    if (command === "/stop") {
+      const agentId = await this.resolveOrFindAgentId(rt, false);
+      if (agentId) {
+        await execFileAsync("paseo", ["stop", agentId]).catch(() => {});
+        this.cleanupActiveReply(rt);
+        await rt.client.sendMessage(rt.route.chatId, "⏹ Réponse arrêtée.", {
+          topicId: rt.route.topicId,
+          replyToMessageId,
+        });
+      } else {
+        await rt.client.sendMessage(rt.route.chatId, "Aucune réponse en cours.", {
+          topicId: rt.route.topicId,
+          replyToMessageId,
+        });
+      }
+      return;
+    }
+
+    if (command === "/new") {
+      const paseo = await this.getPaseo();
+      const agentId = await this.resolveOrFindAgentId(rt, false);
+      if (agentId) {
+        await paseo.agents
+          .ref(agentId)
+          .archive()
+          .catch(() => {});
+      }
+      rt.agentId = null;
+      rt.lastUsage = null;
+      this.cleanupActiveReply(rt);
+      await rt.client.sendMessage(rt.route.chatId, "✨ Nouvelle session démarrée.", {
+        topicId: rt.route.topicId,
+        replyToMessageId,
+      });
+      return;
+    }
+
+    const promptParts: string[] = [];
+    if (msg.chat.type !== "private" && rt.recentGroupMessages.length > 0) {
+      promptParts.push(`[Recent group messages]\n${rt.recentGroupMessages.join("\n")}\n\n[Message from ${formatSenderName(msg.from)}]`);
+      rt.recentGroupMessages.length = 0;
+    } else if (msg.chat.type !== "private") {
+      promptParts.push(`[Message from ${formatSenderName(msg.from)}]`);
+    }
+    promptParts.push(cleaned || rawText);
+    const prompt = promptParts.join("\n");
+
+    try {
+      void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
+      const agentId = await this.resolveOrFindAgentId(rt, true);
+      if (!agentId) throw new Error("Failed to resolve or create Paseo agent");
+      await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId);
+      rt.lastError = null;
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      rt.lastError = message;
+      await rt.client
+        .sendMessage(rt.route.chatId, `⚠️ ${message}`, {
+          topicId: rt.route.topicId,
+          replyToMessageId,
+        })
+        .catch(() => {});
+    }
+  }
+
+  private async resolveOrFindAgentId(rt: RouteRuntime, createIfMissing: boolean): Promise<string | null> {
+    const paseo = await this.getPaseo();
+    if (rt.agentId) {
+      const existing = await paseo.agents
+        .ref(rt.agentId)
+        .refresh()
+        .catch(() => null);
+      if (existing && !existing.agent.archivedAt) {
+        return rt.agentId;
+      }
+      rt.agentId = null;
+    }
+
+    const list = await paseo.agents.list({ page: { limit: 50 } }).catch(() => null);
+    if (list) {
+      const found = list.entries.find(
+        (entry) => !entry.agent.archivedAt && entry.agent.metadata?.[TELEGRAM_ROUTE_METADATA_KEY] === rt.route.id,
+      );
+      if (found) {
+        rt.agentId = found.agent.id;
+        if (rt.route.muteChime && found.agent.metadata?.[AGENT_CHIME_MUTE_METADATA_KEY] !== true) {
+          await paseo.agents
+            .ref(found.agent.id)
+            .setMetadata({ [AGENT_CHIME_MUTE_METADATA_KEY]: true })
+            .catch(() => {});
+        }
+        return rt.agentId;
+      }
+    }
+
+    if (!createIfMissing) return null;
+
+    const profiles = rt.route.profileId ? ((await paseo.config.get()).config.agentProfiles ?? []) : [];
+    const resolved = resolveRouteAgentConfig(rt.route, profiles);
+
+    const workspace = await paseo.workspaces.open(rt.route.workspaceCwd);
+    const handle = await workspace.agents.create({
+      config: {
+        provider: resolved.provider,
+        ...(resolved.modeId ? { modeId: resolved.modeId } : {}),
+        ...(resolved.thinkingOptionId ? { thinkingOptionId: resolved.thinkingOptionId } : {}),
+        ...(resolved.systemPrompt ? { systemPrompt: resolved.systemPrompt } : {}),
+      },
+      title: resolved.title,
+      metadata: {
+        ...rt.route.agentMetadata,
+        [TELEGRAM_ROUTE_METADATA_KEY]: rt.route.id,
+        ...(rt.route.muteChime ? { [AGENT_CHIME_MUTE_METADATA_KEY]: true } : {}),
+      },
+    });
+
+    rt.agentId = handle.id;
+    return handle.id;
+  }
+
+  private async startTurnAndStream(rt: RouteRuntime, agentId: string, prompt: string, replyToMessageId?: number): Promise<void> {
+    const paseo = await this.getPaseo();
+    const agent = paseo.agents.ref(agentId);
+
+    // If a turn is already active on this route, steer/queue into the live session without tearing down the stream.
+    if (rt.activeReply && !rt.activeReply.finished) {
+      await agent.send(prompt, { activeTurnBehavior: rt.route.activeTurnBehavior });
+      return;
+    }
+
+    this.cleanupActiveReply(rt);
+
+    const typingTopicId = this.getChatActionTopicId(rt);
+    const shouldKeepTyping = (state: ActiveTurnReply) =>
+      !state.finished && (state.draftMessageId === null || state.partialText.length === 0 || state.activeTool !== null);
+
+    const replyState: ActiveTurnReply = {
+      agentId,
+      replyToMessageId,
+      draftMessageId: null,
+      partialText: "",
+      hadToolBreak: false,
+      activeTool: null,
+      thinkingShown: false,
+      lastEditAt: 0,
+      lastRenderedText: "",
+      typingTimer: setInterval(() => {
+        if (shouldKeepTyping(replyState)) {
+          void rt.client.sendChatAction(rt.route.chatId, "typing", typingTopicId).catch(() => {});
+        }
+      }, 4000),
+      thinkingTimer: null,
+      flushTimer: null,
+      unsubscribeTimeline: () => {},
+      finished: false,
+    };
+    void rt.client.sendChatAction(rt.route.chatId, "typing", typingTopicId).catch(() => {});
+    rt.activeReply = replyState;
+
+    const schedulePreviewFlush = () => {
+      if (!rt.route.partialUpdates || replyState.finished) return;
+      const elapsed = Date.now() - replyState.lastEditAt;
+      const delay = Math.max(0, rt.route.editThrottleMs - elapsed);
+      if (replyState.flushTimer) return;
+      replyState.flushTimer = setTimeout(() => {
+        replyState.flushTimer = null;
+        void this.flushPreview(rt, replyState);
+      }, delay);
+    };
+
+    const subscription = agent.timeline.subscribe((event) => {
+      if (replyState.finished) return;
+      const inner = event.event;
+
+      if (inner.type === "timeline") {
+        const hadTool = replyState.activeTool !== null;
+        const shouldFlushNow = this.applyTimelineItem(replyState, inner.item, () => {
+          replyState.thinkingShown = true;
+          schedulePreviewFlush();
+        });
+        if (!hadTool && replyState.activeTool !== null && replyState.partialText.length > 0 && !replyState.finished) {
+          void rt.client.sendChatAction(rt.route.chatId, "typing", typingTopicId).catch(() => {});
+        }
+        if (shouldFlushNow) {
+          schedulePreviewFlush();
+        }
+        return;
+      }
+
+      if (inner.type === "turn_completed") {
+        if ("usage" in inner && inner.usage) {
+          rt.lastUsage = inner.usage as AgentUsage;
+        }
+        void this.finalizeReply(rt, replyState, null);
+        return;
+      }
+
+      if (inner.type === "turn_failed") {
+        void this.finalizeReply(rt, replyState, `⚠️ ${inner.error}`);
+        return;
+      }
+
+      if (inner.type === "turn_canceled") {
+        void this.finalizeReply(rt, replyState, null);
+      }
+    });
+
+    replyState.unsubscribeTimeline = subscription;
+    await subscription.ready;
+    await agent.send(prompt, { activeTurnBehavior: rt.route.activeTurnBehavior });
+  }
+
+  private applyTimelineItem(state: ActiveTurnReply, item: AgentTimelineItem, onLongThinking: () => void): boolean {
+    if (item.type === "assistant_message") {
+      if (state.thinkingTimer) {
+        clearTimeout(state.thinkingTimer);
+        state.thinkingTimer = null;
+      }
+      state.thinkingShown = false;
+      state.partialText = appendAssistantChunk(state.partialText, item.text, state.hadToolBreak);
+      state.hadToolBreak = false;
+      state.activeTool = null;
+      return true;
+    }
+    if (item.type === "tool_call") {
+      if (state.thinkingTimer) {
+        clearTimeout(state.thinkingTimer);
+        state.thinkingTimer = null;
+      }
+      state.thinkingShown = false;
+      if (state.partialText.length > 0) {
+        state.hadToolBreak = true;
+      }
+      if (item.status === "running") {
+        state.activeTool = item.name;
+        return true;
+      }
+      state.activeTool = null;
+      return state.partialText.length > 0;
+    }
+    if (item.type === "reasoning" && state.partialText.length === 0 && !state.activeTool && !state.thinkingShown && !state.thinkingTimer) {
+      // Only show the thinking indicator if reasoning runs for more than 2s before any text or tool call.
+      state.thinkingTimer = setTimeout(() => {
+        state.thinkingTimer = null;
+        if (!state.finished && state.partialText.length === 0 && !state.activeTool) {
+          onLongThinking();
+        }
+      }, 2000);
+    }
+    return false;
+  }
+
+  private async flushPreview(rt: RouteRuntime, state: ActiveTurnReply): Promise<void> {
+    if (state.finished) return;
+    const preview = formatProgressPreview({
+      partialText: state.partialText,
+      activeTool: state.activeTool,
+      thinking: state.thinkingShown,
+    });
+    if (!preview || preview === state.lastRenderedText) return;
+
+    state.lastEditAt = Date.now();
+    state.lastRenderedText = preview;
+
+    try {
+      if (state.draftMessageId === null) {
+        const sent = await rt.client.sendMessage(rt.route.chatId, preview, {
+          topicId: rt.route.topicId,
+          replyToMessageId: state.replyToMessageId,
+          html: false,
+        });
+        state.draftMessageId = sent.message_id;
+        if (!state.finished && (state.partialText.length === 0 || state.activeTool !== null)) {
+          void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
+        }
+      } else {
+        await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, preview, { html: false });
+      }
+    } catch {
+      // Best-effort partial preview; final message will still be delivered cleanly.
+    }
+  }
+
+  private async finalizeReply(rt: RouteRuntime, state: ActiveTurnReply, errorText: string | null): Promise<void> {
+    if (state.finished) return;
+    state.finished = true;
+    clearInterval(state.typingTimer);
+    if (state.thinkingTimer) {
+      clearTimeout(state.thinkingTimer);
+      state.thinkingTimer = null;
+    }
+    if (state.flushTimer) {
+      clearTimeout(state.flushTimer);
+      state.flushTimer = null;
+    }
+    state.unsubscribeTimeline();
+    if (rt.activeReply === state) {
+      rt.activeReply = null;
+    }
+
+    let authoritativeText = state.partialText.trim();
+    if (!errorText) {
+      try {
+        const paseo = await this.getPaseo();
+        const tl = await paseo.agents.ref(state.agentId).timeline.refetch({ limit: 30 });
+        const extracted = extractLatestTurnReply(tl.entries.map((entry) => entry.item));
+        if (extracted.length > 0) {
+          authoritativeText = extracted;
+        }
+      } catch {
+        // Fall back to accumulated streaming text if refetch fails.
+      }
+    }
+
+    const finalBody = errorText ?? authoritativeText;
+    if (!finalBody) return;
+
+    const chunks = splitTelegramChunks(finalBody, 4000);
+    for (let i = 0; i < chunks.length; i++) {
+      const chunk = chunks[i];
+      if (i === 0 && state.draftMessageId !== null) {
+        await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, chunk, { html: true }).catch(async () => {
+          await rt.client.sendMessage(rt.route.chatId, chunk, {
+            topicId: rt.route.topicId,
+            replyToMessageId: state.replyToMessageId,
+            html: true,
+          });
+        });
+      } else {
+        await rt.client.sendMessage(rt.route.chatId, chunk, {
+          topicId: rt.route.topicId,
+          replyToMessageId: i === 0 ? state.replyToMessageId : undefined,
+          html: true,
+        });
+      }
+    }
+  }
+
+  private async buildStatusHtml(rt: RouteRuntime): Promise<string> {
+    const paseo = await this.getPaseo();
+    const agentId = await this.resolveOrFindAgentId(rt, false);
+    const info = agentId
+      ? await paseo.agents
+          .ref(agentId)
+          .refresh()
+          .catch(() => null)
+      : null;
+
+    const agent = info?.agent ?? null;
+    const provider = agent?.runtimeInfo?.provider ?? agent?.provider ?? rt.route.provider?.split("/")[0] ?? rt.route.profileId ?? "paseo";
+    const model =
+      agent?.runtimeInfo?.model ??
+      agent?.model ??
+      (rt.route.provider?.includes("/") ? rt.route.provider.split("/").slice(1).join("/") : null);
+    const thinking =
+      agent?.runtimeInfo?.thinkingOptionId ??
+      agent?.effectiveThinkingOptionId ??
+      agent?.thinkingOptionId ??
+      rt.route.thinkingOptionId ??
+      null;
+    const sandboxRule = typeof agent?.metadata?.["agent-sandbox.rule"] === "string" ? agent.metadata["agent-sandbox.rule"] : null;
+
+    let contextUsedTokens: number | null = rt.lastUsage?.contextWindowUsedTokens ?? rt.lastUsage?.inputTokens ?? null;
+    let contextMaxTokens: number | null = rt.lastUsage?.contextWindowMaxTokens ?? null;
+
+    // After a plugin reload, recover the last turn's input token count from the timeline if available.
+    if (agentId && contextUsedTokens === null) {
+      const tl = await paseo.agents
+        .ref(agentId)
+        .timeline.refetch({ direction: "tail", limit: 20 })
+        .catch(() => null);
+      if (tl) {
+        for (let i = tl.entries.length - 1; i >= 0; i--) {
+          const item = tl.entries[i].item as Record<string, unknown>;
+          if (item.type === "plugin" && item.kind === "token-rate" && item.data && typeof item.data === "object") {
+            const data = item.data as Record<string, unknown>;
+            if (typeof data.inputTokens === "number" && data.inputTokens > 0) {
+              contextUsedTokens = data.inputTokens;
+              break;
+            }
+          }
+        }
+      }
+    }
+
+    // Look up the model's context window max if not already reported by usage events.
+    if (contextUsedTokens !== null && contextMaxTokens === null && model) {
+      const catalog = await paseo.providers.listModels(provider).catch(() => null);
+      const entry = catalog?.models?.find((m) => m.id === model);
+      if (entry && typeof entry.contextWindowMaxTokens === "number" && entry.contextWindowMaxTokens > 0) {
+        contextMaxTokens = entry.contextWindowMaxTokens;
+      } else {
+        contextMaxTokens = inferContextWindowMaxTokens(model);
+      }
+    }
+
+    // Gather 5h + weekly consumed quota windows for the active provider/model.
+    let quotas: StatusQuotaWindow[] = [];
+    const usageResult = await paseo.providers.listUsage().catch(() => null);
+    const providerReports = (usageResult as { providers?: unknown[] } | null)?.providers ?? [];
+    for (const rawReport of providerReports) {
+      if (!rawReport || typeof rawReport !== "object") continue;
+      const report = rawReport as { providerId?: string; windows?: RawProviderQuotaWindow[] };
+      if (report.providerId !== provider || !Array.isArray(report.windows)) continue;
+      quotas = selectQuotaWindows(report.windows, provider, model);
+      break;
+    }
+
+    return formatStatusMessage({
+      title: agent?.title ?? rt.route.agentTitle ?? rt.route.id,
+      status: agent?.status ?? null,
+      provider,
+      model,
+      thinking,
+      cwd: agent?.cwd ?? rt.route.workspaceCwd,
+      homeDir: homedir(),
+      sandboxRule,
+      contextUsedTokens,
+      contextMaxTokens,
+      pendingPermissions: Array.isArray(agent?.pendingPermissions) ? agent.pendingPermissions.length : 0,
+      quotas,
+    });
+  }
+
+  private cleanupActiveReply(rt: RouteRuntime): void {
+    const active = rt.activeReply;
+    if (!active) return;
+    active.finished = true;
+    clearInterval(active.typingTimer);
+    if (active.thinkingTimer) clearTimeout(active.thinkingTimer);
+    if (active.flushTimer) clearTimeout(active.flushTimer);
+    active.unsubscribeTimeline();
+    rt.activeReply = null;
+  }
+}
