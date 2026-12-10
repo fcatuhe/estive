@@ -78,24 +78,27 @@ export function diffJson(current: JsonObject, next: JsonObject, prefix = ""): Co
 export function buildPaseoOverlay(
   sharedConfig: JsonObject,
   options: {
-    estivePluginPath: string;
+    estivePluginPath?: string;
     existing?: JsonObject;
     tailscale?: TailscaleEndpoint;
-  },
+  } = {},
 ): JsonObject {
   const existingPlugins = isPlainObject(options.existing?.plugins) ? options.existing.plugins : undefined;
   const existingEstive = existingPlugins && isPlainObject(existingPlugins.estive) ? existingPlugins.estive : undefined;
-  const enabled = typeof existingEstive?.enabled === "boolean" ? existingEstive.enabled : true;
 
-  let overlay = deepMerge(sharedConfig, {
-    plugins: {
-      estive: {
-        source: "directory",
-        path: options.estivePluginPath,
-        enabled,
+  let overlay = structuredClone(sharedConfig);
+
+  if (options.estivePluginPath && !existingEstive) {
+    overlay = deepMerge(overlay, {
+      plugins: {
+        estive: {
+          source: "directory",
+          path: options.estivePluginPath,
+          enabled: true,
+        },
       },
-    },
-  });
+    });
+  }
 
   if (options.tailscale) {
     const port = options.tailscale.port ?? 6767;

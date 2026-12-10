@@ -16,7 +16,7 @@ type TargetName = "pi" | "paseo";
 
 function usage(): never {
   console.error(
-    "usage: estive-config <diff|apply> [--dry-run] [--exit-code] [--tailscale] [--only <pi|paseo>] [--repo <dir>] [--pi-dir <dir>] [--paseo-dir <dir>]",
+    "usage: estive-config <diff|apply> [--dry-run] [--exit-code] [--tailscale] [--local-plugin] [--only <pi|paseo>] [--repo <dir>] [--pi-dir <dir>] [--paseo-dir <dir>]",
   );
   process.exit(2);
 }
@@ -28,6 +28,7 @@ if (!command || !["diff", "apply"].includes(command)) usage();
 let dryRun = command === "diff";
 let exitCode = false;
 let withTailscale = false;
+let localPlugin = false;
 let only: TargetName | undefined;
 let repoRoot = DEFAULT_REPO_ROOT;
 let piDir = defaultPiDir();
@@ -38,6 +39,7 @@ for (let i = 0; i < args.length; i++) {
   if (arg === "--dry-run") dryRun = true;
   else if (arg === "--exit-code") exitCode = true;
   else if (arg === "--tailscale") withTailscale = true;
+  else if (arg === "--local-plugin") localPlugin = true;
   else if (arg === "--only" && (args[i + 1] === "pi" || args[i + 1] === "paseo")) only = args[++i] as TargetName;
   else if (arg === "--repo" && args[i + 1]) repoRoot = resolve(args[++i]);
   else if (arg === "--pi-dir" && args[i + 1]) piDir = resolve(args[++i]);
@@ -79,7 +81,7 @@ try {
       }
       const shared = readJsonObject(join(repoRoot, "config", "paseo", "config.json"));
       const overlay = buildPaseoOverlay(shared, {
-        estivePluginPath: resolve(repoRoot, "paseo", "plugins", "estive"),
+        estivePluginPath: localPlugin ? resolve(repoRoot, "paseo", "plugins", "estive") : undefined,
         existing,
         tailscale,
       });

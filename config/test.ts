@@ -46,19 +46,28 @@ describe("deepMerge", () => {
 });
 
 describe("buildPaseoOverlay", () => {
-  it("resolves estive plugin path dynamically and preserves disabled state", () => {
+  it("preserves an existing plugins.estive entry (such as a GitHub managed install)", () => {
     const overlay = buildPaseoOverlay(
       { version: 1, pluginsEnabled: true },
       {
         estivePluginPath: "/custom/estive/paseo/plugins/estive",
-        existing: { plugins: { estive: { enabled: false } } },
+        existing: {
+          plugins: {
+            estive: { source: "directory", path: "/home/user/.paseo/plugins/estive/uuid/checkout/paseo/plugins/estive", enabled: true },
+          },
+        },
       },
     );
+    assert.equal(overlay.plugins, undefined);
+  });
+
+  it("seeds local estive plugin path only when requested and not yet configured", () => {
+    const overlay = buildPaseoOverlay({ version: 1, pluginsEnabled: true }, { estivePluginPath: "/custom/estive/paseo/plugins/estive" });
     assert.deepEqual(overlay.plugins, {
       estive: {
         source: "directory",
         path: "/custom/estive/paseo/plugins/estive",
-        enabled: false,
+        enabled: true,
       },
     });
   });
@@ -67,7 +76,6 @@ describe("buildPaseoOverlay", () => {
     const overlay = buildPaseoOverlay(
       { version: 1, daemon: { relay: { enabled: false } } },
       {
-        estivePluginPath: "/repo/paseo/plugins/estive",
         tailscale: { ipv4: "100.64.0.42", dnsName: "box.example.ts.net" },
       },
     );

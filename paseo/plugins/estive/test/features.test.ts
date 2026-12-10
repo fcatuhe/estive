@@ -1,6 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createFeatureController, DEFAULT_ESTIVE_FEATURES, estiveFeaturesSchema } from "../shared/features.ts";
+import {
+  createFeatureController,
+  DEFAULT_ESTIVE_FEATURES,
+  ESTIVE_FEATURE_GROUPS,
+  ESTIVE_FEATURE_ITEMS,
+  estiveFeaturesSchema,
+} from "../shared/features.ts";
 
 test("Estive UI features default to enabled and host opt-in features default to disabled", () => {
   assert.deepEqual(estiveFeaturesSchema.parse({}), {
@@ -44,4 +50,22 @@ test("feature controller starts, stops, and restarts modules idempotently and cl
   controller.apply(DEFAULT_ESTIVE_FEATURES);
   assert.deepEqual(events, ["start:theme", "start:scroll", "stop:theme", "start:theme", "stop:scroll", "stop:theme"]);
   assert.deepEqual(controller.activeKeys, []);
+});
+
+test("every Estive feature belongs to one of the General, Desktop, or VPS settings groups", () => {
+  const schemaKeys = Object.keys(estiveFeaturesSchema.shape).sort();
+  const itemKeys = ESTIVE_FEATURE_ITEMS.map((item) => item.key).sort();
+  assert.deepEqual(itemKeys, schemaKeys);
+
+  assert.deepEqual(
+    ESTIVE_FEATURE_GROUPS.map((group) => [
+      group.id,
+      ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => item.key),
+    ]),
+    [
+      ["general", ["tokenRate", "usagePace", "agentChime", "pageScroll"]],
+      ["desktop", ["omarchyTheme"]],
+      ["vps", ["hostMonitor", "agentSandbox", "telegramBridge"]],
+    ],
+  );
 });

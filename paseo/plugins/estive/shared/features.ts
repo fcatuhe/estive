@@ -30,48 +30,68 @@ export const estiveFeatureEvents = defineSubscription({
   event: estiveFeaturesSchema,
 });
 
+export type EstiveFeatureGroup = "general" | "desktop" | "vps";
+
+export const ESTIVE_FEATURE_GROUPS: readonly {
+  id: EstiveFeatureGroup;
+  title: string;
+}[] = [
+  { id: "general", title: "General" },
+  { id: "desktop", title: "Desktop" },
+  { id: "vps", title: "VPS" },
+];
+
 export const ESTIVE_FEATURE_ITEMS: readonly {
   key: EstiveFeatureKey;
+  group: EstiveFeatureGroup;
   label: string;
   hint: string;
 }[] = [
   {
-    key: "omarchyTheme",
-    label: "Omarchy theme",
-    hint: "Follows the active Omarchy desktop theme live with readable contrast",
-  },
-  {
     key: "tokenRate",
+    group: "general",
     label: "Token rate",
     hint: "Live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries",
   },
   {
     key: "usagePace",
+    group: "general",
     label: "Usage pace",
     hint: "Sidebar usage panel with pace markers showing whether each limit lasts until reset",
   },
   {
     key: "agentChime",
+    group: "general",
     label: "Agent chime",
     hint: "Short chimes when a foreground agent finishes a turn or requests permission",
   },
   {
     key: "pageScroll",
+    group: "general",
     label: "Page scroll",
     hint: "Page Up and Page Down scroll the agent chat even while the message box has focus",
   },
   {
+    key: "omarchyTheme",
+    group: "desktop",
+    label: "Omarchy theme",
+    hint: "Follows the active Omarchy desktop theme live with readable contrast",
+  },
+  {
     key: "hostMonitor",
+    group: "vps",
     label: "Host monitor",
     hint: "Sidebar CPU, RAM, disk, and daemon latency monitor with live popover history",
   },
   {
     key: "agentSandbox",
+    group: "vps",
     label: "Agent sandbox",
     hint: "Isolate matching Linux agents and terminals with bubblewrap, pasta loopback isolation, and a filtered Secret Service proxy",
   },
   {
     key: "telegramBridge",
+    group: "vps",
     label: "Telegram bridge",
     hint: "Bridge Telegram DMs, groups, and Forum topics to persistent Paseo agents over long polling with voice STT",
   },
