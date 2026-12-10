@@ -1,7 +1,5 @@
 {
-  "packages": [
-    "~/fcode/estive"
-  ],
+  "packages": ["~/fcode/estive"],
   "defaultProvider": "anthropic",
   "defaultModel": "claude-opus-5-5",
   "defaultThinkingLevel": "high",

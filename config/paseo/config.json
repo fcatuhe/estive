@@ -17,9 +17,7 @@
         "id": "pi",
         "name": "Pi",
         "command": "pi",
-        "args": [
-          "{{{prompt}}}"
-        ],
+        "args": ["{{{prompt}}}"],
         "icon": "pi"
       }
     ],
@@ -50,10 +48,7 @@
         "enabled": false
       },
       "antigravity": {
-        "shownModels": [
-          "gemini-4-neon",
-          "gemini-pro-orchestrator-neon"
-        ],
+        "shownModels": ["gemini-4-neon", "gemini-pro-orchestrator-neon"],
         "enabled": true
       },
       "opencode": {
@@ -69,12 +64,7 @@
         "enabled": false
       },
       "pi": {
-        "shownModels": [
-          "anthropic/claude-haiku-5-5",
-          "anthropic/claude-opus-5-5",
-          "anthropic/claude-sonnet-5-5",
-          "openai/gpt-6.2-sol"
-        ]
+        "shownModels": ["anthropic/claude-haiku-5-5", "anthropic/claude-opus-5-5", "anthropic/claude-sonnet-5-5", "openai/gpt-6.2-sol"]
       }
     },
     "resumeOnStartup": true,

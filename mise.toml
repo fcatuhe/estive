@@ -8,23 +8,29 @@ experimental = true
 # Antigravity
 "~/.gemini/config/skills.json" = { source = "config/antigravity/skills.json" }
 
-# Pi
-"~/.pi/agent/settings.json" = { source = "config/pi/settings.json" }
+# Pi (settings.json is merged by setup:config to preserve host state like deviceId and theme)
 "~/.pi/agent/model-shortcuts/config.json" = { source = "config/pi/model-shortcuts/config.json" }
 "~/.pi/agent/pi-codex-subagents/config.json" = { source = "config/pi/pi-codex-subagents/config.json" }
 "~/.pi/agent/pi-codex-subagents/agents/rails-review.md" = { source = "config/pi/pi-codex-subagents/agents/rails-review.md" }
 "~/.pi/agent/policy-byline/config.json" = { source = "config/pi/policy-byline/config.json" }
-
-# Paseo
-"~/.paseo/config.json" = { source = "config/paseo/config.json" }
 
 # Run by mise bootstrap, once the dotfiles are in place
 [tasks.bootstrap]
 depends = ["setup:*"]
 
 [tasks."setup:npm"]
-description = "Install npm dependencies for Pi extensions"
-run = "npm install --no-audit --no-fund"
+description = "Install npm dependencies for Pi extensions and Paseo plugins"
+run = """
+npm install --no-audit --no-fund
+for plugin in paseo/plugins/*/; do
+  [ -f "$plugin/package.json" ] || continue
+  (cd "$plugin" && npm install --no-audit --no-fund)
+done
+"""
+
+[tasks."setup:config"]
+description = "Merge shared Pi and Paseo defaults into local host configs without overwriting host-specific keys"
+run = "node config/cli.ts apply"
 
 [tasks."setup:pi-token-refresher"]
 description = "Link and enable pi-token-refresher.timer on Linux hosts with systemd"
@@ -36,6 +42,18 @@ if command -v systemctl >/dev/null 2>&1 && systemctl --user status >/dev/null 2>
   systemctl --user enable --now pi-token-refresher.timer
 fi
 """
+
+[tasks."config:diff"]
+description = "Show what estive would merge into local Pi and Paseo configs"
+run = "node config/cli.ts diff"
+
+[tasks."config:apply"]
+description = "Merge shared Pi and Paseo defaults into local host configs"
+run = "node config/cli.ts apply"
+
+[tasks."paseo:tailscale"]
+description = "Configure local Paseo daemon.listen and daemon.hostnames from the host's live Tailscale IP and MagicDNS name"
+run = "node config/cli.ts apply --only paseo --tailscale"
 
 [tasks."paseo:shortcuts:diff"]
 description = "Show the diff between Paseo's live keyboard shortcut overrides and config/paseo/shortcuts.json"

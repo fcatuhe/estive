@@ -14,8 +14,11 @@ mise bootstrap
 To replace existing files in `$HOME` on first apply, pass `--force-dotfiles`. Afterwards:
 
 ```bash
-mise -C ~/fcode/estive dot status   # check what is out of sync
-mise -C ~/fcode/estive dot apply    # re-apply symlinks
+mise -C ~/fcode/estive dot status      # check which symlinks are out of sync
+mise -C ~/fcode/estive dot apply       # re-apply symlinks
+mise -C ~/fcode/estive run config:diff # inspect Pi and Paseo config changes
+mise -C ~/fcode/estive run config:apply
+mise -C ~/fcode/estive run paseo:tailscale # optional: set local Paseo listen/hostnames from live tailscale
 ```
 
 ## Layout
@@ -24,8 +27,8 @@ mise -C ~/fcode/estive dot apply    # re-apply symlinks
 | --- | --- | --- |
 | [`skills/`](./skills/) | `~/.agents/skills/*` (`symlink-each`) | Shared skills for Antigravity, Pi, Codex, and other agents; preserves Paseo's own `paseo*` skills in `~/.agents/skills`. |
 | [`config/antigravity/skills.json`](./config/antigravity/skills.json) | `~/.gemini/config/skills.json` | Points Antigravity at `~/.agents/skills`. |
-| [`config/pi/`](./config/pi/) | `~/.pi/agent/*` | Pi settings (loading `~/fcode/estive` as a local package), model shortcuts, subagents config, and byline config. |
-| [`config/paseo/config.json`](./config/paseo/config.json) | `~/.paseo/config.json` | Paseo daemon, provider, profile, and plugin settings. |
+| [`config/pi/`](./config/pi/) | `~/.pi/agent/*` | Shared Pi defaults (merged into `~/.pi/agent/settings.json` to preserve host state like `deviceId` and `theme`), plus symlinked model shortcuts, subagents config, and byline config. |
+| [`config/paseo/config.json`](./config/paseo/config.json) | `~/.paseo/config.json` (merged by `config:apply`) | Shared Paseo daemon, provider, profile, and feature defaults; preserves host-local `daemon.listen`, `daemon.hostnames`, and extra plugins, while pointing `plugins.estive` at this checkout. |
 | [`config/paseo/shortcuts.json`](./config/paseo/shortcuts.json) | Paseo Local Storage (`mise run paseo:shortcuts:*`) | Paseo desktop keyboard shortcut overrides, diffed, dumped, and applied via [`paseo/shortcuts/`](./paseo/shortcuts/). |
 | [`extensions/`](./extensions/) | Loaded by Pi via `package.json` | House policies, footer/UI helpers, model shortcuts, subscription auth/search, and session helpers. |
 | [`prompts/`](./prompts/) | Loaded by Pi via `package.json` | Slash prompts (`/land`, `/rails-review`). |
