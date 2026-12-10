@@ -260,6 +260,29 @@ export function shouldTriggerRoute(
   return false;
 }
 
+export interface FormatInboundPromptInput {
+  isPrivate: boolean;
+  singleAllowedUser: boolean;
+  senderName: string;
+  text: string;
+  recentGroupMessages?: readonly string[];
+}
+
+export function formatInboundPrompt({
+  isPrivate,
+  singleAllowedUser,
+  senderName,
+  text,
+  recentGroupMessages = [],
+}: FormatInboundPromptInput): string {
+  if (isPrivate) return text;
+  const line = singleAllowedUser ? text : `${senderName}: ${text}`;
+  if (recentGroupMessages.length > 0) {
+    return `${recentGroupMessages.join("\n")}\n${line}`;
+  }
+  return line;
+}
+
 export interface ProgressPreviewState {
   partialText: string;
   activeTool: string | null;

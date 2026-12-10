@@ -9,6 +9,7 @@ import {
 } from "../server/telegram-bridge/bridge.ts";
 import {
   extractTopicName,
+  formatInboundPrompt,
   formatProgressPreview,
   formatStatusMessage,
   isSenderAllowed,
@@ -539,5 +540,23 @@ describe("telegram-bridge", () => {
     });
     assert.equal(resolveTelegramRoute(hibernating).idleCloseMinutes, 0);
     assert.equal(hibernating.topicOverrides?.["42"]?.idleCloseMinutes, 60);
+
+    // Compact group prompt: no prefix in DM or single-user group, "@user: text" in multi-user group
+    assert.equal(formatInboundPrompt({ isPrivate: true, singleAllowedUser: false, senderName: "@fcatuhe", text: "Salut" }), "Salut");
+    assert.equal(formatInboundPrompt({ isPrivate: false, singleAllowedUser: true, senderName: "@fcatuhe", text: "Azade ?" }), "Azade ?");
+    assert.equal(
+      formatInboundPrompt({ isPrivate: false, singleAllowedUser: false, senderName: "@fcatuhe", text: "Azade ?" }),
+      "@fcatuhe: Azade ?",
+    );
+    assert.equal(
+      formatInboundPrompt({
+        isPrivate: false,
+        singleAllowedUser: false,
+        senderName: "@fcatuhe",
+        text: "On fait quoi ?",
+        recentGroupMessages: ["@raph: J'ai un bug"],
+      }),
+      "@raph: J'ai un bug\n@fcatuhe: On fait quoi ?",
+    );
   });
 });

@@ -87,6 +87,7 @@ export function extractLatestTurnReply(items: readonly AgentTimelineItem[], incl
 import {
   escapeHtml,
   extractTopicName,
+  formatInboundPrompt,
   formatProgressPreview,
   formatSenderName,
   formatStatusMessage,
@@ -501,7 +502,8 @@ export class TelegramBridgeManager {
       const triggered = shouldTriggerRoute(rt.route, msg, rt.botUsername, rt.botId);
       if (!triggered) {
         if (rt.route.groupContextWindow > 0 && msg.chat.type !== "private" && rawText) {
-          rt.recentGroupMessages.push(`${formatSenderName(msg.from)}: ${rawText}`);
+          const entry = rt.route.allowedUserIds.length === 1 ? rawText : `${formatSenderName(msg.from)}: ${rawText}`;
+          rt.recentGroupMessages.push(entry);
           if (rt.recentGroupMessages.length > rt.route.groupContextWindow) {
             rt.recentGroupMessages.shift();
           }
@@ -652,15 +654,17 @@ export class TelegramBridgeManager {
       return;
     }
 
-    const promptParts: string[] = [];
-    if (msg.chat.type !== "private" && rt.recentGroupMessages.length > 0) {
-      promptParts.push(`[Recent group messages]\n${rt.recentGroupMessages.join("\n")}\n\n[Message from ${formatSenderName(msg.from)}]`);
+    const buffered = msg.chat.type !== "private" && rt.recentGroupMessages.length > 0 ? [...rt.recentGroupMessages] : [];
+    if (buffered.length > 0) {
       rt.recentGroupMessages.length = 0;
-    } else if (msg.chat.type !== "private") {
-      promptParts.push(`[Message from ${formatSenderName(msg.from)}]`);
     }
-    promptParts.push(cleaned || rawText);
-    const prompt = promptParts.join("\n");
+    const prompt = formatInboundPrompt({
+      isPrivate: msg.chat.type === "private",
+      singleAllowedUser: rt.route.allowedUserIds.length === 1,
+      senderName: formatSenderName(msg.from),
+      text: cleaned || rawText,
+      recentGroupMessages: buffered,
+    });
 
     try {
       this.clearIdleCloseTimer(rt);
