@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { CHIME_MIME_TYPE, CHIMES } from "../client/agent-chime/chimes.ts";
 import { chimeSource, createChimePlayer } from "../client/agent-chime/player.ts";
-import { createAgentChimeTracker } from "../client/agent-chime/tracker.ts";
+import { CHIME_MUTE_METADATA_KEY, createAgentChimeTracker } from "../client/agent-chime/tracker.ts";
 
 test("plays done when a foreground agent finishes or fails, and ignores initial state, mark-unread, background, and internal agents", () => {
   const tracker = createAgentChimeTracker();
@@ -25,6 +25,27 @@ test("plays done when a foreground agent finishes or fails, and ignores initial 
   );
   assert.equal(tracker.onUpsert({ id: "int", status: "running", internal: true }), null);
   assert.equal(tracker.onUpsert({ id: "int", status: "idle", internal: true, requiresAttention: true, attentionReason: "finished" }), null);
+
+  assert.equal(tracker.onUpsert({ id: "tg", status: "running", metadata: { [CHIME_MUTE_METADATA_KEY]: true } }), null);
+  assert.equal(
+    tracker.onUpsert({
+      id: "tg",
+      status: "idle",
+      metadata: { [CHIME_MUTE_METADATA_KEY]: true },
+      requiresAttention: true,
+      attentionReason: "finished",
+    }),
+    null,
+  );
+  assert.equal(
+    tracker.onUpsert({
+      id: "tg",
+      status: "running",
+      metadata: { [CHIME_MUTE_METADATA_KEY]: true },
+      pendingPermissions: [{ id: "p-tg" }],
+    }),
+    null,
+  );
 });
 
 test("plays request when a foreground agent gets a new pending permission and seeds already-running agents", () => {

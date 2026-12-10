@@ -1,3 +1,5 @@
+export const CHIME_MUTE_METADATA_KEY = "agent-chime.mute";
+
 export type ChimeKind = "done" | "request";
 
 export type TrackedAgent = {
@@ -5,6 +7,7 @@ export type TrackedAgent = {
   status: string;
   background?: boolean;
   internal?: boolean;
+  metadata?: Readonly<Record<string, unknown>> | null;
   requiresAttention?: boolean;
   attentionReason?: "finished" | "error" | "permission" | null;
   pendingPermissions?: readonly { id: string }[];
@@ -14,6 +17,10 @@ type Snapshot = {
   status: string;
   permissionIds: Set<string>;
 };
+
+function isSilentAgent(agent: TrackedAgent): boolean {
+  return Boolean(agent.background || agent.internal || agent.metadata?.[CHIME_MUTE_METADATA_KEY] === true);
+}
 
 function toSnapshot(agent: TrackedAgent): Snapshot {
   return {
@@ -28,13 +35,13 @@ export function createAgentChimeTracker() {
   return {
     seed(agents: readonly TrackedAgent[]): void {
       for (const agent of agents) {
-        if (agent.background || agent.internal || states.has(agent.id)) continue;
+        if (isSilentAgent(agent) || states.has(agent.id)) continue;
         states.set(agent.id, toSnapshot(agent));
       }
     },
 
     onUpsert(agent: TrackedAgent): ChimeKind | null {
-      if (agent.background || agent.internal) {
+      if (isSilentAgent(agent)) {
         states.delete(agent.id);
         return null;
       }
