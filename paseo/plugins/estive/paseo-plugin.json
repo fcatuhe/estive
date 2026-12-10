@@ -4,5 +4,6 @@
     "paseo": ">=0.20.0"
   },
   "name": "Estive",
-  "description": "Unified Paseo companion plugin with per-feature toggles: Omarchy theme, Token rate, Usage pace, Agent chime, Page scroll, Agent sandbox, and Telegram bridge"
+  "description": "Unified Paseo companion plugin with per-feature toggles: Omarchy theme, Token rate, Usage pace, Agent chime, Page scroll, Host monitor, Agent sandbox, and Telegram bridge",
+  "build": [["npm", "ci", "--omit=dev", "--ignore-scripts"]]
 }
