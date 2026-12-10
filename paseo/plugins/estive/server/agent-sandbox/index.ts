@@ -6,7 +6,7 @@ import {
   sandboxSettingsSchema,
   sandboxStatusRpc,
 } from "../../shared/agent-sandbox/settings.ts";
-import { SANDBOX_METADATA_KEY, buildBwrapWrap, isExecutable, matchSandboxRule, stripPaseoMcp } from "./sandbox.ts";
+import { SANDBOX_METADATA_KEY, buildBwrapWrap, ensurePersistentHomeDir, isExecutable, matchSandboxRule, stripPaseoMcp } from "./sandbox.ts";
 import { SecretProxyManager } from "./secret-proxy.ts";
 
 const SECRET_PROXY_IDLE_REAP_MS = 60_000;
@@ -202,6 +202,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     }
 
     const pastaPath = resolvePastaPath(current, rule);
+    const persistentHomeDir = rule.persistentHome ? ensurePersistentHomeDir(rule.id) : null;
     const secretProxySocketDir = await resolveSecretProxyDir(rule);
     trackAgentOpened(request.agentId, rule.id);
     const wrap = buildBwrapWrap({
@@ -209,6 +210,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       pastaPath,
       rule,
       cwd: request.cwd,
+      persistentHomeDir,
       secretProxySocketDir,
     });
 
@@ -249,6 +251,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     }
 
     const pastaPath = resolvePastaPath(current, rule);
+    const persistentHomeDir = rule.persistentHome ? ensurePersistentHomeDir(rule.id) : null;
     const secretProxySocketDir = await resolveSecretProxyDir(rule);
     return {
       ...request,
@@ -260,6 +263,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
         // Interactive PTYs already get their own session from the PTY spawner;
         // --new-session would detach the controlling TTY and break shell job control / Ctrl-C.
         newSession: false,
+        persistentHomeDir,
         secretProxySocketDir,
       }),
     };
@@ -279,6 +283,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     }
 
     const pastaPath = resolvePastaPath(current, rule);
+    const persistentHomeDir = rule.persistentHome ? ensurePersistentHomeDir(rule.id) : null;
     const secretProxySocketDir = await resolveSecretProxyDir(rule);
     return {
       ...request,
@@ -287,6 +292,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
         pastaPath,
         rule,
         cwd: request.cwd,
+        persistentHomeDir,
         secretProxySocketDir,
       }),
     };
