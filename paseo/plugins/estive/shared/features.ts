@@ -2,7 +2,7 @@ import { defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const estiveFeaturesSchema = z.object({
-  omarchyTheme: z.boolean().default(true),
+  omarchyTheme: z.boolean().default(false),
   tokenRate: z.boolean().default(true),
   usagePace: z.boolean().default(true),
   agentChime: z.boolean().default(true),
@@ -30,14 +30,14 @@ export const estiveFeatureEvents = defineSubscription({
   event: estiveFeaturesSchema,
 });
 
-export type EstiveFeatureGroup = "general" | "desktop" | "vps";
+export type EstiveFeatureGroup = "general" | "workstation" | "vps";
 
 export const ESTIVE_FEATURE_GROUPS: readonly {
   id: EstiveFeatureGroup;
   title: string;
 }[] = [
   { id: "general", title: "General" },
-  { id: "desktop", title: "Desktop" },
+  { id: "workstation", title: "Workstation" },
   { id: "vps", title: "VPS" },
 ];
 
@@ -73,7 +73,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
   },
   {
     key: "omarchyTheme",
-    group: "desktop",
+    group: "workstation",
     label: "Omarchy theme",
     hint: "Follows the active Omarchy desktop theme live with readable contrast",
   },

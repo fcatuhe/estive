@@ -8,9 +8,9 @@ import {
   estiveFeaturesSchema,
 } from "../shared/features.ts";
 
-test("Estive UI features default to enabled and host opt-in features default to disabled", () => {
+test("General features default to enabled while Workstation and VPS opt-in features default to disabled", () => {
   assert.deepEqual(estiveFeaturesSchema.parse({}), {
-    omarchyTheme: true,
+    omarchyTheme: false,
     tokenRate: true,
     usagePace: true,
     agentChime: true,
@@ -34,25 +34,26 @@ test("feature controller starts, stops, and restarts modules idempotently and cl
     },
   });
 
-  controller.apply(DEFAULT_ESTIVE_FEATURES);
-  controller.apply(DEFAULT_ESTIVE_FEATURES);
+  const withTheme = { ...DEFAULT_ESTIVE_FEATURES, omarchyTheme: true };
+  controller.apply(withTheme);
+  controller.apply(withTheme);
   assert.deepEqual(events, ["start:theme", "start:scroll"]);
   assert.deepEqual(controller.activeKeys, ["omarchyTheme", "pageScroll"]);
 
-  controller.apply({ ...DEFAULT_ESTIVE_FEATURES, omarchyTheme: false });
+  controller.apply(DEFAULT_ESTIVE_FEATURES);
   assert.deepEqual(events, ["start:theme", "start:scroll", "stop:theme"]);
   assert.deepEqual(controller.activeKeys, ["pageScroll"]);
 
-  controller.apply({ ...DEFAULT_ESTIVE_FEATURES, omarchyTheme: true });
+  controller.apply(withTheme);
   assert.deepEqual(events, ["start:theme", "start:scroll", "stop:theme", "start:theme"]);
 
   controller.dispose();
-  controller.apply(DEFAULT_ESTIVE_FEATURES);
+  controller.apply(withTheme);
   assert.deepEqual(events, ["start:theme", "start:scroll", "stop:theme", "start:theme", "stop:scroll", "stop:theme"]);
   assert.deepEqual(controller.activeKeys, []);
 });
 
-test("every Estive feature belongs to one of the General, Desktop, or VPS settings groups", () => {
+test("every Estive feature belongs to one of the General, Workstation, or VPS settings groups", () => {
   const schemaKeys = Object.keys(estiveFeaturesSchema.shape).sort();
   const itemKeys = ESTIVE_FEATURE_ITEMS.map((item) => item.key).sort();
   assert.deepEqual(itemKeys, schemaKeys);
@@ -64,7 +65,7 @@ test("every Estive feature belongs to one of the General, Desktop, or VPS settin
     ]),
     [
       ["general", ["tokenRate", "usagePace", "agentChime", "pageScroll"]],
-      ["desktop", ["omarchyTheme"]],
+      ["workstation", ["omarchyTheme"]],
       ["vps", ["hostMonitor", "agentSandbox", "telegramBridge"]],
     ],
   );
