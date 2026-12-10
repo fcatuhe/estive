@@ -37,14 +37,14 @@ export function formatLiveStatus(current: TurnRate, now?: number): string | null
     parts.push(`TTFT ${formatDuration(Math.max(0, now - current.startedAt))}`);
   }
 
+  if (current.toolWaitMs > 0 || current.tooling) parts.push(`tool ${formatDuration(current.toolWaitMs)}`);
+
   if (current.waiting || current.tooling) {
     parts.push(formatRate(0, false));
   } else if (current.ttftMs !== null || current.toolWaitMs > 0 || current.userWaitMs > 0 || current.steps > 0) {
     const rate = current.liveTokPerSec ?? 0;
     parts.push(formatRate(rate, rate > 0 && current.estimated));
   }
-  // The turn's tool time so far, counting while a tool runs; permission waits are left out.
-  if (current.toolWaitMs > 0 || current.tooling) parts.push(`tool ${formatDuration(current.toolWaitMs)}`);
 
   return parts.length > 0 ? parts.join(" · ") : null;
 }

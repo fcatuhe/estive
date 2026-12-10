@@ -181,12 +181,12 @@ describe("token-rate meter", () => {
     meter.toolStarted(2_000, "call-1");
     assert.equal(meter.hasFirstToken(), true);
     assert.equal(meter.snapshot(3_000).ttftMs, 2_000);
-    assert.equal(formatLiveStatus(meter.snapshot(3_000), 3_000), "TTFT 2.0s · 0.0 tok/s · tool 1.0s");
+    assert.equal(formatLiveStatus(meter.snapshot(3_000), 3_000), "TTFT 2.0s · tool 1.0s · 0.0 tok/s");
 
     meter.toolEnded(4_000, "call-1");
     const afterTool = meter.snapshot(6_000);
     assert.equal(afterTool.ttftMs, 2_000);
-    assert.equal(formatLiveStatus(afterTool, 6_000), "TTFT 2.0s · 0.0 tok/s · tool 2.0s");
+    assert.equal(formatLiveStatus(afterTool, 6_000), "TTFT 2.0s · tool 2.0s · 0.0 tok/s");
 
     meter.textChunk(9_000, "a:1", "Finished checking the system.");
     const row = meter.turnEnded(10_000, "completed", { outputTokens: 200 });
@@ -255,7 +255,7 @@ describe("token-rate meter", () => {
     meter.permissionStarted(2_100, "perm-1");
     const asking = meter.snapshot(20_000);
     assert.equal(asking.waiting, true);
-    assert.equal(formatLiveStatus(asking, 20_000), "TTFT 1.0s · 0.0 tok/s · tool 18.0s");
+    assert.equal(formatLiveStatus(asking, 20_000), "TTFT 1.0s · tool 18.0s · 0.0 tok/s");
     meter.permissionEnded(32_000, "perm-1");
     meter.toolEnded(33_000, "call-1");
     meter.textChunk(35_000, "a:2", "Done editing the file as requested.");
@@ -445,7 +445,7 @@ describe("token-rate formatting", () => {
         tooling: false,
         waiting: false,
       }),
-      "TTFT 1.4s · ≈62.4 tok/s · tool 1.3s",
+      "TTFT 1.4s · tool 1.3s · ≈62.4 tok/s",
     );
 
     assert.equal(
@@ -459,7 +459,7 @@ describe("token-rate formatting", () => {
         tooling: false,
         waiting: false,
       }),
-      "TTFT 1.4s · 0.0 tok/s · tool 1.3s",
+      "TTFT 1.4s · tool 1.3s · 0.0 tok/s",
     );
 
     assert.equal(
@@ -473,7 +473,7 @@ describe("token-rate formatting", () => {
         tooling: false,
         waiting: false,
       }),
-      "TTFT 1.4s · 0.0 tok/s · tool 1.3s",
+      "TTFT 1.4s · tool 1.3s · 0.0 tok/s",
     );
 
     assert.equal(
@@ -486,7 +486,7 @@ describe("token-rate formatting", () => {
         tooling: true,
         waiting: false,
       }),
-      "TTFT 1.4s · 0.0 tok/s · tool 1.3s",
+      "TTFT 1.4s · tool 1.3s · 0.0 tok/s",
     );
 
     assert.equal(
@@ -499,7 +499,7 @@ describe("token-rate formatting", () => {
         tooling: false,
         waiting: true,
       }),
-      "TTFT 1.4s · 0.0 tok/s · tool 1.3s",
+      "TTFT 1.4s · tool 1.3s · 0.0 tok/s",
     );
   });
 });
