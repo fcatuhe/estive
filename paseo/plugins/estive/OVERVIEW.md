@@ -1,10 +1,10 @@
 Unified Paseo companion plugin that bundles eight features inside one plugin process, grouped under Settings → Estive into General, Workstation, and VPS sections:
 
 **General**
+- **Page scroll**: Page Up and Page Down scroll the agent chat even while the message box has focus.
 - **Token rate**: live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries in the chat timeline.
 - **Usage pace**: Paseo's Usage view with pace markers showing whether each limit lasts until reset.
 - **Agent chime**: short herdr chimes when a foreground agent finishes a turn or asks for permission.
-- **Page scroll**: Page Up and Page Down scroll the agent chat even while the message box has focus.
 
 **Workstation** *(opt-in)*
 - **Omarchy theme**: follows the active Omarchy desktop theme live with readable contrast.

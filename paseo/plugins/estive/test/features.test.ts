@@ -64,7 +64,7 @@ test("every Estive feature belongs to one of the General, Workstation, or VPS se
       ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => item.key),
     ]),
     [
-      ["general", ["tokenRate", "usagePace", "agentChime", "pageScroll"]],
+      ["general", ["pageScroll", "tokenRate", "usagePace", "agentChime"]],
       ["workstation", ["omarchyTheme"]],
       ["vps", ["hostMonitor", "agentSandbox", "telegramBridge"]],
     ],

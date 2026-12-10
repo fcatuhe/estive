@@ -48,6 +48,12 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
   hint: string;
 }[] = [
   {
+    key: "pageScroll",
+    group: "general",
+    label: "Page scroll",
+    hint: "Page Up and Page Down scroll the agent chat even while the message box has focus",
+  },
+  {
     key: "tokenRate",
     group: "general",
     label: "Token rate",
@@ -64,12 +70,6 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "general",
     label: "Agent chime",
     hint: "Short chimes when a foreground agent finishes a turn or requests permission",
-  },
-  {
-    key: "pageScroll",
-    group: "general",
-    label: "Page scroll",
-    hint: "Page Up and Page Down scroll the agent chat even while the message box has focus",
   },
   {
     key: "omarchyTheme",
