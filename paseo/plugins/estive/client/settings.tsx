@@ -8,7 +8,7 @@ import {
   estiveSettings,
 } from "../shared/features.ts";
 
-export function EstiveSettingsScreen({ theme, layout }: PluginSurfaceProps) {
+export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps) {
   const settings = useSettings(estiveSettings);
   const pad = layout.compact ? 14 : 20;
 
@@ -56,6 +56,7 @@ export function EstiveSettingsScreen({ theme, layout }: PluginSurfaceProps) {
 
   return (
     <View style={{ padding: pad, gap: 16 }}>
+      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Host: {host.label}</Text>
       {ESTIVE_FEATURE_GROUPS.map((group) => (
         <SettingsSection key={group.id} title={group.title} testID={`estive-group-${group.id}`}>
           <SettingsCard>

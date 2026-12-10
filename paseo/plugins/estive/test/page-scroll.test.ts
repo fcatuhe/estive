@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  acquireSharedSingleton,
   chatForFocus,
   covers,
   type FocusScope,
@@ -177,4 +178,29 @@ test("pages no chat from a message box outside its pane", () => {
   node(pane, "lone chat", "chat");
   const homeComposer = node(screen, "", "composer");
   assert.equal(focusChat(homeComposer), undefined);
+});
+
+test("shares one window listener across multiple hosts until the last releases", () => {
+  const store: Record<PropertyKey, unknown> = {};
+  const key = Symbol("page-scroll");
+  const events: string[] = [];
+  const start = () => {
+    events.push("mount");
+    return () => events.push("unmount");
+  };
+
+  const releaseA = acquireSharedSingleton(store, key, start);
+  const releaseB = acquireSharedSingleton(store, key, start);
+  assert.deepEqual(events, ["mount"]);
+
+  releaseA();
+  releaseA();
+  assert.deepEqual(events, ["mount"]);
+
+  releaseB();
+  assert.deepEqual(events, ["mount", "unmount"]);
+
+  const releaseC = acquireSharedSingleton(store, key, start);
+  releaseC();
+  assert.deepEqual(events, ["mount", "unmount", "mount", "unmount"]);
 });

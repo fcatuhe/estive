@@ -83,6 +83,32 @@ export interface ScrollBounds {
   scrollHeight: number;
 }
 
+export interface SingletonSlot {
+  refs: number;
+  cleanup: () => void;
+}
+
+export function acquireSharedSingleton(store: Record<PropertyKey, unknown>, key: symbol, start: () => () => void): () => void {
+  let slot = store[key] as SingletonSlot | undefined;
+  if (!slot) {
+    slot = { refs: 0, cleanup: start() };
+    store[key] = slot;
+  }
+  slot.refs += 1;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const current = store[key] as SingletonSlot | undefined;
+    if (!current) return;
+    current.refs -= 1;
+    if (current.refs <= 0) {
+      delete store[key];
+      current.cleanup();
+    }
+  };
+}
+
 export function isAtBottom({ viewportHeight, scrollTop, scrollHeight }: ScrollBounds): boolean {
   return scrollTop + viewportHeight >= scrollHeight - 2;
 }

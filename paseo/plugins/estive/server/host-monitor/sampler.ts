@@ -6,6 +6,7 @@ import { promisify } from "node:util";
 import {
   type DiskUsage,
   HISTORY_LENGTH,
+  type HostRole,
   type HostSample,
   type HostStats,
   type MemoryPressure,
@@ -194,9 +195,16 @@ async function readDisks(): Promise<DiskUsage[]> {
 
 const IDLE_PAUSE_MS = 60_000;
 
+export function detectHostRole(platform: string, env: Record<string, string | undefined>): HostRole {
+  if (platform === "darwin" || platform === "win32") return "workstation";
+  if (env.WAYLAND_DISPLAY || env.DISPLAY) return "workstation";
+  return "vps";
+}
+
 export function startSampler(options: { idlePauseMs?: number } = {}): { read(): Promise<HostStats>; stop(): void } {
   const idlePauseMs = options.idlePauseMs ?? IDLE_PAUSE_MS;
   const isMac = process.platform === "darwin";
+  const staticRole = detectHostRole(process.platform, process.env);
   const history: HostSample[] = [];
   const staticCpus = os.cpus();
   const staticCpuCount = staticCpus.length;
@@ -298,6 +306,7 @@ export function startSampler(options: { idlePauseMs?: number } = {}): { read(): 
       return {
         hostname: staticHostname,
         platform: staticPlatform,
+        role: staticRole,
         uptimeSeconds: os.uptime(),
         cpuCount: staticCpuCount,
         cpuModel: staticCpuModel,

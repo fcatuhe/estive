@@ -1,8 +1,20 @@
-import { defineRpc, type RpcOutput } from "@getpaseo/plugin";
+import { defineRpc, defineSettings, type RpcOutput } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const SAMPLE_INTERVAL_MS = 5_000;
 export const HISTORY_LENGTH = 36;
+
+export const hostRoleSchema = z.enum(["vps", "workstation"]);
+export type HostRole = z.infer<typeof hostRoleSchema>;
+
+export const hostMonitorPreferences = defineSettings({
+  id: "host-monitor",
+  scope: "device",
+  version: 1,
+  schema: z.object({
+    serverId: z.string().nullable().default(null),
+  }),
+});
 
 export const hostSampleSchema = z.object({
   at: z.number(),
@@ -33,6 +45,7 @@ export const memoryUsageSchema = z.object({
 export const hostStatsSchema = z.object({
   hostname: z.string(),
   platform: z.string(),
+  role: hostRoleSchema.optional(),
   uptimeSeconds: z.number(),
   cpuCount: z.number(),
   cpuModel: z.string(),

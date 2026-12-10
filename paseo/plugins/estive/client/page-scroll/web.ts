@@ -1,5 +1,14 @@
 import { Platform } from "react-native";
-import { chatForFocus, covers, type FocusScope, isAtBottom, pageStep, separatorOffsets, type TreeNode } from "./page-scroll.ts";
+import {
+  acquireSharedSingleton,
+  chatForFocus,
+  covers,
+  type FocusScope,
+  isAtBottom,
+  pageStep,
+  separatorOffsets,
+  type TreeNode,
+} from "./page-scroll.ts";
 
 const CHAT_SCROLLER = '[data-testid="agent-chat-scroll"]';
 const COMPOSER = '[data-testid="message-input-root"]';
@@ -49,9 +58,14 @@ let separators: SeparatorState | null = null;
 let keyboardMode = false;
 let overlayScrollCleanup: (() => void) | null = null;
 
+const PAGE_SCROLL_SLOT = Symbol.for("estive.pageScroll");
+
 export function listenForPageKeys(): () => void {
   if (Platform.OS !== "web") return () => {};
+  return acquireSharedSingleton(globalThis as unknown as Record<PropertyKey, unknown>, PAGE_SCROLL_SLOT, mountPageKeys);
+}
 
+function mountPageKeys(): () => void {
   const style = document.createElement("style");
   style.textContent = HIDE_OVERLAYS;
   document.head.append(style);
