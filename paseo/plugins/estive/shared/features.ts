@@ -70,7 +70,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "modelFallback",
     group: "general",
     label: "Model fallback",
-    hint: "Automatically switch model or provider in-session on quota or capacity failures and preempt exhausted targets on new agents (configured under Settings → Fallback)",
+    hint: "Switch model or provider on quota failures and skip exhausted targets on new agents",
   },
   {
     key: "pageScroll",
