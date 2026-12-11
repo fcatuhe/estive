@@ -447,21 +447,22 @@ export function resolveTopicLabel(msg: TelegramMessage, knownTopicName?: string 
   return topicName ?? (outboundTopicId !== undefined ? `Topic #${outboundTopicId}` : "Général");
 }
 
-export function resolveEffectiveRouteForTopic(
+export function resolveEffectiveRouteForTopicId(
   rawRoute: TelegramRoute | ResolvedTelegramRoute,
-  msg: TelegramMessage,
+  rawTopicId: number | undefined,
   knownTopicName?: string | null,
 ): ResolvedTelegramRoute | null {
   const route = resolveTelegramRoute(rawRoute);
   if (!route.perTopicSessions || route.topicId !== undefined) {
     return route;
   }
-  const outboundTopicId = normalizeOutboundTopicId(getForumThreadId(msg));
+  const outboundTopicId = normalizeOutboundTopicId(rawTopicId);
   const topicKey = outboundTopicId !== undefined ? String(outboundTopicId) : "general";
   const override = route.topicOverrides[topicKey] ?? (topicKey === "general" ? route.topicOverrides["1"] : undefined);
   if (override?.enabled === false) return null;
 
-  const topicLabel = override?.topicName ?? resolveTopicLabel(msg, knownTopicName);
+  const cleanKnown = knownTopicName?.trim() || null;
+  const topicLabel = override?.topicName ?? cleanKnown ?? (outboundTopicId !== undefined ? `Topic #${outboundTopicId}` : "Général");
   const derivedTitle = override?.agentTitle ? override.agentTitle : route.agentTitle ? `${route.agentTitle} · ${topicLabel}` : undefined;
 
   return {
@@ -472,6 +473,14 @@ export function resolveEffectiveRouteForTopic(
     topicId: outboundTopicId,
     agentTitle: derivedTitle,
   };
+}
+
+export function resolveEffectiveRouteForTopic(
+  rawRoute: TelegramRoute | ResolvedTelegramRoute,
+  msg: TelegramMessage,
+  knownTopicName?: string | null,
+): ResolvedTelegramRoute | null {
+  return resolveEffectiveRouteForTopicId(rawRoute, getForumThreadId(msg), resolveTopicLabel(msg, knownTopicName));
 }
 
 export function matchesRouteChat(route: TelegramRoute | ResolvedTelegramRoute, msg: TelegramMessage): boolean {
