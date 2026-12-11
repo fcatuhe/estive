@@ -342,7 +342,7 @@ export function registerMcpServersServer(
   server.handle(mcpServersStartAuthRpc, async ({ name }) => {
     const current = await ensureReadySettings();
     if (!current) {
-      throw new Error("Shared MCP servers feature is disabled. Enable it under Settings → Estive.");
+      throw new Error("MCP servers feature is disabled. Enable it under Settings → Estive.");
     }
     const entry = current.servers[name];
     if (!entry || entry.type === "stdio" || !entry.auth) {
@@ -362,7 +362,7 @@ export function registerMcpServersServer(
   server.handle(mcpServersCompleteAuthRpc, async ({ name, callbackUrl }) => {
     const current = await ensureReadySettings();
     if (!current) {
-      throw new Error("Shared MCP servers feature is disabled.");
+      throw new Error("MCP servers feature is disabled.");
     }
     const { token } = await oauth.completeAuth(name, callbackUrl);
     runtimeErrors.delete(name);

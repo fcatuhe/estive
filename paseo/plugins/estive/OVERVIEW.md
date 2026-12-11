@@ -5,7 +5,7 @@ Unified Paseo companion plugin that bundles ten features inside one plugin proce
 - **Usage pace**: Paseo's Usage view with pace markers showing whether each limit lasts until reset.
 - **Agent chime**: short herdr chimes when a foreground agent finishes a turn or asks for permission (configured under Settings → Chime).
 - **Model fallback** *(opt-in)*: switches model or provider on quota failures and skips exhausted targets on new agents (configured under Settings → Fallback).
-- **Shared MCP servers** *(opt-in)*: injects shared MCP servers across Antigravity, Claude, Codex, and Pi (codemode) from one host config with OAuth 2.1 CIMD (paste-URL or loopback callback) and a blind localhost refresh proxy (configured under Settings → MCP Servers).
+- **MCP servers** *(opt-in)*: injects MCP servers across Antigravity, Claude, Codex, and Pi (codemode) from one host config with OAuth 2.1 CIMD (paste-URL or loopback callback) and a blind localhost refresh proxy (configured under Settings → MCP).
 
 **Workstation** *(opt-in)*
 - **Page scroll**: Page Up and Page Down scroll the agent chat even while the message box has focus.

@@ -312,7 +312,7 @@ export function McpServersSettingsScreen(surface: PluginSurfaceProps) {
       surface={surface}
       settings={settings}
       schema={mcpServersSettingsSchema}
-      statusSectionTitle="Shared MCP servers"
+      statusSectionTitle="MCP servers"
       jsonHint={
         'Enable or disable under Settings → Estive. Add remote OAuth servers with { "type": "http", "url": "https://...", "auth": { "type": "oauth" } } (defaults to CIMD via fcatuhe.github.io/estive), or static secret refs like { "env": "TOKEN", "prefix": "Bearer " } / { "secretService": { "service": "...", "type": "..." } }.'
       }
@@ -334,7 +334,7 @@ export function McpServersSettingsScreen(surface: PluginSurfaceProps) {
               </Text>
               {status.servers.length === 0 ? (
                 <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>
-                  No shared MCP servers configured yet. Add entries under "servers" below.
+                  No MCP servers configured yet. Add entries under "servers" below.
                 </Text>
               ) : (
                 status.servers.map(renderServer)
