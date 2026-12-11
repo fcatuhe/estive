@@ -178,6 +178,8 @@ export interface BuildWrapOptions {
   sshRuntime?: SshRuntimeMount | null;
   httpProxy?: HttpProxyRuntime | null;
   hostEnv?: Readonly<Record<string, string | undefined>>;
+  hostUid?: number;
+  hostGid?: number;
   pathExists?: (p: string) => boolean;
   resolveRealPath?: (p: string) => string;
 }
@@ -194,6 +196,8 @@ export function buildBwrapWrap({
   sshRuntime = null,
   httpProxy = null,
   hostEnv = process.env,
+  hostUid,
+  hostGid,
   pathExists = existsSync,
   resolveRealPath = realpathSync,
 }: BuildWrapOptions): PluginLaunchWrap {
@@ -212,6 +216,15 @@ export function buildBwrapWrap({
   const airialHome = resolveAirialRoot(rule, resolvedCwd, realHome, resolveRealPath);
 
   const args: string[] = ["--die-with-parent", "--unshare-pid"];
+
+  // `pasta` enters a user namespace where the process appears as uid=0 (root). Re-map back to the
+  // invoking non-root UID/GID inside bwrap so tools that refuse root (e.g. Claude Code bypass mode)
+  // see the real user identity while keeping full access to bind mounts.
+  const effectiveUid = hostUid ?? process.getuid?.();
+  const effectiveGid = hostGid ?? process.getgid?.();
+  if (usePasta && typeof effectiveUid === "number" && effectiveUid > 0 && typeof effectiveGid === "number") {
+    args.push("--unshare-user", "--uid", String(effectiveUid), "--gid", String(effectiveGid));
+  }
 
   if (newSession) {
     args.push("--new-session");
