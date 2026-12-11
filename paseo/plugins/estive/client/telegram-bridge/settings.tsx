@@ -1,7 +1,12 @@
 import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
-import { telegramSettings, telegramSettingsSchema, telegramStatusRpc } from "../../shared/telegram-bridge/settings.ts";
+import {
+  resolveTelegramSettings,
+  telegramSettings,
+  telegramSettingsSchema,
+  telegramStatusRpc,
+} from "../../shared/telegram-bridge/settings.ts";
 import { JsonSettingsScreen } from "../json-settings.tsx";
 
 export function TelegramSettingsScreen(surface: PluginSurfaceProps) {
@@ -16,6 +21,8 @@ export function TelegramSettingsScreen(surface: PluginSurfaceProps) {
   const { theme } = surface;
   const hasPlaintextToken =
     settings.status === "ready" && settings.values.routes.some((route) => Boolean(route.botToken && route.botToken.trim().length > 0));
+  const resolvedShortcuts = settings.status === "ready" ? resolveTelegramSettings(settings.values).modelShortcuts : [];
+  const hasCustomShortcuts = settings.status === "ready" && settings.values.modelShortcuts !== undefined;
 
   return (
     <JsonSettingsScreen
@@ -50,6 +57,27 @@ export function TelegramSettingsScreen(surface: PluginSurfaceProps) {
               </View>
             ))
           )}
+          {settings.status === "ready" ? (
+            <View style={{ marginTop: 8, gap: 4 }}>
+              <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+                Model shortcuts ({hasCustomShortcuts ? "custom" : "defaults"})
+              </Text>
+              {resolvedShortcuts.length === 0 ? (
+                <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Disabled (modelShortcuts: {"{}"})</Text>
+              ) : (
+                resolvedShortcuts.map((shortcut) => {
+                  const target = shortcut.model ? `${shortcut.provider}/${shortcut.model}` : shortcut.provider;
+                  const extras = [shortcut.thinkingOptionId, shortcut.modeId].filter(Boolean).join(", ");
+                  return (
+                    <Text key={shortcut.name} style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                      /{shortcut.name} → {target}
+                      {extras ? ` (${extras})` : ""}
+                    </Text>
+                  );
+                })
+              )}
+            </View>
+          ) : null}
           {status && status.recentUnmatchedChats.length > 0 ? (
             <View style={{ marginTop: 8, gap: 4 }}>
               <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>

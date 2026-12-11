@@ -458,6 +458,8 @@ print(json.dumps({
       rule: parsed.rules[0],
       cwd: "/home/azade/AirialTest",
       homeDir: "/home/azade",
+      hostUid: 1000,
+      hostGid: 1000,
       pathExists: (p) =>
         p === "/etc/resolv.conf" || p === "/run/systemd/resolve/stub-resolv.conf" || p === "/run/systemd/resolve/resolv.conf",
       resolveRealPath: (p) => (p === "/etc/resolv.conf" ? "/run/systemd/resolve/stub-resolv.conf" : p),
@@ -467,6 +469,9 @@ print(json.dumps({
     assert.ok(wrap.includes("--no-map-gw"));
     assert.ok(wrap.includes("--map-host-loopback"));
     assert.ok(wrap.includes("/usr/bin/bwrap"));
+    const userIdx = wrap.indexOf("--unshare-user");
+    assert.ok(userIdx > 0);
+    assert.deepEqual(wrap.slice(userIdx, userIdx + 5), ["--unshare-user", "--uid", "1000", "--gid", "1000"]);
     const roIdx = wrap.indexOf("/run/systemd/resolve/resolv.conf");
     assert.ok(roIdx > 0);
     assert.equal(wrap[roIdx + 1], "/run/systemd/resolve/stub-resolv.conf");
@@ -498,11 +503,12 @@ print(json.dumps({
           ...wrap.slice(1),
           process.execPath,
           "-e",
-          `const net = require("node:net"); const s = net.connect(${address.port}, "127.0.0.1"); s.setTimeout(1500); s.on("connect", () => { console.log("LEAK"); s.destroy(); }); s.on("error", () => { console.log("BLOCKED"); }); s.on("timeout", () => { console.log("BLOCKED"); s.destroy(); });`,
+          `const net = require("node:net"); const uid = process.getuid(); const s = net.connect(${address.port}, "127.0.0.1"); s.setTimeout(1500); s.on("connect", () => { console.log("LEAK:" + uid); s.destroy(); }); s.on("error", () => { console.log("BLOCKED:" + uid); }); s.on("timeout", () => { console.log("BLOCKED:" + uid); s.destroy(); });`,
         ],
         { encoding: "utf8" },
       );
-      assert.equal(out.trim(), "BLOCKED");
+      const expectedUid = process.getuid ? process.getuid() : 0;
+      assert.equal(out.trim(), `BLOCKED:${expectedUid}`);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(workspace, { recursive: true, force: true });
