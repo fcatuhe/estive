@@ -413,11 +413,19 @@ test("McpAuthProxy enforces local proxy secret, forwards MCP headers, and refres
     const forbidden = await fetch(proxyUrl, { method: "POST", body: "{}" });
     assert.equal(forbidden.status, 403);
 
+    // A secret issued for another MCP server name cannot access "demo" (per-server isolation).
+    const wrongServer = await fetch(proxyUrl, {
+      method: "POST",
+      headers: { ...proxy.authHeaders("other") },
+      body: "{}",
+    });
+    assert.equal(wrongServer.status, 403);
+
     // Authenticated local request transparently refreshes stale-token -> fresh-token on 401.
     const response = await fetch(proxyUrl, {
       method: "POST",
       headers: {
-        ...proxy.authHeaders(),
+        ...proxy.authHeaders("demo"),
         "content-type": "application/json",
         "mcp-session-id": "sess-1",
       },
@@ -477,7 +485,7 @@ test("buildInjectedMcpServers scopes servers across providers, skips unauthentic
 
   const fakeProxy = {
     urlFor: (name: string) => `http://127.0.0.1:44444/mcp/${name}`,
-    authHeaders: () => ({ [PROXY_AUTH_HEADER]: "local-secret" }),
+    authHeaders: (name: string) => ({ [PROXY_AUTH_HEADER]: `local-secret-${name}` }),
   };
 
   try {
@@ -568,12 +576,12 @@ test("buildInjectedMcpServers scopes servers across providers, skips unauthentic
       linear: {
         type: "http",
         url: "http://127.0.0.1:44444/mcp/linear",
-        headers: { [PROXY_AUTH_HEADER]: "local-secret" },
+        headers: { [PROXY_AUTH_HEADER]: "local-secret-linear" },
       },
       apikey: {
         type: "http",
         url: "http://127.0.0.1:44444/mcp/apikey",
-        headers: { [PROXY_AUTH_HEADER]: "local-secret" },
+        headers: { [PROXY_AUTH_HEADER]: "local-secret-apikey" },
       },
       publicdocs: {
         type: "http",

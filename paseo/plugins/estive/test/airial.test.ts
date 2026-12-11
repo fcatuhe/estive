@@ -19,9 +19,11 @@ import {
   LEGACY_SANDBOX_METADATA_KEY,
   assertSafeAirialCwd,
   buildBwrapWrap,
+  filterAirialMcpServers,
   isExecutable,
   isPathWithin,
   matchAirialRule,
+  mcpServersUseLoopbackPort,
   resolveAirialRoot,
   resolveAirialRuntimeDir,
   stripPaseoMcp,
@@ -930,5 +932,58 @@ print(json.dumps({
       rmSync(fakeHome, { recursive: true, force: true });
       rmSync(runtimeBase, { recursive: true, force: true });
     }
+  });
+
+  it("filters Airial MCP servers fail-closed by allowlist and tunnels only needed loopback proxy ports via pasta -T", () => {
+    const allServers = {
+      paseo: { type: "http", url: "http://127.0.0.1:6767/mcp" },
+      linear: { type: "http", url: "http://127.0.0.1:41234/mcp/linear" },
+      notion: { type: "http", url: "http://127.0.0.1:41234/mcp/notion" },
+      docs: { type: "http", url: "https://docs.example.com/mcp" },
+    };
+
+    // Fail-closed by default: empty allowedMcpServers strips every server.
+    assert.deepEqual(filterAirialMcpServers(allServers, { allowedMcpServers: [] }), {});
+
+    // Explicit allowlist exposes only checked servers and never exposes paseo unless allowPaseoMcp is true.
+    const onlyLinear = filterAirialMcpServers(allServers, { allowedMcpServers: ["linear", "paseo"], allowPaseoMcp: false });
+    assert.deepEqual(Object.keys(onlyLinear), ["linear"]);
+    assert.equal(mcpServersUseLoopbackPort(onlyLinear, 41234), true);
+    assert.equal(mcpServersUseLoopbackPort(onlyLinear, 9999), false);
+
+    // Open remote server does not require tunneling the loopback MCP proxy port.
+    const onlyDocs = filterAirialMcpServers(allServers, { allowedMcpServers: ["docs"] });
+    assert.deepEqual(Object.keys(onlyDocs), ["docs"]);
+    assert.equal(mcpServersUseLoopbackPort(onlyDocs, 41234), false);
+
+    // allowPaseoMcp: true keeps paseo alongside checked servers.
+    const withPaseo = filterAirialMcpServers(allServers, { allowedMcpServers: ["docs"], allowPaseoMcp: true });
+    assert.deepEqual(Object.keys(withPaseo).sort(), ["docs", "paseo"]);
+
+    // buildBwrapWrap combines httpProxy.port and extraLoopbackTcpPorts into pasta -T.
+    const rule = airialSettingsSchema.parse({
+      rules: [{ id: "azade", match: { cwdPrefixes: ["~/AirialTest"] }, allowedMcpServers: ["linear"] }],
+    }).rules[0];
+    const wrap = buildBwrapWrap({
+      bwrapPath: "/usr/bin/bwrap",
+      pastaPath: "/usr/bin/pasta",
+      rule,
+      cwd: "/home/azade/AirialTest",
+      homeDir: "/home/azade",
+      httpProxy: {
+        port: 31280,
+        proxyUrl: "http://127.0.0.1:31280",
+        hostCertDir: "/tmp/certs",
+        airialCertDir: "/home/azade/AirialTest/.airial-certs",
+        airialCaCertPath: "/home/azade/AirialTest/.airial-certs/ca.pem",
+        airialCaBundlePath: "/home/azade/AirialTest/.airial-certs/ca-bundle.pem",
+        placeholderEnvVars: {},
+      },
+      extraLoopbackTcpPorts: [41234],
+      pathExists: () => false,
+    });
+    const tIdx = wrap.indexOf("-T");
+    assert.ok(tIdx > 0);
+    assert.equal(wrap[tIdx + 1], "31280,41234");
   });
 });

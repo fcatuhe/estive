@@ -49,9 +49,11 @@ export default function contribute(server: PluginServerContext) {
 
   const ready = featuresReady.then(() => undefined);
 
-  const agentAirial = registerAgentAirialServer(server, featuresReady);
-  const stopAgentChime = registerAgentChimeServer(server);
   const mcpServers = registerMcpServersServer(server, featuresReady);
+  const agentAirial = registerAgentAirialServer(server, featuresReady, {
+    getMcpProxyPort: () => mcpServers.getProxyPort(),
+  });
+  const stopAgentChime = registerAgentChimeServer(server);
   const modelFallback = registerModelFallbackServer(server, featuresReady);
   const telegramBridge = registerTelegramBridgeServer(server);
   const usagePace = registerUsagePaceServer(server);

@@ -16,6 +16,7 @@ import {
   airialSettingsSchema,
   airialStatusRpc,
 } from "../../shared/agent-airial/settings.ts";
+import { mcpServersSettings, mcpServersStatusRpc } from "../../shared/mcp-servers/settings.ts";
 import { JsonSettingsScreen } from "../json-settings.tsx";
 
 type SecretKind = "file" | "env" | "secretService";
@@ -87,6 +88,9 @@ function cleanRuleForSave(rule: AirialRule): AirialRule {
   if (rule.unshareNet === true) out.unshareNet = true;
   if (rule.isolateLoopback === false) out.isolateLoopback = false;
   if (rule.allowPaseoMcp === true) out.allowPaseoMcp = true;
+  if (rule.allowedMcpServers && rule.allowedMcpServers.length > 0) {
+    out.allowedMcpServers = [...new Set(rule.allowedMcpServers.map((s) => s.trim()).filter(Boolean))];
+  }
   if (rule.wrapTerminals === false) out.wrapTerminals = false;
   return out;
 }
@@ -103,10 +107,16 @@ function cleanSettingsForSave(draft: AirialSettings): AirialSettings {
 
 export function AirialSettingsScreen(surface: PluginSurfaceProps) {
   const settings = useSettings(airialSettings);
+  const mcpSettings = useSettings(mcpServersSettings);
   const fetchStatus = useRpc(airialStatusRpc);
+  const fetchMcpStatus = useRpc(mcpServersStatusRpc);
   const statusQuery = useQuery({
     queryKey: ["estive", "agent-airial", "status"],
     queryFn: () => fetchStatus({}),
+  });
+  const mcpStatusQuery = useQuery({
+    queryKey: ["estive", "mcp-servers", "status"],
+    queryFn: () => fetchMcpStatus({}),
   });
 
   const [mode, setMode] = useState<"form" | "json">("form");
@@ -125,6 +135,9 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
   }, [settings, draftRevision]);
 
   const statusData = statusQuery.data;
+  const mcpServersMap = mcpSettings.status === "ready" ? mcpSettings.values.servers : {};
+  const mcpStatusByName = new Map((mcpStatusQuery.data?.servers ?? []).map((entry) => [entry.name, entry]));
+  const configuredMcpNames = Object.keys(mcpServersMap).sort();
   const { theme, layout } = surface;
   const pad = layout.compact ? 14 : 20;
 
@@ -250,6 +263,8 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
         const sshHosts = rule.ssh ?? [];
         const httpRules = rule.http ?? [];
         const authBinds = rule.providerAuthBinds ?? [];
+        const allowedMcpSet = new Set(rule.allowedMcpServers ?? []);
+        const visibleMcpNames = [...new Set([...configuredMcpNames, ...allowedMcpSet])];
 
         return (
           <SettingsSection key={`${rule.id}-${ruleIdx}`} title={rule.label?.trim() || rule.id || `Rule #${ruleIdx + 1}`}>
@@ -296,7 +311,7 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
 
               <SettingsSwitch
                 label="Isolate host loopback (pasta)"
-                hint="Blocks host 127.0.0.1 listeners; automatically tunnels only the rule's HTTP auth proxy port"
+                hint="Blocks host 127.0.0.1 listeners; tunnels only this rule's HTTP auth proxy and any checked MCP servers"
                 value={rule.isolateLoopback !== false}
                 onValueChange={(value) => updateRule(ruleIdx, (r) => ({ ...r, isolateLoopback: value }))}
               />
@@ -597,6 +612,48 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                   }))
                 }
               />
+
+              {/* Exposed shared MCP servers */}
+              <SettingsRow
+                label="Exposed MCP servers"
+                hint="Only checked servers from Settings → MCP Servers are injected into this airial (fail-closed by default)"
+              />
+              {visibleMcpNames.length === 0 ? (
+                <View style={{ paddingHorizontal: 14, paddingBottom: 10 }}>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    No shared MCP servers configured yet. Add them under Settings → MCP Servers, then enable the ones this airial may access.
+                  </Text>
+                </View>
+              ) : (
+                visibleMcpNames.map((serverName) => {
+                  const entry = mcpServersMap[serverName];
+                  const runtime = mcpStatusByName.get(serverName);
+                  const hint = entry
+                    ? entry.type === "stdio"
+                      ? `stdio · ${[entry.command, ...entry.args].join(" ")}${entry.enabled ? "" : " (disabled)"}`
+                      : `${entry.type} · ${entry.url}${runtime ? ` · ${runtime.authState}` : ""}${entry.enabled ? "" : " (disabled)"}`
+                    : "Not found in Settings → MCP Servers (turn off to remove)";
+                  return (
+                    <SettingsSwitch
+                      key={`mcp-${serverName}`}
+                      label={serverName}
+                      hint={hint}
+                      value={allowedMcpSet.has(serverName)}
+                      onValueChange={(checked) =>
+                        updateRule(ruleIdx, (r) => {
+                          const next = new Set(r.allowedMcpServers ?? []);
+                          if (checked) {
+                            next.add(serverName);
+                          } else {
+                            next.delete(serverName);
+                          }
+                          return { ...r, allowedMcpServers: [...next] };
+                        })
+                      }
+                    />
+                  );
+                })
+              )}
 
               {/* Provider auth binds */}
               <SettingsRow
