@@ -9,15 +9,27 @@ import {
   resolveSandboxRule,
   resolveSandboxSettings,
 } from "../../shared/agent-sandbox/settings.ts";
+import type { HttpProxyRuntime } from "./http-proxy.ts";
+import type { SshRuntimeMount } from "./ssh-agent.ts";
 
 export const SANDBOX_METADATA_KEY = "agent-sandbox.rule";
 
 const SYSTEM_RO_DIRS = ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt"] as const;
 
-const SAFE_INHERITED_ENV_VARS = ["PATH", "LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "TZ", "USER", "LOGNAME", "SHELL"] as const;
+const SAFE_INHERITED_ENV_VARS = ["LANG", "LC_ALL", "LC_CTYPE", "TERM", "COLORTERM", "TZ", "USER", "LOGNAME", "SHELL"] as const;
 
 const FORBIDDEN_SYSTEM_PREFIXES = ["/etc", "/proc", "/sys", "/dev", "/run"] as const;
 const FORBIDDEN_HOME_SUBPATHS = [".ssh", ".gnupg", ".paseo", ".config", ".local/share/keyrings"] as const;
+
+/**
+ * Resolves an inside-sandbox read-only runtime mount path (e.g. for secret proxy, SSH bundle, or HTTP CA certs).
+ */
+export function resolveSandboxRuntimeDir(xdgRuntimeDir: string | null | undefined, sandboxHome: string, name: string): string {
+  if (xdgRuntimeDir && isAbsolute(xdgRuntimeDir)) {
+    return posix.join(xdgRuntimeDir, `paseo-sandbox-${name}`);
+  }
+  return posix.join(sandboxHome, `.paseo-sandbox-${name}`);
+}
 
 /**
  * Resolves the sandbox root directory that serves as both the writable workspace
@@ -157,6 +169,8 @@ export interface BuildWrapOptions {
   xdgRuntimeDir?: string | null;
   newSession?: boolean;
   secretProxySocketDir?: string | null;
+  sshRuntime?: SshRuntimeMount | null;
+  httpProxy?: HttpProxyRuntime | null;
   hostEnv?: Readonly<Record<string, string | undefined>>;
   pathExists?: (p: string) => boolean;
   resolveRealPath?: (p: string) => string;
@@ -171,6 +185,8 @@ export function buildBwrapWrap({
   xdgRuntimeDir = process.env.XDG_RUNTIME_DIR ?? null,
   newSession = true,
   secretProxySocketDir = null,
+  sshRuntime = null,
+  httpProxy = null,
   hostEnv = process.env,
   pathExists = existsSync,
   resolveRealPath = realpathSync,
@@ -270,9 +286,26 @@ export function buildBwrapWrap({
     }
   }
 
+  // Mount read-only SSH runtime bundle (wrappers + public keys + generated ssh_config + isolated agent socket).
+  if (sshRuntime && isAbsolute(sshRuntime.hostDir) && isAbsolute(sshRuntime.sandboxMountDir)) {
+    args.push("--ro-bind", sshRuntime.hostDir, sshRuntime.sandboxMountDir);
+  }
+
+  // Mount read-only HTTP auth proxy public CA certificates (private CA key stays strictly on the host).
+  if (httpProxy && isAbsolute(httpProxy.hostCertDir) && isAbsolute(httpProxy.sandboxCertDir)) {
+    args.push("--ro-bind", httpProxy.hostCertDir, httpProxy.sandboxCertDir);
+  }
+
   // Wipe inherited host environment completely so API keys, tokens, and session vars cannot leak,
   // then re-inject only a minimal safe allowlist with HOME/XDG anchored on `sandboxHome`.
   args.push("--clearenv");
+
+  const basePath = rule.extraEnv.PATH ?? hostEnv.PATH ?? "/usr/local/bin:/usr/bin:/bin";
+  const effectivePath = sshRuntime?.sandboxBinDir ? `${sshRuntime.sandboxBinDir}:${basePath}` : basePath;
+  if (effectivePath.length > 0) {
+    args.push("--setenv", "PATH", effectivePath);
+  }
+
   for (const envName of SAFE_INHERITED_ENV_VARS) {
     const val = hostEnv[envName];
     if (typeof val === "string" && val.length > 0) {
@@ -303,17 +336,62 @@ export function buildBwrapWrap({
     args.push("--setenv", "XDG_RUNTIME_DIR", xdgRuntimeDir);
   }
 
-  // Apply explicit per-rule environment variables before the Secret Service proxy override.
+  // Apply explicit per-rule environment variables before sandbox-managed proxy overrides.
   for (const [key, value] of Object.entries(rule.extraEnv)) {
+    if (key === "PATH") continue;
     args.push("--setenv", key, value);
+  }
+
+  // Point OpenSSH at the isolated read-only host agent socket when SSH hosts are configured.
+  if (sshRuntime?.sandboxAuthSock) {
+    args.push("--setenv", "SSH_AUTH_SOCK", sshRuntime.sandboxAuthSock);
+  }
+
+  // Configure HTTP/HTTPS blind credential proxy + ephemeral CA bundle inside the sandbox.
+  if (httpProxy) {
+    for (const [key, value] of Object.entries(httpProxy.placeholderEnvVars)) {
+      args.push("--setenv", key, value);
+    }
+    args.push(
+      "--setenv",
+      "HTTP_PROXY",
+      httpProxy.proxyUrl,
+      "--setenv",
+      "http_proxy",
+      httpProxy.proxyUrl,
+      "--setenv",
+      "HTTPS_PROXY",
+      httpProxy.proxyUrl,
+      "--setenv",
+      "https_proxy",
+      httpProxy.proxyUrl,
+      "--setenv",
+      "NO_PROXY",
+      "localhost,127.0.0.1,::1",
+      "--setenv",
+      "no_proxy",
+      "localhost,127.0.0.1,::1",
+      "--setenv",
+      "SSL_CERT_FILE",
+      httpProxy.sandboxCaBundlePath,
+      "--setenv",
+      "CURL_CA_BUNDLE",
+      httpProxy.sandboxCaBundlePath,
+      "--setenv",
+      "REQUESTS_CA_BUNDLE",
+      httpProxy.sandboxCaBundlePath,
+      "--setenv",
+      "GIT_SSL_CAINFO",
+      httpProxy.sandboxCaBundlePath,
+      "--setenv",
+      "NODE_EXTRA_CA_CERTS",
+      httpProxy.sandboxCaCertPath,
+    );
   }
 
   // Expose ONLY the filtered Secret Service proxy bus (read-only mount; connect() works on RO dir).
   if (secretProxySocketDir && isAbsolute(secretProxySocketDir)) {
-    const sandboxSecretDir =
-      xdgRuntimeDir && isAbsolute(xdgRuntimeDir)
-        ? posix.join(xdgRuntimeDir, "paseo-sandbox-secrets")
-        : posix.join(sandboxHome, ".paseo-sandbox-secrets");
+    const sandboxSecretDir = resolveSandboxRuntimeDir(xdgRuntimeDir, sandboxHome, "secrets");
     args.push("--ro-bind", secretProxySocketDir, sandboxSecretDir);
     args.push("--setenv", "DBUS_SESSION_BUS_ADDRESS", `unix:path=${posix.join(sandboxSecretDir, "bus")}`);
   }
@@ -340,7 +418,7 @@ export function buildBwrapWrap({
       "-u",
       "none",
       "-T",
-      "none",
+      httpProxy ? String(httpProxy.port) : "none",
       "-U",
       "none",
       "--",

@@ -94,7 +94,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "agentSandbox",
     group: "vps",
     label: "Agent sandbox",
-    hint: "Isolate matching Linux agents and terminals on this host with bubblewrap, pasta loopback isolation, and a filtered Secret Service proxy",
+    hint: "Isolate matching Linux agents and terminals on this host with bubblewrap, pasta loopback isolation, blind SSH agent, blind HTTP/GitHub auth proxy, and filtered Secret Service proxy",
   },
   {
     key: "telegramBridge",

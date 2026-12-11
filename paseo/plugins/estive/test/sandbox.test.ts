@@ -1,10 +1,19 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import http from "node:http";
+import https from "node:https";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { promisify } from "node:util";
+import {
+  HttpAuthProxyManager,
+  isForbiddenHostname,
+  isForbiddenUpstreamAddress,
+  matchesAllowedPath,
+} from "../server/agent-sandbox/http-proxy.ts";
 import {
   SANDBOX_METADATA_KEY,
   assertSafeSandboxCwd,
@@ -13,10 +22,19 @@ import {
   isPathWithin,
   matchSandboxRule,
   resolveSandboxRoot,
+  resolveSandboxRuntimeDir,
   stripPaseoMcp,
 } from "../server/agent-sandbox/sandbox.ts";
 import { SecretProxyManager } from "../server/agent-sandbox/secret-proxy.ts";
-import { resolveSandboxRule, sandboxSettingsSchema } from "../shared/agent-sandbox/settings.ts";
+import { SshAgentManager } from "../server/agent-sandbox/ssh-agent.ts";
+import {
+  GITHUB_PLACEHOLDER_TOKEN,
+  resolveHttpAuthRules,
+  resolveSandboxRule,
+  sandboxSettingsSchema,
+} from "../shared/agent-sandbox/settings.ts";
+
+const execFileAsync = promisify(execFile);
 
 function canRunBwrap(): boolean {
   if (process.platform !== "linux" || !isExecutable("/usr/bin/bwrap")) return false;
@@ -604,6 +622,303 @@ print(json.dumps({
       assert.equal(readFileSync(join(workspace, ".test-persist"), "utf8").trim(), "PERSISTED_OK");
     } finally {
       rmSync(fakeHome, { recursive: true, force: true });
+    }
+  });
+
+  it("expands GitHub preset, validates path prefixes against traversal, and blocks loopback/metadata destinations", () => {
+    const parsed = sandboxSettingsSchema.parse({
+      rules: [
+        {
+          id: "airial-huttix",
+          match: { cwdPrefixes: ["~/airial/huttix"] },
+          ssh: [
+            { host: "github-hutnews", hostName: "github.com", user: "git", key: "~/.ssh/hutnews_deploy_ed25519" },
+            { host: "141.94.246.168", user: "debian", key: "~/.ssh/vps_alibi_ed25519" },
+          ],
+          http: [
+            {
+              preset: "github",
+              secret: { file: "~/.paseo/secrets/huttix-github-pat" },
+              allowedRepos: ["boris-en-mer/hutmail", "boris-en-mer/hutnews"],
+            },
+          ],
+        },
+      ],
+    });
+
+    const rule = resolveSandboxRule(parsed.rules[0]);
+    assert.equal(rule.ssh.length, 2);
+    const resolvedHttp = resolveHttpAuthRules(rule.http);
+    assert.equal(resolvedHttp.placeholderEnvVars.GH_TOKEN, GITHUB_PLACEHOLDER_TOKEN);
+    assert.equal(resolvedHttp.targets.length, 2);
+    assert.deepEqual(resolvedHttp.targets[0].hosts, ["api.github.com", "uploads.github.com"]);
+    assert.equal(resolvedHttp.targets[0].authScheme, "header");
+    assert.deepEqual(resolvedHttp.targets[1].hosts, ["github.com"]);
+    assert.equal(resolvedHttp.targets[1].authScheme, "basic");
+
+    // Path allowlist + traversal rejection
+    assert.equal(matchesAllowedPath("/boris-en-mer/hutmail/info/refs?service=git-upload-pack", resolvedHttp.targets[1].allowedPathPrefixes), true);
+    assert.equal(matchesAllowedPath("/boris-en-mer/hutmail.git/git-receive-pack", resolvedHttp.targets[1].allowedPathPrefixes), true);
+    assert.equal(matchesAllowedPath("/other-owner/secret/info/refs", resolvedHttp.targets[1].allowedPathPrefixes), false);
+    assert.equal(matchesAllowedPath("/boris-en-mer/hutmail/../../other/secret", resolvedHttp.targets[1].allowedPathPrefixes), false);
+    assert.equal(matchesAllowedPath("/boris-en-mer/hutmail/%2e%2e/%2e%2e/other/secret", resolvedHttp.targets[1].allowedPathPrefixes), false);
+
+    // Loopback / link-local SSRF guards
+    assert.equal(isForbiddenHostname("localhost"), true);
+    assert.equal(isForbiddenHostname("sub.localhost"), true);
+    assert.equal(isForbiddenHostname("127.0.0.1"), true);
+    assert.equal(isForbiddenHostname("169.254.169.254"), true);
+    assert.equal(isForbiddenHostname("api.github.com"), false);
+    assert.equal(isForbiddenUpstreamAddress("::1"), true);
+    assert.equal(isForbiddenUpstreamAddress("::ffff:127.0.0.1"), true);
+    assert.equal(isForbiddenUpstreamAddress("140.82.121.4"), false);
+  });
+
+  it("runs a blind read-only SSH agent and auto-wrapper inside live bwrap without exposing the private key", {
+    skip: !canRunBwrap() || !isExecutable("/usr/bin/ssh-agent") || !isExecutable("/usr/bin/ssh-keygen"),
+  }, async () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "paseo-ssh-home-"));
+    const runtimeBase = mkdtempSync(join(tmpdir(), "paseo-ssh-rt-"));
+    const workspace = join(fakeHome, "airial", "huttix");
+    mkdirSync(join(fakeHome, ".ssh"), { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+
+    const keyPath = join(fakeHome, ".ssh", "test_blind_ed25519");
+    execFileSync("ssh-keygen", ["-t", "ed25519", "-N", "", "-C", "huttix-blind-test", "-f", keyPath], { stdio: "ignore" });
+
+    const manager = new SshAgentManager(runtimeBase, fakeHome);
+    try {
+      const rule = resolveSandboxRule(
+        sandboxSettingsSchema.parse({
+          rules: [
+            {
+              id: "ssh-test",
+              match: { cwdPrefixes: [workspace] },
+              ssh: [{ host: "github-test", hostName: "github.com", user: "git", key: "~/.ssh/test_blind_ed25519" }],
+              isolateLoopback: false,
+            },
+          ],
+        }).rules[0],
+      );
+
+      const sandboxMountDir = resolveSandboxRuntimeDir(null, workspace, "ssh");
+      const sshRuntime = await manager.ensureMount(rule.id, rule.ssh, workspace, sandboxMountDir);
+      assert.equal(manager.activeCount(), 1);
+      assert.ok(sshRuntime.sandboxAuthSock);
+
+      const wrap = buildBwrapWrap({
+        bwrapPath: "/usr/bin/bwrap",
+        rule,
+        cwd: workspace,
+        homeDir: fakeHome,
+        xdgRuntimeDir: null,
+        sshRuntime,
+      });
+
+      const { stdout } = await execFileAsync(
+        wrap[0],
+        [
+          ...wrap.slice(1),
+          "/bin/sh",
+          "-c",
+          `
+            set -e
+            SSH_BIN=$(which ssh)
+            LIST_BEFORE=$(ssh-add -L)
+            DEL_STATUS=OK
+            if ssh-add -D >/dev/null 2>&1; then DEL_STATUS=DELETED; else DEL_STATUS=BLOCKED; fi
+            LIST_AFTER=$(ssh-add -L)
+            PRIV_LEAK=HIDDEN
+            if test -e "${keyPath}" || find "$HOME" -name "*test_blind*" | grep -v "\\.pub$" | grep -q .; then PRIV_LEAK=LEAK; fi
+            RESOLVED=$(ssh -G github-test | grep -E "^(hostname|user|identitiesonly|identityfile) " | tr "\\n" ";")
+            printf "bin=%s|del=%s|leak=%s|before=%s|after=%s|cfg=%s\\n" "$SSH_BIN" "$DEL_STATUS" "$PRIV_LEAK" "$LIST_BEFORE" "$LIST_AFTER" "$RESOLVED"
+          `,
+        ],
+        { encoding: "utf8" },
+      );
+
+      assert.match(stdout, /bin=.*\.paseo-sandbox-ssh\/bin\/ssh/);
+      assert.match(stdout, /\|del=BLOCKED\|leak=HIDDEN\|/);
+      assert.match(stdout, /huttix-blind-test/);
+      assert.match(stdout, /hostname github\.com;/);
+      assert.match(stdout, /user git;/);
+      assert.match(stdout, /identityfile .*key-0\.pub;/);
+      assert.match(stdout, /identitiesonly yes;/);
+
+      // Reconcile evicts the agent when the rule is removed
+      manager.reconcile([]);
+      assert.equal(manager.activeCount(), 0);
+    } finally {
+      manager.stopAll();
+      rmSync(fakeHome, { recursive: true, force: true });
+      rmSync(runtimeBase, { recursive: true, force: true });
+    }
+  });
+
+  it("injects blind HTTPS credentials selectively via pasta -T without leaking secrets or host loopback", {
+    skip: !canRunPasta() || !isExecutable("/usr/bin/openssl"),
+  }, async () => {
+    const fakeHome = mkdtempSync(join(tmpdir(), "paseo-http-home-"));
+    const runtimeBase = mkdtempSync(join(tmpdir(), "paseo-http-rt-"));
+    const workspace = join(fakeHome, "airial", "huttix");
+    mkdirSync(join(fakeHome, ".paseo", "secrets"), { recursive: true });
+    mkdirSync(workspace, { recursive: true });
+
+    const secretFile = join(fakeHome, ".paseo", "secrets", "test-pat");
+    writeFileSync(secretFile, "SUPER_SECRET_PAT_VALUE\n", { mode: 0o600 });
+
+    // Mint a self-signed cert for our local test HTTPS upstream on 127.0.0.1
+    const upKeyPath = join(runtimeBase, "up.key");
+    const upCertPath = join(runtimeBase, "up.crt");
+    execFileSync(
+      "openssl",
+      [
+        "req",
+        "-x509",
+        "-newkey",
+        "ec",
+        "-pkeyopt",
+        "ec_paramgen_curve:prime256v1",
+        "-keyout",
+        upKeyPath,
+        "-out",
+        upCertPath,
+        "-days",
+        "1",
+        "-nodes",
+        "-subj",
+        "/CN=127.0.0.1",
+        "-addext",
+        "subjectAltName=IP:127.0.0.1",
+      ],
+      { stdio: "ignore" },
+    );
+
+    const upCertPem = readFileSync(upCertPath, "utf8");
+    const upstreamServer = https.createServer(
+      { key: readFileSync(upKeyPath, "utf8"), cert: upCertPem },
+      (req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ url: req.url, auth: req.headers.authorization ?? null }));
+      },
+    );
+    const forbiddenHostServer = createServer((sock) => sock.end("HOST_LOOPBACK_LEAK"));
+
+    await Promise.all([
+      new Promise<void>((r) => upstreamServer.listen(0, "127.0.0.1", () => r())),
+      new Promise<void>((r) => forbiddenHostServer.listen(0, "127.0.0.1", () => r())),
+    ]);
+
+    const upAddr = upstreamServer.address();
+    const otherAddr = forbiddenHostServer.address();
+    assert.ok(upAddr && typeof upAddr === "object");
+    assert.ok(otherAddr && typeof otherAddr === "object");
+
+    const proxyManager = new HttpAuthProxyManager({
+      baseDir: runtimeBase,
+      homeDir: fakeHome,
+      allowLoopbackUpstream: true,
+      upstreamCa: upCertPem,
+    });
+    const strictProxyManager = new HttpAuthProxyManager({
+      baseDir: join(runtimeBase, "strict"),
+      homeDir: fakeHome,
+      allowLoopbackUpstream: false,
+    });
+
+    try {
+      const rule = resolveSandboxRule(
+        sandboxSettingsSchema.parse({
+          rules: [
+            {
+              id: "http-test",
+              match: { cwdPrefixes: [workspace] },
+              http: [
+                {
+                  hosts: ["127.0.0.1"],
+                  header: "Authorization",
+                  prefix: "Bearer ",
+                  allowedPathPrefixes: ["/allowed"],
+                  placeholderEnv: "GH_TOKEN",
+                  secret: { file: "~/.paseo/secrets/test-pat" },
+                },
+              ],
+              isolateLoopback: true,
+            },
+          ],
+        }).rules[0],
+      );
+
+      const sandboxCertDir = resolveSandboxRuntimeDir(null, workspace, "certs");
+      const httpProxy = await proxyManager.ensureProxy(rule.id, rule.http, sandboxCertDir);
+      assert.equal(proxyManager.activeCount(), 1);
+
+      const wrap = buildBwrapWrap({
+        bwrapPath: "/usr/bin/bwrap",
+        pastaPath: "/usr/bin/pasta",
+        rule,
+        cwd: workspace,
+        homeDir: fakeHome,
+        xdgRuntimeDir: null,
+        httpProxy,
+      });
+
+      const { stdout } = await execFileAsync(
+        wrap[0],
+        [
+          ...wrap.slice(1),
+          "/bin/sh",
+          "-c",
+          `
+            set -e
+            ALLOWED=$(NO_PROXY="" no_proxy="" curl -sS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" "https://127.0.0.1:${upAddr.port}/allowed/repo")
+            DENIED=$(NO_PROXY="" no_proxy="" curl -sS --max-time 5 -H "Authorization: Bearer $GH_TOKEN" "https://127.0.0.1:${upAddr.port}/other/repo")
+            SECRET_FILE_LEAK=$(test -e "${secretFile}" && echo LEAK || echo HIDDEN)
+            OTHER_PORT=$(${process.execPath} -e 'const net=require("node:net");const s=net.connect(${otherAddr.port},"127.0.0.1");s.setTimeout(1000);s.on("connect",()=>{console.log("LEAK");s.destroy();});s.on("error",()=>console.log("BLOCKED"));s.on("timeout",()=>{console.log("BLOCKED");s.destroy();});')
+            printf "env=%s|file=%s|other=%s|allowed=%s|denied=%s\\n" "$GH_TOKEN" "$SECRET_FILE_LEAK" "$OTHER_PORT" "$ALLOWED" "$DENIED"
+          `,
+        ],
+        { encoding: "utf8" },
+      );
+
+      assert.match(stdout, new RegExp(`^env=${GITHUB_PLACEHOLDER_TOKEN}\\|file=HIDDEN\\|other=BLOCKED\\|`));
+      assert.match(stdout, /"url":"\/allowed\/repo","auth":"Bearer SUPER_SECRET_PAT_VALUE"/);
+      assert.match(stdout, /"url":"\/other\/repo","auth":null/);
+
+      // Also verify default allowLoopbackUpstream=false rejects CONNECT to 127.0.0.1
+      const strictProxy = await strictProxyManager.ensureProxy(
+        "strict",
+        [{ hosts: ["api.github.com"], secret: { file: "~/.paseo/secrets/test-pat" } }],
+        sandboxCertDir,
+      );
+      const connectStatus = await new Promise<number>((resolve, reject) => {
+        const req = http.request({
+          host: "127.0.0.1",
+          port: strictProxy.port,
+          method: "CONNECT",
+          path: `127.0.0.1:${otherAddr.port}`,
+        });
+        req.on("connect", (res, sock) => {
+          sock.destroy();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("response", (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      assert.equal(connectStatus, 403);
+    } finally {
+      proxyManager.stopAll();
+      strictProxyManager.stopAll();
+      await Promise.all([
+        new Promise<void>((r) => upstreamServer.close(() => r())),
+        new Promise<void>((r) => forbiddenHostServer.close(() => r())),
+      ]);
+      rmSync(fakeHome, { recursive: true, force: true });
+      rmSync(runtimeBase, { recursive: true, force: true });
     }
   });
 });

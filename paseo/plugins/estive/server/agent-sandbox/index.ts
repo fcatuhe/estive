@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   type ResolvedSandboxRule,
@@ -7,10 +8,21 @@ import {
   sandboxSettingsSchema,
   sandboxStatusRpc,
 } from "../../shared/agent-sandbox/settings.ts";
-import { SANDBOX_METADATA_KEY, buildBwrapWrap, isExecutable, matchSandboxRule, stripPaseoMcp } from "./sandbox.ts";
+import { HttpAuthProxyManager, type HttpProxyRuntime } from "./http-proxy.ts";
+import {
+  SANDBOX_METADATA_KEY,
+  buildBwrapWrap,
+  canonicalizePath,
+  isExecutable,
+  matchSandboxRule,
+  resolveSandboxRoot,
+  resolveSandboxRuntimeDir,
+  stripPaseoMcp,
+} from "./sandbox.ts";
 import { SecretProxyManager } from "./secret-proxy.ts";
+import { SshAgentManager, type SshRuntimeMount } from "./ssh-agent.ts";
 
-const SECRET_PROXY_IDLE_REAP_MS = 60_000;
+const SANDBOX_PROXY_IDLE_REAP_MS = 60_000;
 
 export interface AgentSandboxServerHandle {
   start: () => () => void;
@@ -20,6 +32,8 @@ export interface AgentSandboxServerHandle {
 export function registerAgentSandboxServer(server: PluginServerContext, featuresReady: Promise<boolean>): AgentSandboxServerHandle {
   const settingsHandle = server.registerSettings(sandboxSettings);
   const secretProxies = new SecretProxyManager();
+  const sshAgents = new SshAgentManager();
+  const httpProxies = new HttpAuthProxyManager();
   let cachedSettings: ResolvedSandboxSettings = resolveSandboxSettings(sandboxSettingsSchema.parse({}));
   let settingsStatus: "loading" | "ready" | "invalid" | "error" = "loading";
   let settingsError: string | null = null;
@@ -27,7 +41,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   let featureEnabled = false;
   let generation = 0;
 
-  // Track open sandboxed agents per rule so idle Secret Service proxies can be reaped cleanly.
+  // Track open sandboxed agents per rule so idle host proxies/agents can be reaped cleanly.
   const activeAgentsByRule = new Map<string, Set<string>>();
   const agentRuleById = new Map<string, string>();
   const reapTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -43,6 +57,18 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   const clearAllReapTimers = () => {
     for (const timer of reapTimers.values()) clearTimeout(timer);
     reapTimers.clear();
+  };
+
+  const stopRuleResources = (ruleId: string) => {
+    secretProxies.stopRule(ruleId);
+    sshAgents.stopRule(ruleId);
+    httpProxies.stopRule(ruleId);
+  };
+
+  const stopAllResources = () => {
+    secretProxies.stopAll();
+    sshAgents.stopAll();
+    httpProxies.stopAll();
   };
 
   const trackAgentOpened = (agentId: string | undefined, ruleId: string) => {
@@ -74,9 +100,9 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
         const timer = setTimeout(() => {
           reapTimers.delete(ruleId);
           if ((activeAgentsByRule.get(ruleId)?.size ?? 0) === 0) {
-            secretProxies.stopRule(ruleId);
+            stopRuleResources(ruleId);
           }
-        }, SECRET_PROXY_IDLE_REAP_MS);
+        }, SANDBOX_PROXY_IDLE_REAP_MS);
         reapTimers.set(ruleId, timer);
       }
     }
@@ -89,7 +115,10 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       settingsStatus = "ready";
       settingsError = null;
       if (featureEnabled) {
-        secretProxies.reconcile(cachedSettings.enabled ? cachedSettings.rules : []);
+        const activeRules = cachedSettings.enabled ? cachedSettings.rules : [];
+        secretProxies.reconcile(activeRules);
+        sshAgents.reconcile(activeRules);
+        httpProxies.reconcile(activeRules);
       }
     } else {
       settingsStatus = "invalid";
@@ -132,12 +161,6 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     return cachedSettings;
   };
 
-  const resolveSecretProxyDir = async (rule: ResolvedSandboxRule): Promise<string | null> => {
-    if (rule.secretServiceAllowlist.length === 0) return null;
-    cancelReapTimer(rule.id);
-    return secretProxies.ensureProxy(rule.id, rule.secretServiceAllowlist);
-  };
-
   const resolvePastaPath = (current: ResolvedSandboxSettings, rule: ResolvedSandboxRule): string | null => {
     if (rule.unshareNet || !rule.isolateLoopback) return null;
     if (process.platform !== "linux" || !isExecutable(current.pastaPath)) {
@@ -146,6 +169,32 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       );
     }
     return current.pastaPath;
+  };
+
+  const prepareRuleResources = async (
+    rule: ResolvedSandboxRule,
+    cwd: string,
+  ): Promise<{
+    secretProxySocketDir: string | null;
+    sshRuntime: SshRuntimeMount;
+    httpProxy: HttpProxyRuntime | null;
+  }> => {
+    cancelReapTimer(rule.id);
+    const realHome = canonicalizePath(homedir());
+    const resolvedCwd = canonicalizePath(cwd, realHome);
+    const sandboxHome = resolveSandboxRoot(rule, resolvedCwd, realHome);
+    const xdgRuntimeDir = process.env.XDG_RUNTIME_DIR ?? null;
+
+    const sshMountDir = resolveSandboxRuntimeDir(xdgRuntimeDir, sandboxHome, "ssh");
+    const httpCertDir = resolveSandboxRuntimeDir(xdgRuntimeDir, sandboxHome, "certs");
+
+    const [secretProxySocketDir, sshRuntime, httpProxy] = await Promise.all([
+      rule.secretServiceAllowlist.length > 0 ? secretProxies.ensureProxy(rule.id, rule.secretServiceAllowlist) : Promise.resolve(null),
+      sshAgents.ensureMount(rule.id, rule.ssh, sandboxHome, sshMountDir),
+      !rule.unshareNet && rule.http.length > 0 ? httpProxies.ensureProxy(rule.id, rule.http, httpCertDir) : Promise.resolve(null),
+    ]);
+
+    return { secretProxySocketDir, sshRuntime, httpProxy };
   };
 
   server.handle(sandboxStatusRpc, async () => {
@@ -159,7 +208,10 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       bwrapAvailable: process.platform === "linux" && isExecutable(current.bwrapPath),
       pastaPath: current.pastaPath,
       pastaAvailable: process.platform === "linux" && isExecutable(current.pastaPath),
+      opensslAvailable: isExecutable("/usr/bin/openssl"),
       activeRuleCount: featureEnabled && state.status === "ready" && current.enabled ? current.rules.filter((r) => r.enabled).length : 0,
+      sshAgentCount: sshAgents.activeCount(),
+      httpProxyCount: httpProxies.activeCount(),
       secretProxyCount: secretProxies.activeCount(),
     };
   });
@@ -203,7 +255,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     }
 
     const pastaPath = resolvePastaPath(current, rule);
-    const secretProxySocketDir = await resolveSecretProxyDir(rule);
+    const { secretProxySocketDir, sshRuntime, httpProxy } = await prepareRuleResources(rule, request.cwd);
     trackAgentOpened(request.agentId, rule.id);
     const wrap = buildBwrapWrap({
       bwrapPath: current.bwrapPath,
@@ -211,6 +263,8 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       rule,
       cwd: request.cwd,
       secretProxySocketDir,
+      sshRuntime,
+      httpProxy,
     });
 
     return {
@@ -244,7 +298,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     }
 
     const pastaPath = resolvePastaPath(current, rule);
-    const secretProxySocketDir = await resolveSecretProxyDir(rule);
+    const { secretProxySocketDir, sshRuntime, httpProxy } = await prepareRuleResources(rule, request.cwd);
     return {
       ...request,
       wrap: buildBwrapWrap({
@@ -256,6 +310,8 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
         // --new-session would detach the controlling TTY and break shell job control / Ctrl-C.
         newSession: false,
         secretProxySocketDir,
+        sshRuntime,
+        httpProxy,
       }),
     };
   });
@@ -274,7 +330,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     }
 
     const pastaPath = resolvePastaPath(current, rule);
-    const secretProxySocketDir = await resolveSecretProxyDir(rule);
+    const { secretProxySocketDir, sshRuntime, httpProxy } = await prepareRuleResources(rule, request.cwd);
     return {
       ...request,
       wrap: buildBwrapWrap({
@@ -283,6 +339,8 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
         rule,
         cwd: request.cwd,
         secretProxySocketDir,
+        sshRuntime,
+        httpProxy,
       }),
     };
   });
@@ -308,7 +366,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
         clearAllReapTimers();
         activeAgentsByRule.clear();
         agentRuleById.clear();
-        secretProxies.stopAll();
+        stopAllResources();
       };
     },
 
@@ -325,7 +383,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       stopAgentArchive();
       stopTerminalCreate();
       stopCommandRun();
-      secretProxies.stopAll();
+      stopAllResources();
     },
   };
 }
