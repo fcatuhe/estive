@@ -73,6 +73,7 @@ export const airialRuleSchema = z.object({
   unshareNet: z.boolean().optional(),
   isolateLoopback: z.boolean().optional(),
   allowPaseoMcp: z.boolean().optional(),
+  allowedMcpServers: z.array(z.string().min(1)).optional(),
   wrapTerminals: z.boolean().optional(),
 });
 
@@ -140,6 +141,7 @@ export interface ResolvedAirialRule {
   unshareNet: boolean;
   isolateLoopback: boolean;
   allowPaseoMcp: boolean;
+  allowedMcpServers: string[];
   wrapTerminals: boolean;
 }
 
@@ -241,6 +243,7 @@ export function resolveAirialRule(rule: AirialRule): ResolvedAirialRule {
     unshareNet: rule.unshareNet ?? false,
     isolateLoopback: rule.isolateLoopback ?? true,
     allowPaseoMcp: rule.allowPaseoMcp ?? false,
+    allowedMcpServers: [...new Set((rule.allowedMcpServers ?? []).map((name) => name.trim()).filter(Boolean))],
     wrapTerminals: rule.wrapTerminals ?? true,
   };
 }

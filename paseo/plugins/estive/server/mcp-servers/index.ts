@@ -26,6 +26,7 @@ import { FileMcpTokenStore, type McpTokenStore, defaultMcpTokensPath } from "./t
 export interface McpServersServerHandle {
   start: () => () => void;
   shutdown: () => Promise<void>;
+  getProxyPort: () => number | null;
 }
 
 export function resolveMcpSecretValue(value: McpSecretValue, homeDir: string = homedir(), env: NodeJS.ProcessEnv = process.env): string {
@@ -171,7 +172,7 @@ export interface BuildInjectedMcpServersOptions {
     mcpServers: InjectedMcpServerMap;
   };
   oauth: McpOAuthManager;
-  ensureProxy: () => Promise<{ urlFor: (name: string) => string; authHeaders: () => Record<string, string> }>;
+  ensureProxy: () => Promise<{ urlFor: (name: string) => string; authHeaders: (name: string) => Record<string, string> }>;
   resolveSecret?: (value: McpSecretValue) => string;
   homeDir?: string;
   onError?: (serverName: string, message: string) => void;
@@ -234,7 +235,7 @@ export async function buildInjectedMcpServers(options: BuildInjectedMcpServersOp
       injected[name] = {
         type: entry.type,
         url: proxy.urlFor(name),
-        headers: proxy.authHeaders(),
+        headers: proxy.authHeaders(name),
         ...(entry.alwaysLoad !== undefined ? { alwaysLoad: entry.alwaysLoad } : {}),
       };
       addedAny = true;
@@ -443,6 +444,10 @@ export function registerMcpServersServer(
       stopAgentOpen();
       oauth.dispose();
       await proxy.stop();
+    },
+
+    getProxyPort() {
+      return proxy.port;
     },
   };
 }

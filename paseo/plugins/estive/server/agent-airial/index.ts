@@ -12,11 +12,12 @@ import {
   AIRIAL_METADATA_KEY,
   buildBwrapWrap,
   canonicalizePath,
+  filterAirialMcpServers,
   isExecutable,
   matchAirialRule,
+  mcpServersUseLoopbackPort,
   resolveAirialRoot,
   resolveAirialRuntimeDir,
-  stripPaseoMcp,
 } from "./airial.ts";
 import { HttpAuthProxyManager, type HttpProxyRuntime } from "./http-proxy.ts";
 import { SecretProxyManager } from "./secret-proxy.ts";
@@ -29,7 +30,15 @@ export interface AgentAirialServerHandle {
   dispose: () => void;
 }
 
-export function registerAgentAirialServer(server: PluginServerContext, featuresReady: Promise<boolean>): AgentAirialServerHandle {
+export interface AgentAirialServerOptions {
+  getMcpProxyPort?: () => number | null;
+}
+
+export function registerAgentAirialServer(
+  server: PluginServerContext,
+  featuresReady: Promise<boolean>,
+  options: AgentAirialServerOptions = {},
+): AgentAirialServerHandle {
   const settingsHandle = server.registerSettings(airialSettings);
   const secretProxies = new SecretProxyManager();
   const sshAgents = new SshAgentManager();
@@ -254,6 +263,14 @@ export function registerAgentAirialServer(server: PluginServerContext, featuresR
 
     const pastaPath = resolvePastaPath(current, rule);
     const { secretProxySocketDir, sshRuntime, httpProxy } = await prepareRuleResources(rule, request.cwd);
+    const filteredMcpServers = filterAirialMcpServers(request.mcpServers, {
+      allowedMcpServers: rule.allowedMcpServers,
+      allowPaseoMcp: rule.allowPaseoMcp,
+    });
+    const mcpProxyPort = options.getMcpProxyPort?.() ?? null;
+    const extraLoopbackTcpPorts =
+      !rule.unshareNet && mcpProxyPort && mcpServersUseLoopbackPort(filteredMcpServers, mcpProxyPort) ? [mcpProxyPort] : [];
+
     trackAgentOpened(request.agentId, rule.id);
     const wrap = buildBwrapWrap({
       bwrapPath: current.bwrapPath,
@@ -263,12 +280,13 @@ export function registerAgentAirialServer(server: PluginServerContext, featuresR
       secretProxySocketDir,
       sshRuntime,
       httpProxy,
+      extraLoopbackTcpPorts,
     });
 
     return {
       ...request,
       wrap,
-      mcpServers: rule.allowPaseoMcp ? request.mcpServers : stripPaseoMcp(request.mcpServers),
+      mcpServers: filteredMcpServers,
     };
   });
 

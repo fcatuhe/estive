@@ -177,6 +177,7 @@ export interface BuildWrapOptions {
   secretProxySocketDir?: string | null;
   sshRuntime?: SshRuntimeMount | null;
   httpProxy?: HttpProxyRuntime | null;
+  extraLoopbackTcpPorts?: readonly number[];
   hostEnv?: Readonly<Record<string, string | undefined>>;
   hostUid?: number;
   hostGid?: number;
@@ -195,6 +196,7 @@ export function buildBwrapWrap({
   secretProxySocketDir = null,
   sshRuntime = null,
   httpProxy = null,
+  extraLoopbackTcpPorts = [],
   hostEnv = process.env,
   hostUid,
   hostGid,
@@ -423,6 +425,11 @@ export function buildBwrapWrap({
 
   const bwrapWrap: PluginLaunchWrap = [bwrapPath, ...args];
   if (usePasta) {
+    const forwardedTcpPorts = [
+      ...(httpProxy ? [httpProxy.port] : []),
+      ...extraLoopbackTcpPorts.filter((port) => Number.isInteger(port) && port > 0 && port <= 65535),
+    ];
+    const uniqueTcpPorts = [...new Set(forwardedTcpPorts)];
     return [
       pastaPath as string,
       "-q",
@@ -437,7 +444,7 @@ export function buildBwrapWrap({
       "-u",
       "none",
       "-T",
-      httpProxy ? String(httpProxy.port) : "none",
+      uniqueTcpPorts.length > 0 ? uniqueTcpPorts.join(",") : "none",
       "-U",
       "none",
       "--",
@@ -464,4 +471,48 @@ export function stripPaseoMcp<T extends Record<string, unknown>>(mcpServers: T):
     filtered[name] = config;
   }
   return filtered as T;
+}
+
+/**
+ * Fail-closed MCP allowlist for airial agents: only explicitly checked server names
+ * (`allowedMcpServers`) survive into the sandbox. The built-in `"paseo"` MCP server is
+ * controlled separately by `allowPaseoMcp`.
+ */
+export function filterAirialMcpServers<T extends Record<string, unknown>>(
+  mcpServers: T,
+  options: { allowedMcpServers: readonly string[]; allowPaseoMcp?: boolean },
+): T {
+  const allowed = new Set(options.allowedMcpServers);
+  const filtered: Record<string, unknown> = {};
+  for (const [name, config] of Object.entries(mcpServers)) {
+    if (name === "paseo") {
+      if (options.allowPaseoMcp) filtered[name] = config;
+      continue;
+    }
+    if (!allowed.has(name)) continue;
+    filtered[name] = config;
+  }
+  return filtered as T;
+}
+
+/**
+ * Checks whether any surviving MCP server points at `127.0.0.1:<port>` (or `localhost:<port>`)
+ * so `pasta` only tunnels the host MCP auth proxy port when an allowed server actually needs it.
+ */
+export function mcpServersUseLoopbackPort(mcpServers: Readonly<Record<string, unknown>>, port: number | null | undefined): boolean {
+  if (!port || !Number.isInteger(port) || port <= 0) return false;
+  for (const entry of Object.values(mcpServers)) {
+    if (!entry || typeof entry !== "object") continue;
+    const rawUrl = (entry as { url?: unknown }).url;
+    if (typeof rawUrl !== "string") continue;
+    try {
+      const parsed = new URL(rawUrl);
+      if ((parsed.hostname === "127.0.0.1" || parsed.hostname === "localhost") && Number(parsed.port) === port) {
+        return true;
+      }
+    } catch {
+      // Ignore malformed URLs.
+    }
+  }
+  return false;
 }

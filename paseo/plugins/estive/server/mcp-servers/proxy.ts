@@ -89,7 +89,7 @@ function buildUpstreamUrl(baseRaw: string, extraPath: string, search: string): s
 export class McpAuthProxy {
   readonly #options: McpAuthProxyOptions;
   readonly #fetchImpl: typeof fetch;
-  readonly #proxySecret: string;
+  readonly #serverSecrets = new Map<string, string>();
   #server: Server | null = null;
   #port: number | null = null;
   #starting: Promise<number> | null = null;
@@ -97,7 +97,10 @@ export class McpAuthProxy {
   constructor(options: McpAuthProxyOptions) {
     this.#options = options;
     this.#fetchImpl = options.fetchImpl ?? fetch;
-    this.#proxySecret = randomBytes(24).toString("hex");
+  }
+
+  get port(): number | null {
+    return this.#port;
   }
 
   get baseUrl(): string | null {
@@ -111,8 +114,13 @@ export class McpAuthProxy {
     return `http://127.0.0.1:${this.#port}/mcp/${encodeURIComponent(serverName)}`;
   }
 
-  authHeaders(): Record<string, string> {
-    return { [PROXY_AUTH_HEADER]: this.#proxySecret };
+  authHeaders(serverName: string): Record<string, string> {
+    let secret = this.#serverSecrets.get(serverName);
+    if (!secret) {
+      secret = randomBytes(24).toString("hex");
+      this.#serverSecrets.set(serverName, secret);
+    }
+    return { [PROXY_AUTH_HEADER]: secret };
   }
 
   async ensureStarted(): Promise<number> {
@@ -160,6 +168,7 @@ export class McpAuthProxy {
     this.#server = null;
     this.#port = null;
     this.#starting = null;
+    this.#serverSecrets.clear();
     if (!server) return;
     await new Promise<void>((resolvePromise) => {
       server.close(() => resolvePromise());
@@ -167,14 +176,6 @@ export class McpAuthProxy {
   }
 
   async #handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const tokenHeader = req.headers[PROXY_AUTH_HEADER];
-    const providedSecret = Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader;
-    if (!providedSecret || !constantTimeEqual(providedSecret, this.#proxySecret)) {
-      res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
-      res.end(JSON.stringify({ error: "forbidden" }));
-      return;
-    }
-
     const reqUrl = new URL(req.url ?? "/", "http://127.0.0.1");
     const match = reqUrl.pathname.match(/^\/mcp\/([^/]+)(\/.*)?$/);
     if (!match?.[1]) {
@@ -185,6 +186,14 @@ export class McpAuthProxy {
 
     const serverName = decodeURIComponent(match[1]);
     const extraPath = match[2] ?? "";
+    const tokenHeader = req.headers[PROXY_AUTH_HEADER];
+    const providedSecret = Array.isArray(tokenHeader) ? tokenHeader[0] : tokenHeader;
+    const expectedSecret = this.#serverSecrets.get(serverName);
+    if (!providedSecret || !expectedSecret || !constantTimeEqual(providedSecret, expectedSecret)) {
+      res.writeHead(403, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "forbidden" }));
+      return;
+    }
     const serverConfig = this.#options.getServer(serverName);
     if (!serverConfig || !serverConfig.enabled) {
       res.writeHead(404, { "content-type": "application/json; charset=utf-8" });
