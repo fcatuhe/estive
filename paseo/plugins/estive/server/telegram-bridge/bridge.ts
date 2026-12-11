@@ -3,7 +3,10 @@ import type { PaseoAgentSendOptions, PaseoApi } from "@getpaseo/client";
 import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import type { AgentTimelineItem, AgentUsage } from "@getpaseo/protocol/agent-types";
 import {
+  type ResolvedTelegramModelShortcut,
+  type ResolvedTelegramModelTarget,
   type ResolvedTelegramRoute,
+  type ResolvedTelegramSettings,
   type TelegramRoute,
   type TelegramSettings,
   resolveTelegramSettings,
@@ -21,6 +24,7 @@ export function resolveRouteAgentConfig(
   route: TelegramRoute | ResolvedTelegramRoute,
   profiles: readonly AgentProfile[],
   topicLabel?: string | null,
+  modelOverride?: ResolvedTelegramModelTarget | null,
 ): ResolvedRouteAgentConfig {
   let profile: AgentProfile | undefined;
   if (route.profileId) {
@@ -31,10 +35,22 @@ export function resolveRouteAgentConfig(
   }
 
   const profileProvider = profile ? (profile.model ? `${profile.provider}/${profile.model}` : profile.provider) : undefined;
-  const provider = route.provider ?? profileProvider;
-  if (!provider) {
+  const baseProviderSpec = route.provider ?? profileProvider;
+  if (!baseProviderSpec && !modelOverride) {
     throw new Error(`Route "${route.id}" has neither provider nor profileId`);
   }
+
+  const baseProvider = baseProviderSpec?.split("/")[0];
+  const providerChanged = Boolean(modelOverride && baseProvider && modelOverride.provider !== baseProvider);
+  const provider = modelOverride
+    ? modelOverride.model
+      ? `${modelOverride.provider}/${modelOverride.model}`
+      : modelOverride.provider
+    : (baseProviderSpec as string);
+
+  const modeId = modelOverride?.modeId ?? (providerChanged ? undefined : (route.modeId ?? profile?.modeId));
+  const thinkingOptionId =
+    modelOverride?.thinkingOptionId ?? (providerChanged ? undefined : (route.thinkingOptionId ?? profile?.thinkingOptionId));
 
   const baseSystemPrompt = profile?.systemPrompt?.trim() || undefined;
   const cleanTopic = topicLabel?.trim() || undefined;
@@ -45,8 +61,8 @@ export function resolveRouteAgentConfig(
 
   return {
     provider,
-    modeId: route.modeId ?? profile?.modeId,
-    thinkingOptionId: route.thinkingOptionId ?? profile?.thinkingOptionId,
+    modeId,
+    thinkingOptionId,
     systemPrompt,
     title,
   };
@@ -88,11 +104,13 @@ export function extractLatestTurnReply(items: readonly AgentTimelineItem[], incl
   return acc.trim();
 }
 import {
+  buildBotCommands,
   describeInboundMediaShort,
   escapeHtml,
   extractInboundMedia,
   extractTopicName,
   formatInboundPrompt,
+  formatModelTargetHtml,
   formatProgressPreview,
   formatSenderName,
   formatStatusMessage,
@@ -102,6 +120,7 @@ import {
   matchesRouteChat,
   normalizeChatActionTopicId,
   normalizeOutboundTopicId,
+  parseModelShortcutCommand,
   type InboundMediaRef,
   type RawProviderQuotaWindow,
   resolveEffectiveRouteForTopic,
@@ -346,6 +365,22 @@ async function sendHtmlChunks(
 export interface TelegramDaemonActions extends PaseoDictationClient {
   cancelAgent(agentId: string): Promise<void>;
   closeItems?(input: { agentIds?: string[]; terminalIds?: string[] }): Promise<unknown>;
+  setAgentModel?(agentId: string, modelId: string | null, options?: { expectedProvider?: string }): Promise<void>;
+  setAgentThinkingOption?(agentId: string, thinkingOptionId: string | null, options?: { expectedProvider?: string }): Promise<unknown>;
+  setAgentMode?(agentId: string, modeId: string, options?: { expectedProvider?: string }): Promise<unknown>;
+  switchAgentProvider?(
+    agentId: string,
+    options: {
+      provider: string;
+      model?: string | null;
+      modeId?: string | null;
+      thinkingOptionId?: string | null;
+      text: string;
+      images?: TurnSendExtras["images"];
+      attachments?: TurnSendExtras["attachments"];
+      activeTurnBehavior?: "queue";
+    },
+  ): Promise<unknown>;
 }
 
 const MAX_TOPIC_CACHE_SIZE = 200;
@@ -415,6 +450,7 @@ interface RouteRuntime {
   recentGroupMessages: string[];
   queuedPrompts: QueuedPrompt[];
   activeReply: ActiveTurnReply | null;
+  pendingModelSwitch: ResolvedTelegramModelTarget | null;
   idleCloseTimer: ReturnType<typeof setTimeout> | null;
   /** Serializes dispatches per route so async album flushes never race inline messages. */
   dispatchChain: Promise<void>;
@@ -462,6 +498,7 @@ export class TelegramBridgeManager {
     }
   >();
   private readonly botLoops: Promise<void>[] = [];
+  private modelShortcuts: ResolvedTelegramModelShortcut[] = [];
   private readonly options: TelegramBridgeManagerOptions;
   private readonly pendingStore?: PendingReplyStore;
   private readonly mediaGroups: MediaGroupBuffer<MediaGroupItem>;
@@ -528,14 +565,16 @@ export class TelegramBridgeManager {
     this.runtimes.clear();
     this.topicRuntimes.clear();
     this.topicNames.clear();
+    this.modelShortcuts = [];
     await this.pendingStore?.flush();
   }
 
-  async applySettings(rawSettings: TelegramSettings): Promise<void> {
+  async applySettings(rawSettings: TelegramSettings | ResolvedTelegramSettings): Promise<void> {
     await this.stop();
     const settings = resolveTelegramSettings(rawSettings);
     if (!settings.enabled) return;
 
+    this.modelShortcuts = settings.modelShortcuts;
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
 
@@ -563,6 +602,7 @@ export class TelegramBridgeManager {
           recentGroupMessages: [],
           queuedPrompts: [],
           activeReply: null,
+          pendingModelSwitch: null,
           idleCloseTimer: null,
           dispatchChain: Promise.resolve(),
         };
@@ -588,6 +628,7 @@ export class TelegramBridgeManager {
         recentGroupMessages: [],
         queuedPrompts: [],
         activeReply: null,
+        pendingModelSwitch: null,
         idleCloseTimer: null,
         dispatchChain: Promise.resolve(),
       };
@@ -637,16 +678,7 @@ export class TelegramBridgeManager {
           rt.polling = true;
           rt.lastError = null;
         }
-        await client
-          .syncBotCommands(
-            [
-              { command: "status", description: "Voir l'état de la session" },
-              { command: "new", description: "Démarrer une nouvelle session" },
-              { command: "stop", description: "Arrêter la réponse en cours" },
-            ],
-            signal,
-          )
-          .catch(() => {});
+        await client.syncBotCommands(buildBotCommands(this.modelShortcuts), signal).catch(() => {});
         break;
       } catch (error) {
         if (signal.aborted) return;
@@ -742,13 +774,14 @@ export class TelegramBridgeManager {
       recentGroupMessages: [],
       queuedPrompts: [],
       activeReply: null,
+      pendingModelSwitch: null,
       idleCloseTimer: null,
       dispatchChain: Promise.resolve(),
     };
     this.topicRuntimes.set(effectiveRoute.id, child);
     if (this.topicRuntimes.size > MAX_TOPIC_CACHE_SIZE) {
       for (const [id, rt] of this.topicRuntimes.entries()) {
-        if (!rt.activeReply && rt.queuedPrompts.length === 0 && id !== effectiveRoute.id) {
+        if (!rt.activeReply && rt.queuedPrompts.length === 0 && !rt.pendingModelSwitch && id !== effectiveRoute.id) {
           this.topicRuntimes.delete(id);
           if (this.topicRuntimes.size <= MAX_TOPIC_CACHE_SIZE) break;
         }
@@ -1041,6 +1074,7 @@ export class TelegramBridgeManager {
       rt.agentId = null;
       rt.agentVerifiedAt = 0;
       rt.lastUsage = null;
+      rt.pendingModelSwitch = null;
       rt.queuedPrompts.length = 0;
       this.clearIdleCloseTimer(rt);
       this.cleanupActiveReply(rt, { clearPending: true });
@@ -1050,6 +1084,18 @@ export class TelegramBridgeManager {
         replyToMessageId,
       });
       return;
+    }
+
+    let effectiveMessageText = cleaned || rawText;
+    const shortcutInvocation = parseModelShortcutCommand(cleaned, this.modelShortcuts, rt.botUsername);
+    if (shortcutInvocation) {
+      const hasTurnMedia = selectInboundMediaSources(rt.route, mediaMessages, msg).length > 0;
+      if (!shortcutInvocation.restText && !hasTurnMedia) {
+        await this.handleBareModelShortcut(rt, shortcutInvocation.target, replyToMessageId, msg.chat.type === "private");
+        return;
+      }
+      rt.pendingModelSwitch = shortcutInvocation.target;
+      effectiveMessageText = shortcutInvocation.restText;
     }
 
     let extras: TurnSendExtras | undefined;
@@ -1068,10 +1114,10 @@ export class TelegramBridgeManager {
         };
       }
       // Every file failed and there is no text: the user already got a warning, skip the turn.
-      if (media.files.length === 0 && !(cleaned || rawText)) return;
+      if (media.files.length === 0 && !effectiveMessageText) return;
     }
 
-    const text = [cleaned || rawText, mediaBlock].filter(Boolean).join("\n\n");
+    const text = [effectiveMessageText, mediaBlock].filter(Boolean).join("\n\n");
     if (!text) return;
 
     const buffered = msg.chat.type !== "private" && rt.recentGroupMessages.length > 0 ? [...rt.recentGroupMessages] : [];
@@ -1090,12 +1136,13 @@ export class TelegramBridgeManager {
       this.clearIdleCloseTimer(rt);
       void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
       const hadCachedAgent = Boolean(rt.agentId);
-      let agentId = await this.resolveOrFindAgentId(rt, true, { skipRefreshIfRecent: true });
+      const hadPendingModelSwitch = Boolean(rt.pendingModelSwitch);
+      let agentId = await this.resolveOrFindAgentId(rt, true, { skipRefreshIfRecent: !hadPendingModelSwitch });
       if (!agentId) throw new Error("Failed to resolve or create Paseo agent");
       try {
         await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId, undefined, extras);
       } catch (firstError) {
-        if (!hadCachedAgent || this.abortController.signal.aborted) throw firstError;
+        if (!hadCachedAgent || hadPendingModelSwitch || this.abortController.signal.aborted) throw firstError;
         // Cached agent may have been archived externally: re-resolve/create once and retry.
         rt.agentId = null;
         rt.agentVerifiedAt = 0;
@@ -1109,6 +1156,142 @@ export class TelegramBridgeManager {
       const message = error instanceof Error ? error.message : String(error);
       rt.lastError = message;
       const userFacingError = msg.chat.type === "private" ? `⚠️ ${message}` : "⚠️ Erreur lors du traitement du message.";
+      await rt.client
+        .sendMessage(rt.route.chatId, userFacingError, {
+          topicId: rt.route.topicId,
+          replyToMessageId,
+        })
+        .catch(() => {});
+    }
+  }
+
+  private async applySameProviderModelTarget(
+    agentId: string,
+    target: ResolvedTelegramModelTarget,
+    current: { model: string | null; thinkingOptionId: string | null; modeId: string | null },
+  ): Promise<{ changed: boolean; applied: ResolvedTelegramModelTarget }> {
+    const needModel = Boolean(target.model && target.model !== current.model);
+    const needThinking = Boolean(target.thinkingOptionId && target.thinkingOptionId !== current.thinkingOptionId);
+    const needMode = Boolean(target.modeId && target.modeId !== current.modeId);
+
+    if (needModel || needThinking || needMode) {
+      if (!this.getDaemonActions) {
+        throw new Error("Paseo daemon actions unavailable for model switching");
+      }
+      const daemon = await this.getDaemonActions();
+      if (needModel) {
+        if (!daemon.setAgentModel) throw new Error("Paseo daemon client does not support setAgentModel");
+        await daemon.setAgentModel(agentId, target.model ?? null, { expectedProvider: target.provider });
+      }
+      if (needThinking) {
+        if (!daemon.setAgentThinkingOption) throw new Error("Paseo daemon client does not support setAgentThinkingOption");
+        await daemon.setAgentThinkingOption(agentId, target.thinkingOptionId ?? null, { expectedProvider: target.provider });
+      }
+      if (needMode) {
+        if (!daemon.setAgentMode) throw new Error("Paseo daemon client does not support setAgentMode");
+        await daemon.setAgentMode(agentId, target.modeId!, { expectedProvider: target.provider });
+      }
+    }
+
+    const effectiveModel = target.model ?? current.model ?? undefined;
+    const effectiveThinking = target.thinkingOptionId ?? current.thinkingOptionId ?? undefined;
+    const effectiveMode = target.modeId ?? current.modeId ?? undefined;
+    return {
+      changed: needModel || needThinking || needMode,
+      applied: {
+        provider: target.provider,
+        ...(effectiveModel ? { model: effectiveModel } : {}),
+        ...(effectiveThinking ? { thinkingOptionId: effectiveThinking } : {}),
+        ...(effectiveMode ? { modeId: effectiveMode } : {}),
+      },
+    };
+  }
+
+  private async handleBareModelShortcut(
+    rt: RouteRuntime,
+    target: ResolvedTelegramModelTarget,
+    replyToMessageId: number | undefined,
+    isPrivate: boolean,
+  ): Promise<void> {
+    try {
+      if (rt.activeReply && !rt.activeReply.finished) {
+        rt.pendingModelSwitch = target;
+        await rt.client.sendMessage(
+          rt.route.chatId,
+          `🤖 Bascule prête vers ${formatModelTargetHtml(target)} (appliquée au prochain message).`,
+          { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
+        );
+        return;
+      }
+
+      const agentId = await this.resolveOrFindAgentId(rt, false);
+      if (!agentId) {
+        rt.pendingModelSwitch = target;
+        await rt.client.sendMessage(
+          rt.route.chatId,
+          `🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`,
+          { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
+        );
+        return;
+      }
+
+      const paseo = await this.getPaseo();
+      const info = await paseo.agents
+        .ref(agentId)
+        .refresh()
+        .catch(() => null);
+      if (!info || info.agent.archivedAt) {
+        rt.agentId = null;
+        rt.agentVerifiedAt = 0;
+        rt.pendingModelSwitch = target;
+        await rt.client.sendMessage(
+          rt.route.chatId,
+          `🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`,
+          { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
+        );
+        return;
+      }
+
+      const currentProvider = info.agent.runtimeInfo?.provider ?? info.agent.provider;
+      const currentModel = info.agent.runtimeInfo?.model ?? info.agent.model ?? null;
+      const currentThinking =
+        info.agent.runtimeInfo?.thinkingOptionId ?? info.agent.effectiveThinkingOptionId ?? info.agent.thinkingOptionId ?? null;
+      const currentMode = info.agent.currentModeId ?? null;
+
+      if (target.provider === currentProvider) {
+        const hadPending = Boolean(rt.pendingModelSwitch);
+        const { changed, applied } = await this.applySameProviderModelTarget(agentId, target, {
+          model: currentModel,
+          thinkingOptionId: currentThinking,
+          modeId: currentMode,
+        });
+        rt.pendingModelSwitch = null;
+        const replyHtml = changed
+          ? `🤖 Modèle actif : ${formatModelTargetHtml(applied)}.`
+          : hadPending
+            ? `🤖 Bascule annulée — toujours sur ${formatModelTargetHtml(applied)}.`
+            : `🤖 Déjà sur ${formatModelTargetHtml(applied)}.`;
+        await rt.client.sendMessage(rt.route.chatId, replyHtml, {
+          topicId: rt.route.topicId,
+          replyToMessageId,
+          rawHtml: true,
+        });
+        rt.lastError = null;
+        return;
+      }
+
+      rt.pendingModelSwitch = target;
+      await rt.client.sendMessage(
+        rt.route.chatId,
+        `🤖 Bascule prête vers ${formatModelTargetHtml(target)} (appliquée au prochain message).`,
+        { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
+      );
+      rt.lastError = null;
+    } catch (error) {
+      if (this.abortController.signal.aborted) return;
+      const message = error instanceof Error ? error.message : String(error);
+      rt.lastError = message;
+      const userFacingError = isPrivate ? `⚠️ ${message}` : "⚠️ Impossible de changer de modèle.";
       await rt.client
         .sendMessage(rt.route.chatId, userFacingError, {
           topicId: rt.route.topicId,
@@ -1188,22 +1371,30 @@ export class TelegramBridgeManager {
     if (!createIfMissing) return null;
 
     const profiles = rt.route.profileId ? ((await paseo.config.get()).config.agentProfiles ?? []) : [];
-    const resolved = resolveRouteAgentConfig(rt.route, profiles, rt.topicLabel);
+    const modelOverride = rt.pendingModelSwitch;
+    const resolved = resolveRouteAgentConfig(rt.route, profiles, rt.topicLabel, modelOverride);
 
     const workspace = await paseo.workspaces.open(rt.route.workspaceCwd);
-    const handle = await workspace.agents.create({
-      config: {
-        provider: resolved.provider,
-        ...(resolved.modeId ? { modeId: resolved.modeId } : {}),
-        ...(resolved.thinkingOptionId ? { thinkingOptionId: resolved.thinkingOptionId } : {}),
-        ...(resolved.systemPrompt ? { systemPrompt: resolved.systemPrompt } : {}),
-      },
-      title: resolved.title,
-      metadata: {
-        [TELEGRAM_ROUTE_METADATA_KEY]: rt.route.id,
-        ...(rt.route.muteChime ? { [AGENT_CHIME_MUTE_METADATA_KEY]: true } : {}),
-      },
-    });
+    let handle: Awaited<ReturnType<typeof workspace.agents.create>>;
+    try {
+      handle = await workspace.agents.create({
+        config: {
+          provider: resolved.provider,
+          ...(resolved.modeId ? { modeId: resolved.modeId } : {}),
+          ...(resolved.thinkingOptionId ? { thinkingOptionId: resolved.thinkingOptionId } : {}),
+          ...(resolved.systemPrompt ? { systemPrompt: resolved.systemPrompt } : {}),
+        },
+        title: resolved.title,
+        metadata: {
+          [TELEGRAM_ROUTE_METADATA_KEY]: rt.route.id,
+          ...(rt.route.muteChime ? { [AGENT_CHIME_MUTE_METADATA_KEY]: true } : {}),
+        },
+      });
+    } finally {
+      if (modelOverride && rt.pendingModelSwitch === modelOverride) {
+        rt.pendingModelSwitch = null;
+      }
+    }
 
     rt.agentId = handle.id;
     rt.agentVerifiedAt = Date.now();
@@ -1224,7 +1415,7 @@ export class TelegramBridgeManager {
 
     // Handle a message arriving while a turn is already active on this route.
     if (rt.activeReply && !rt.activeReply.finished) {
-      if (rt.route.activeTurnBehavior === "queue") {
+      if (rt.pendingModelSwitch || rt.route.activeTurnBehavior === "queue") {
         rt.queuedPrompts.push({ prompt, replyToMessageId, ...(extras ? { extras } : {}) });
         return;
       }
@@ -1241,6 +1432,35 @@ export class TelegramBridgeManager {
 
     if (this.abortController.signal.aborted) return;
 
+    let providerSwitch: ResolvedTelegramModelTarget | null = null;
+    if (rt.pendingModelSwitch) {
+      const target = rt.pendingModelSwitch;
+      const info = await agent.refresh().catch(() => null);
+      const currentProvider = info?.agent.runtimeInfo?.provider ?? info?.agent.provider ?? null;
+      const currentModel = info?.agent.runtimeInfo?.model ?? info?.agent.model ?? null;
+      const currentThinking =
+        info?.agent.runtimeInfo?.thinkingOptionId ?? info?.agent.effectiveThinkingOptionId ?? info?.agent.thinkingOptionId ?? null;
+      const currentMode = info?.agent.currentModeId ?? null;
+
+      if (currentProvider && target.provider === currentProvider) {
+        try {
+          await this.applySameProviderModelTarget(agentId, target, {
+            model: currentModel,
+            thinkingOptionId: currentThinking,
+            modeId: currentMode,
+          });
+        } finally {
+          if (rt.pendingModelSwitch === target) {
+            rt.pendingModelSwitch = null;
+          }
+        }
+      } else {
+        providerSwitch = target;
+      }
+    }
+
+    if (this.abortController.signal.aborted) return;
+
     const { replyState, ready } = this.attachTurnReply(rt, agent, agentId, { replyToMessageId });
     try {
       await ready;
@@ -1248,9 +1468,37 @@ export class TelegramBridgeManager {
         this.cleanupActiveReply(rt);
         return;
       }
-      await agent.send(prompt, { activeTurnBehavior: sendBehavior ?? rt.route.activeTurnBehavior, ...extras });
+      if (providerSwitch) {
+        if (!this.getDaemonActions) {
+          throw new Error("Paseo daemon actions unavailable for provider switching");
+        }
+        const daemon = await this.getDaemonActions();
+        if (!daemon.switchAgentProvider) {
+          throw new Error("Paseo daemon client does not support switchAgentProvider");
+        }
+        try {
+          await daemon.switchAgentProvider(agentId, {
+            provider: providerSwitch.provider,
+            model: providerSwitch.model ?? null,
+            ...(providerSwitch.modeId ? { modeId: providerSwitch.modeId } : {}),
+            ...(providerSwitch.thinkingOptionId ? { thinkingOptionId: providerSwitch.thinkingOptionId } : {}),
+            text: prompt,
+            ...(extras?.images && extras.images.length > 0 ? { images: extras.images } : {}),
+            ...(extras?.attachments && extras.attachments.length > 0 ? { attachments: extras.attachments } : {}),
+          });
+        } finally {
+          if (rt.pendingModelSwitch === providerSwitch) {
+            rt.pendingModelSwitch = null;
+          }
+        }
+      } else {
+        await agent.send(prompt, { activeTurnBehavior: sendBehavior ?? rt.route.activeTurnBehavior, ...extras });
+      }
       this.persistPendingReply(rt, replyState);
     } catch (error) {
+      if (providerSwitch && rt.pendingModelSwitch === providerSwitch) {
+        rt.pendingModelSwitch = null;
+      }
       this.cleanupActiveReply(rt, { clearPending: true });
       throw error;
     }
@@ -1711,17 +1959,29 @@ export class TelegramBridgeManager {
       }
     }
 
-    const provider = agent?.runtimeInfo?.provider ?? agent?.provider ?? rt.route.provider?.split("/")[0] ?? rt.route.profileId ?? "paseo";
+    const pending = rt.pendingModelSwitch;
+    const provider =
+      agent?.runtimeInfo?.provider ??
+      agent?.provider ??
+      pending?.provider ??
+      rt.route.provider?.split("/")[0] ??
+      rt.route.profileId ??
+      "paseo";
     const model =
       agent?.runtimeInfo?.model ??
       agent?.model ??
-      (rt.route.provider?.includes("/") ? rt.route.provider.split("/").slice(1).join("/") : null);
+      (agent
+        ? null
+        : pending
+          ? (pending.model ?? null)
+          : rt.route.provider?.includes("/")
+            ? rt.route.provider.split("/").slice(1).join("/")
+            : null);
     const thinking =
       agent?.runtimeInfo?.thinkingOptionId ??
       agent?.effectiveThinkingOptionId ??
       agent?.thinkingOptionId ??
-      rt.route.thinkingOptionId ??
-      null;
+      (agent ? null : pending ? (pending.thinkingOptionId ?? null) : (rt.route.thinkingOptionId ?? null));
     const airialRule =
       typeof agent?.metadata?.["agent-airial.rule"] === "string"
         ? agent.metadata["agent-airial.rule"]
@@ -1785,6 +2045,7 @@ export class TelegramBridgeManager {
       provider,
       model,
       thinking,
+      pendingModelSwitch: agent ? pending : null,
       cwd: agent?.cwd ?? rt.route.workspaceCwd,
       homeDir: homedir(),
       airialRule,

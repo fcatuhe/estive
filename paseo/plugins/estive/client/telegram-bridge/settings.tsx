@@ -23,7 +23,7 @@ export function TelegramSettingsScreen(surface: PluginSurfaceProps) {
       settings={settings}
       schema={telegramSettingsSchema}
       statusSectionTitle="Live routes"
-      jsonHint="Enable or disable the feature under Settings → Estive. Prefer botTokenSecretTool or botTokenEnv over plaintext botToken. Group routes require a non-empty allowedUserIds list."
+      jsonHint='Enable or disable the feature under Settings → Estive. Prefer botTokenSecretTool or botTokenEnv over plaintext botToken. Group routes require a non-empty allowedUserIds list. Customize slash model shortcuts via "modelShortcuts" (defaults: neon, opus, sol; set {} to disable).'
       warningMessage={
         hasPlaintextToken
           ? "One or more routes store a plaintext botToken in host settings. Prefer botTokenSecretTool (gnome-keyring) or botTokenEnv."

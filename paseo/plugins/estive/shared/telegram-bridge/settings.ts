@@ -67,15 +67,72 @@ export const telegramRouteSchema = z
     message: "Group routes (negative chatId) must specify a non-empty allowedUserIds allowlist",
   });
 
+export const RESERVED_TELEGRAM_COMMANDS: ReadonlySet<string> = new Set(["status", "new", "stop"]);
+
+export const telegramModelShortcutNameSchema = z
+  .string()
+  .regex(/^[a-z0-9_]{1,32}$/, {
+    message: "Shortcut name must be 1–32 lowercase letters, digits, or underscores",
+  })
+  .refine((name) => !RESERVED_TELEGRAM_COMMANDS.has(name), {
+    message: "Shortcut name conflicts with a built-in Telegram command (status, new, stop)",
+  });
+
+export const telegramModelShortcutObjectSchema = z.object({
+  provider: z.string().trim().min(1),
+  model: z.string().trim().min(1).optional(),
+  modeId: z.string().trim().min(1).optional(),
+  thinkingOptionId: z.string().trim().min(1).optional(),
+  description: z.string().trim().min(1).max(256).optional(),
+});
+
+export const telegramModelShortcutStringSchema = z
+  .string()
+  .trim()
+  .min(1)
+  .refine(
+    (value) => {
+      const slashIdx = value.indexOf("/");
+      if (slashIdx === -1) return true;
+      const provider = value.slice(0, slashIdx).trim();
+      const model = value.slice(slashIdx + 1).trim();
+      return provider.length > 0 && model.length > 0;
+    },
+    { message: 'Shortcut target must be "<provider>" or "<provider>/<model>"' },
+  );
+
+export const telegramModelShortcutSchema = z.union([telegramModelShortcutStringSchema, telegramModelShortcutObjectSchema]);
+
+export type TelegramModelShortcutInput = z.infer<typeof telegramModelShortcutSchema>;
+
+export const DEFAULT_TELEGRAM_MODEL_SHORTCUTS: Readonly<Record<string, TelegramModelShortcutInput>> = {
+  neon: "antigravity/gemini-4-neon",
+  opus: "claude/claude-opus-5-5",
+  sol: "codex/gpt-6.2-sol",
+};
+
 export const telegramSettingsSchema = z.object({
   enabled: z.boolean().optional(),
   routes: z.array(telegramRouteSchema).default([]),
+  modelShortcuts: z.record(telegramModelShortcutNameSchema, telegramModelShortcutSchema).optional(),
 });
 
 export type SecretToolRef = z.infer<typeof secretToolRefSchema>;
 export type TelegramTopicOverride = z.infer<typeof telegramTopicOverrideSchema>;
 export type TelegramRoute = z.infer<typeof telegramRouteSchema>;
 export type TelegramSettings = z.infer<typeof telegramSettingsSchema>;
+
+export interface ResolvedTelegramModelTarget {
+  provider: string;
+  model?: string;
+  modeId?: string;
+  thinkingOptionId?: string;
+}
+
+export interface ResolvedTelegramModelShortcut extends ResolvedTelegramModelTarget {
+  name: string;
+  description?: string;
+}
 
 export interface ResolvedTelegramRoute {
   id: string;
@@ -113,6 +170,31 @@ export interface ResolvedTelegramRoute {
 export interface ResolvedTelegramSettings {
   enabled: boolean;
   routes: ResolvedTelegramRoute[];
+  modelShortcuts: ResolvedTelegramModelShortcut[];
+}
+
+export function resolveTelegramModelShortcut(name: string, entry: TelegramModelShortcutInput): ResolvedTelegramModelShortcut {
+  const normalizedName = name.trim().toLowerCase();
+  if (typeof entry === "string") {
+    const trimmed = entry.trim();
+    const slashIdx = trimmed.indexOf("/");
+    if (slashIdx === -1) {
+      return { name: normalizedName, provider: trimmed };
+    }
+    return {
+      name: normalizedName,
+      provider: trimmed.slice(0, slashIdx).trim(),
+      model: trimmed.slice(slashIdx + 1).trim(),
+    };
+  }
+  return {
+    name: normalizedName,
+    provider: entry.provider.trim(),
+    ...(entry.model ? { model: entry.model.trim() } : {}),
+    ...(entry.modeId ? { modeId: entry.modeId.trim() } : {}),
+    ...(entry.thinkingOptionId ? { thinkingOptionId: entry.thinkingOptionId.trim() } : {}),
+    ...(entry.description ? { description: entry.description.trim() } : {}),
+  };
 }
 
 export function resolveTelegramRoute(route: TelegramRoute): ResolvedTelegramRoute {
@@ -150,10 +232,16 @@ export function resolveTelegramRoute(route: TelegramRoute): ResolvedTelegramRout
   };
 }
 
-export function resolveTelegramSettings(settings: TelegramSettings): ResolvedTelegramSettings {
+export function resolveTelegramSettings(settings: TelegramSettings | ResolvedTelegramSettings): ResolvedTelegramSettings {
+  const modelShortcuts = Array.isArray(settings.modelShortcuts)
+    ? settings.modelShortcuts
+    : Object.entries(settings.modelShortcuts ?? DEFAULT_TELEGRAM_MODEL_SHORTCUTS).map(([name, entry]) =>
+        resolveTelegramModelShortcut(name, entry),
+      );
   return {
     enabled: settings.enabled ?? true,
     routes: settings.routes.map(resolveTelegramRoute),
+    modelShortcuts,
   };
 }
 

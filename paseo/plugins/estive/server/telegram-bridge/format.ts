@@ -1,4 +1,10 @@
-import { type ResolvedTelegramRoute, type TelegramRoute, resolveTelegramRoute } from "../../shared/telegram-bridge/settings.ts";
+import {
+  type ResolvedTelegramModelShortcut,
+  type ResolvedTelegramModelTarget,
+  type ResolvedTelegramRoute,
+  type TelegramRoute,
+  resolveTelegramRoute,
+} from "../../shared/telegram-bridge/settings.ts";
 import {
   BARE_FILE_URL_RE,
   MD_IMAGE_RE,
@@ -734,6 +740,7 @@ export interface StatusMessageInput {
   provider: string;
   model: string | null;
   thinking: string | null;
+  pendingModelSwitch?: ResolvedTelegramModelTarget | null;
   cwd: string;
   homeDir?: string;
   airialRule?: string | null;
@@ -742,6 +749,113 @@ export interface StatusMessageInput {
   pendingPermissions: number;
   quotas: readonly StatusQuotaWindow[];
   now?: number;
+}
+
+export const KNOWN_THINKING_LEVELS: ReadonlySet<string> = new Set([
+  "off",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+]);
+
+export interface ParsedModelShortcutInvocation {
+  shortcut: ResolvedTelegramModelShortcut;
+  target: ResolvedTelegramModelTarget;
+  thinkingOverride?: string;
+  restText: string;
+}
+
+/**
+ * Parses a Telegram model shortcut command such as `/opus`, `/opus high`, `/opus:high`,
+ * `/opus <prompt>`, or `/opus:high <prompt>`. Returns null if the message does not start with
+ * a configured shortcut (or targets another bot with `@other_bot`).
+ */
+export function parseModelShortcutCommand(
+  text: string,
+  shortcuts: readonly ResolvedTelegramModelShortcut[],
+  botUsername: string | null,
+): ParsedModelShortcutInvocation | null {
+  if (shortcuts.length === 0) return null;
+  const trimmed = text.trim();
+  const match = /^\/([^\s]+)(?:\s+([\s\S]*))?$/.exec(trimmed);
+  if (!match) return null;
+
+  const rawToken = match[1];
+  const tail = (match[2] ?? "").trim();
+
+  let rawCmd = rawToken;
+  const atIdx = rawToken.indexOf("@");
+  if (atIdx !== -1) {
+    const targetBot = rawToken.slice(atIdx + 1).toLowerCase();
+    if (!botUsername || targetBot !== botUsername.toLowerCase()) return null;
+    rawCmd = rawToken.slice(0, atIdx);
+  }
+
+  let cmdName = rawCmd.toLowerCase();
+  let explicitLevel: string | undefined;
+  const colonIdx = rawCmd.indexOf(":");
+  if (colonIdx !== -1) {
+    cmdName = rawCmd.slice(0, colonIdx).toLowerCase();
+    const candidate = rawCmd.slice(colonIdx + 1).toLowerCase();
+    if (!KNOWN_THINKING_LEVELS.has(candidate)) return null;
+    explicitLevel = candidate;
+  }
+
+  const shortcut = shortcuts.find((item) => item.name === cmdName);
+  if (!shortcut) return null;
+
+  let thinkingOverride = explicitLevel;
+  let restText = tail;
+  if (!thinkingOverride && tail.length > 0 && !/\s/.test(tail) && KNOWN_THINKING_LEVELS.has(tail.toLowerCase())) {
+    thinkingOverride = tail.toLowerCase();
+    restText = "";
+  }
+
+  const effectiveThinking = thinkingOverride ?? shortcut.thinkingOptionId;
+  const target: ResolvedTelegramModelTarget = {
+    provider: shortcut.provider,
+    ...(shortcut.model ? { model: shortcut.model } : {}),
+    ...(shortcut.modeId ? { modeId: shortcut.modeId } : {}),
+    ...(effectiveThinking ? { thinkingOptionId: effectiveThinking } : {}),
+  };
+
+  return {
+    shortcut,
+    target,
+    ...(thinkingOverride ? { thinkingOverride } : {}),
+    restText,
+  };
+}
+
+export function formatModelTargetHtml(target: {
+  provider: string;
+  model?: string | null;
+  thinkingOptionId?: string | null;
+}): string {
+  const modelPart = target.model ? `${target.provider} / ${target.model}` : target.provider;
+  const thinkingPart = target.thinkingOptionId ? ` (${target.thinkingOptionId})` : "";
+  return `<code>${escapeHtml(modelPart)}</code>${escapeHtml(thinkingPart)}`;
+}
+
+export function buildBotCommands(
+  shortcuts: readonly ResolvedTelegramModelShortcut[],
+): Array<{ command: string; description: string }> {
+  const builtIns = [
+    { command: "status", description: "Voir l'état de la session" },
+    { command: "new", description: "Démarrer une nouvelle session" },
+    { command: "stop", description: "Arrêter la réponse en cours" },
+  ];
+  const shortcutCommands = shortcuts.map((sc) => {
+    const target = sc.model ? `${sc.provider}/${sc.model}` : sc.provider;
+    const thinking = sc.thinkingOptionId ? ` (${sc.thinkingOptionId})` : "";
+    const description = (sc.description ?? `Modèle ${target}${thinking}`).slice(0, 256);
+    return { command: sc.name, description };
+  });
+  return [...builtIns, ...shortcutCommands].slice(0, 100);
 }
 
 function formatTokenCount(tokens: number): string {
@@ -774,9 +888,10 @@ export function formatStatusMessage(input: StatusMessageInput): string {
   const lines: string[] = [];
   lines.push(`<b>${escapeHtml(input.title)}</b> · ${formatFrenchStatus(input.status)}`);
 
-  const modelPart = input.model ? `${input.provider} / ${input.model}` : input.provider;
-  const thinkingPart = input.thinking ? ` (${input.thinking})` : "";
-  lines.push(`🤖 <code>${escapeHtml(modelPart)}</code>${escapeHtml(thinkingPart)}`);
+  lines.push(`🤖 ${formatModelTargetHtml({ provider: input.provider, model: input.model, thinkingOptionId: input.thinking })}`);
+  if (input.pendingModelSwitch) {
+    lines.push(`↪️ Prochain message : ${formatModelTargetHtml(input.pendingModelSwitch)}`);
+  }
 
   if (input.contextUsedTokens !== null && input.contextUsedTokens > 0) {
     if (input.contextMaxTokens && input.contextMaxTokens > 0) {
