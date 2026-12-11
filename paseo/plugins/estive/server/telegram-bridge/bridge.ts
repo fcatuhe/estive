@@ -1198,7 +1198,12 @@ export class TelegramBridgeManager {
       agent?.thinkingOptionId ??
       rt.route.thinkingOptionId ??
       null;
-    const sandboxRule = typeof agent?.metadata?.["agent-sandbox.rule"] === "string" ? agent.metadata["agent-sandbox.rule"] : null;
+    const airialRule =
+      typeof agent?.metadata?.["agent-airial.rule"] === "string"
+        ? agent.metadata["agent-airial.rule"]
+        : typeof agent?.metadata?.["agent-sandbox.rule"] === "string"
+          ? agent.metadata["agent-sandbox.rule"]
+          : null;
 
     let contextUsedTokens: number | null = rt.lastUsage?.contextWindowUsedTokens ?? rt.lastUsage?.inputTokens ?? null;
     let contextMaxTokens: number | null = rt.lastUsage?.contextWindowMaxTokens ?? null;
@@ -1258,7 +1263,7 @@ export class TelegramBridgeManager {
       thinking,
       cwd: agent?.cwd ?? rt.route.workspaceCwd,
       homeDir: homedir(),
-      sandboxRule,
+      airialRule,
       contextUsedTokens,
       contextMaxTokens,
       pendingPermissions: Array.isArray(agent?.pendingPermissions) ? agent.pendingPermissions.length : 0,

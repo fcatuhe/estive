@@ -12,7 +12,7 @@ Unified Paseo companion plugin that bundles nine features inside one plugin proc
 
 **VPS** *(opt-in)*
 - **Host monitor**: sidebar CPU, RAM, disk, and daemon RPC latency (`Offline` when unreachable), with a 3-minute sparkline popover and per-disk breakdown.
-- **Agent sandbox**: isolates matching Linux agents and terminals with bubblewrap, rootless `pasta` loopback isolation, blind SSH agent + auto-wrapper, selective blind HTTP/GitHub auth proxy, and a filtered D-Bus Secret Service proxy (configured under Settings → Sandbox).
+- **Agent airial**: isolates matching Linux agents and terminals with bubblewrap, rootless `pasta` loopback isolation, blind SSH agent + auto-wrapper, selective blind HTTP/GitHub auth proxy, and a filtered D-Bus Secret Service proxy (configured under Settings → Airial).
 - **Telegram bridge**: bridges Telegram DMs, groups, and Forum topics (`perTopicSessions` + `topicOverrides`) to persistent Paseo agents over long polling with voice STT, live progress previews, and `/status` / `/new` / `/stop` commands (configured under Settings → Telegram).
 
 Disabling a feature tears down its watchers, secret proxies, Telegram polling loops, and client listeners without reloading Paseo (already-running sandboxed agent processes remain wrapped until closed).

@@ -17,7 +17,7 @@ test("General defaults match expectations while opt-in features default to disab
     modelFallback: false,
     pageScroll: false,
     hostMonitor: false,
-    agentSandbox: false,
+    agentAirial: false,
     telegramBridge: false,
   });
 });
@@ -67,7 +67,7 @@ test("every Estive feature belongs to one of the General, Workstation, or VPS se
     [
       ["general", ["tokenRate", "usagePace", "agentChime", "modelFallback"]],
       ["workstation", ["pageScroll", "omarchyTheme"]],
-      ["vps", ["hostMonitor", "agentSandbox", "telegramBridge"]],
+      ["vps", ["hostMonitor", "agentAirial", "telegramBridge"]],
     ],
   );
 });

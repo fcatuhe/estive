@@ -3,16 +3,17 @@ import { homedir } from "node:os";
 import { isAbsolute, posix, resolve } from "node:path";
 import type { PluginLaunchWrap } from "@getpaseo/plugin/server";
 import {
-  type ResolvedSandboxRule,
-  type SandboxRule,
-  type SandboxSettings,
-  resolveSandboxRule,
-  resolveSandboxSettings,
-} from "../../shared/agent-sandbox/settings.ts";
+  type AirialRule,
+  type AirialSettings,
+  type ResolvedAirialRule,
+  resolveAirialRule,
+  resolveAirialSettings,
+} from "../../shared/agent-airial/settings.ts";
 import type { HttpProxyRuntime } from "./http-proxy.ts";
 import type { SshRuntimeMount } from "./ssh-agent.ts";
 
-export const SANDBOX_METADATA_KEY = "agent-sandbox.rule";
+export const AIRIAL_METADATA_KEY = "agent-airial.rule";
+export const LEGACY_SANDBOX_METADATA_KEY = "agent-sandbox.rule";
 
 const SYSTEM_RO_DIRS = ["/usr", "/lib", "/lib64", "/bin", "/sbin", "/etc", "/opt"] as const;
 
@@ -22,23 +23,23 @@ const FORBIDDEN_SYSTEM_PREFIXES = ["/etc", "/proc", "/sys", "/dev", "/run"] as c
 const FORBIDDEN_HOME_SUBPATHS = [".ssh", ".gnupg", ".paseo", ".config", ".local/share/keyrings"] as const;
 
 /**
- * Resolves an inside-sandbox read-only runtime mount path (e.g. for secret proxy, SSH bundle, or HTTP CA certs).
+ * Resolves an inside-airial read-only runtime mount path (e.g. for `ssh`, `certs`, or `secrets`).
  */
-export function resolveSandboxRuntimeDir(xdgRuntimeDir: string | null | undefined, sandboxHome: string, name: string): string {
+export function resolveAirialRuntimeDir(xdgRuntimeDir: string | null | undefined, airialHome: string, name: string): string {
   if (xdgRuntimeDir && isAbsolute(xdgRuntimeDir)) {
-    return posix.join(xdgRuntimeDir, `paseo-sandbox-${name}`);
+    return posix.join(xdgRuntimeDir, `airial-${name}`);
   }
-  return posix.join(sandboxHome, `.paseo-sandbox-${name}`);
+  return posix.join(airialHome, `.airial-${name}`);
 }
 
 /**
- * Resolves the sandbox root directory that serves as both the writable workspace
- * and `$HOME` inside the sandbox. When `resolvedCwd` is inside one of the rule's
+ * Resolves the airial root directory that serves as both the writable workspace
+ * and `$HOME` inside the airial. When `resolvedCwd` is inside one of the rule's
  * `cwdPrefixes`, anchors `$HOME` on the longest matching prefix so terminals or
  * commands started in a subdirectory share the same persistent home.
  */
-export function resolveSandboxRoot(
-  rule: SandboxRule | ResolvedSandboxRule,
+export function resolveAirialRoot(
+  rule: AirialRule | ResolvedAirialRule,
   resolvedCwd: string,
   realHome: string,
   resolveRealPath: (p: string) => string = realpathSync,
@@ -54,7 +55,7 @@ export function resolveSandboxRoot(
     }
   }
   const root = bestPrefix ?? resolvedCwd;
-  assertSafeSandboxCwd(root, realHome, resolveRealPath);
+  assertSafeAirialCwd(root, realHome, resolveRealPath);
   return root;
 }
 
@@ -105,7 +106,7 @@ export function isPathWithin(
 /**
  * Rejects dangerous working directories that would undo `--tmpfs $HOME` or expose host internals.
  */
-export function assertSafeSandboxCwd(
+export function assertSafeAirialCwd(
   resolvedCwd: string,
   homeDir: string = homedir(),
   resolveRealPath: (p: string) => string = realpathSync,
@@ -114,31 +115,31 @@ export function assertSafeSandboxCwd(
   const realHome = canonicalizePath(homeDir, homeDir, resolveRealPath);
 
   if (realCwd === "/") {
-    throw new Error(`agent-sandbox: refusing to bind-mount root directory "/" as sandbox cwd`);
+    throw new Error(`agent-airial: refusing to bind-mount root directory "/" as airial cwd`);
   }
   if (realCwd === realHome || isPathWithin(realHome, realCwd, realHome, resolveRealPath)) {
-    throw new Error(`agent-sandbox: refusing to bind-mount host home or ancestor "${realCwd}" as sandbox cwd`);
+    throw new Error(`agent-airial: refusing to bind-mount host home or ancestor "${realCwd}" as airial cwd`);
   }
   for (const sysPrefix of FORBIDDEN_SYSTEM_PREFIXES) {
     if (isPathWithin(realCwd, sysPrefix, realHome, resolveRealPath)) {
-      throw new Error(`agent-sandbox: refusing to bind-mount sensitive system directory "${realCwd}" as sandbox cwd`);
+      throw new Error(`agent-airial: refusing to bind-mount sensitive system directory "${realCwd}" as airial cwd`);
     }
   }
   for (const rel of FORBIDDEN_HOME_SUBPATHS) {
     const forbidden = posix.join(realHome, rel);
     if (isPathWithin(realCwd, forbidden, realHome, resolveRealPath)) {
-      throw new Error(`agent-sandbox: refusing to bind-mount sensitive host path "${realCwd}" as sandbox cwd`);
+      throw new Error(`agent-airial: refusing to bind-mount sensitive host path "${realCwd}" as airial cwd`);
     }
   }
 }
 
-export function matchSandboxRule(
-  settings: SandboxSettings,
+export function matchAirialRule(
+  settings: AirialSettings,
   ctx: MatchContext,
   homeDir: string = homedir(),
   resolveRealPath: (p: string) => string = realpathSync,
-): ResolvedSandboxRule | null {
-  const resolved = resolveSandboxSettings(settings);
+): ResolvedAirialRule | null {
+  const resolved = resolveAirialSettings(settings);
   if (!resolved.enabled) return null;
 
   // Match explicit host rules first so caller-controlled metadata cannot downgrade a stricter workspace/cwd rule.
@@ -150,8 +151,13 @@ export function matchSandboxRule(
     if (ctx.cwd && cwdPrefixes.some((prefix) => isPathWithin(ctx.cwd as string, prefix, homeDir, resolveRealPath))) return rule;
   }
 
-  // Fallback to rule ID stamped at creation time (e.g. if workspace metadata outlived a prefix rename).
-  const forcedRuleId = typeof ctx.metadata?.[SANDBOX_METADATA_KEY] === "string" ? ctx.metadata[SANDBOX_METADATA_KEY] : null;
+  // Fallback to rule ID stamped at creation time (including legacy agent-sandbox.rule metadata).
+  const forcedRuleId =
+    typeof ctx.metadata?.[AIRIAL_METADATA_KEY] === "string"
+      ? (ctx.metadata[AIRIAL_METADATA_KEY] as string)
+      : typeof ctx.metadata?.[LEGACY_SANDBOX_METADATA_KEY] === "string"
+        ? (ctx.metadata[LEGACY_SANDBOX_METADATA_KEY] as string)
+        : null;
   if (forcedRuleId) {
     const forced = resolved.rules.find((rule) => rule.enabled && rule.id === forcedRuleId);
     if (forced) return forced;
@@ -163,7 +169,7 @@ export function matchSandboxRule(
 export interface BuildWrapOptions {
   bwrapPath: string;
   pastaPath?: string | null;
-  rule: SandboxRule | ResolvedSandboxRule;
+  rule: AirialRule | ResolvedAirialRule;
   cwd: string;
   homeDir?: string;
   xdgRuntimeDir?: string | null;
@@ -191,19 +197,19 @@ export function buildBwrapWrap({
   pathExists = existsSync,
   resolveRealPath = realpathSync,
 }: BuildWrapOptions): PluginLaunchWrap {
-  const rule = resolveSandboxRule(rawRule);
+  const rule = resolveAirialRule(rawRule);
   if (!isAbsolute(bwrapPath)) {
-    throw new Error(`agent-sandbox: bwrapPath must be absolute, got "${bwrapPath}"`);
+    throw new Error(`agent-airial: bwrapPath must be absolute, got "${bwrapPath}"`);
   }
   const usePasta = !rule.unshareNet && rule.isolateLoopback && Boolean(pastaPath);
   if (usePasta && !isAbsolute(pastaPath as string)) {
-    throw new Error(`agent-sandbox: pastaPath must be absolute, got "${pastaPath}"`);
+    throw new Error(`agent-airial: pastaPath must be absolute, got "${pastaPath}"`);
   }
 
   const realHome = canonicalizePath(homeDir, homeDir, resolveRealPath);
   const resolvedCwd = canonicalizePath(cwd, realHome, resolveRealPath);
-  assertSafeSandboxCwd(resolvedCwd, realHome, resolveRealPath);
-  const sandboxHome = resolveSandboxRoot(rule, resolvedCwd, realHome, resolveRealPath);
+  assertSafeAirialCwd(resolvedCwd, realHome, resolveRealPath);
+  const airialHome = resolveAirialRoot(rule, resolvedCwd, realHome, resolveRealPath);
 
   const args: string[] = ["--die-with-parent", "--unshare-pid"];
 
@@ -251,14 +257,14 @@ export function buildBwrapWrap({
     args.push("--tmpfs", xdgRuntimeDir);
   }
 
-  // Keep mise shims/installs available read-only when present so node/tools work inside the sandbox.
+  // Keep mise shims/installs available read-only when present so node/tools work inside the airial.
   const miseDir = posix.join(realHome, ".local", "share", "mise");
   if (pathExists(miseDir)) {
     args.push("--ro-bind", miseDir, miseDir);
   }
 
-  // Mount the validated sandbox root read-write; it serves as both the workspace and `$HOME`.
-  args.push("--bind", sandboxHome, sandboxHome);
+  // Mount the validated airial root read-write; it serves as both the workspace and `$HOME`.
+  args.push("--bind", airialHome, airialHome);
 
   // Mount explicitly configured read-only paths.
   for (const rawPath of rule.extraRoBinds) {
@@ -277,31 +283,31 @@ export function buildBwrapWrap({
   }
 
   // Mount dedicated provider auth files/dirs: `host` resolves `~` against host `$HOME`,
-  // while `sandbox` resolves `~` against the sandbox `$HOME` (`sandboxHome`).
+  // while `target` resolves `~` against the airial `$HOME` (`airialHome`).
   for (const mount of rule.providerAuthBinds) {
     const hostPath = canonicalizePath(mount.host, realHome, resolveRealPath);
-    const sandboxPath = expandHome(mount.sandbox, sandboxHome);
+    const targetPath = expandHome(mount.target, airialHome);
     if (pathExists(hostPath)) {
-      args.push(mount.readOnly ? "--ro-bind" : "--bind", hostPath, sandboxPath);
+      args.push(mount.readOnly ? "--ro-bind" : "--bind", hostPath, targetPath);
     }
   }
 
   // Mount read-only SSH runtime bundle (wrappers + public keys + generated ssh_config + isolated agent socket).
-  if (sshRuntime && isAbsolute(sshRuntime.hostDir) && isAbsolute(sshRuntime.sandboxMountDir)) {
-    args.push("--ro-bind", sshRuntime.hostDir, sshRuntime.sandboxMountDir);
+  if (sshRuntime && isAbsolute(sshRuntime.hostDir) && isAbsolute(sshRuntime.airialMountDir)) {
+    args.push("--ro-bind", sshRuntime.hostDir, sshRuntime.airialMountDir);
   }
 
   // Mount read-only HTTP auth proxy public CA certificates (private CA key stays strictly on the host).
-  if (httpProxy && isAbsolute(httpProxy.hostCertDir) && isAbsolute(httpProxy.sandboxCertDir)) {
-    args.push("--ro-bind", httpProxy.hostCertDir, httpProxy.sandboxCertDir);
+  if (httpProxy && isAbsolute(httpProxy.hostCertDir) && isAbsolute(httpProxy.airialCertDir)) {
+    args.push("--ro-bind", httpProxy.hostCertDir, httpProxy.airialCertDir);
   }
 
   // Wipe inherited host environment completely so API keys, tokens, and session vars cannot leak,
-  // then re-inject only a minimal safe allowlist with HOME/XDG anchored on `sandboxHome`.
+  // then re-inject only a minimal safe allowlist with HOME/XDG anchored on `airialHome`.
   args.push("--clearenv");
 
   const basePath = rule.extraEnv.PATH ?? hostEnv.PATH ?? "/usr/local/bin:/usr/bin:/bin";
-  const effectivePath = sshRuntime?.sandboxBinDir ? `${sshRuntime.sandboxBinDir}:${basePath}` : basePath;
+  const effectivePath = sshRuntime?.airialBinDir ? `${sshRuntime.airialBinDir}:${basePath}` : basePath;
   if (effectivePath.length > 0) {
     args.push("--setenv", "PATH", effectivePath);
   }
@@ -315,39 +321,39 @@ export function buildBwrapWrap({
   args.push(
     "--setenv",
     "HOME",
-    sandboxHome,
+    airialHome,
     "--setenv",
     "TMPDIR",
     "/tmp",
     "--setenv",
     "XDG_CONFIG_HOME",
-    posix.join(sandboxHome, ".config"),
+    posix.join(airialHome, ".config"),
     "--setenv",
     "XDG_CACHE_HOME",
-    posix.join(sandboxHome, ".cache"),
+    posix.join(airialHome, ".cache"),
     "--setenv",
     "XDG_DATA_HOME",
-    posix.join(sandboxHome, ".local", "share"),
+    posix.join(airialHome, ".local", "share"),
     "--setenv",
     "XDG_STATE_HOME",
-    posix.join(sandboxHome, ".local", "state"),
+    posix.join(airialHome, ".local", "state"),
   );
   if (xdgRuntimeDir && isAbsolute(xdgRuntimeDir)) {
     args.push("--setenv", "XDG_RUNTIME_DIR", xdgRuntimeDir);
   }
 
-  // Apply explicit per-rule environment variables before sandbox-managed proxy overrides.
+  // Apply explicit per-rule environment variables before airial-managed proxy overrides.
   for (const [key, value] of Object.entries(rule.extraEnv)) {
     if (key === "PATH") continue;
     args.push("--setenv", key, value);
   }
 
   // Point OpenSSH at the isolated read-only host agent socket when SSH hosts are configured.
-  if (sshRuntime?.sandboxAuthSock) {
-    args.push("--setenv", "SSH_AUTH_SOCK", sshRuntime.sandboxAuthSock);
+  if (sshRuntime?.airialAuthSock) {
+    args.push("--setenv", "SSH_AUTH_SOCK", sshRuntime.airialAuthSock);
   }
 
-  // Configure HTTP/HTTPS blind credential proxy + ephemeral CA bundle inside the sandbox.
+  // Configure HTTP/HTTPS blind credential proxy + ephemeral CA bundle inside the airial.
   if (httpProxy) {
     for (const [key, value] of Object.entries(httpProxy.placeholderEnvVars)) {
       args.push("--setenv", key, value);
@@ -373,31 +379,31 @@ export function buildBwrapWrap({
       "localhost,127.0.0.1,::1",
       "--setenv",
       "SSL_CERT_FILE",
-      httpProxy.sandboxCaBundlePath,
+      httpProxy.airialCaBundlePath,
       "--setenv",
       "CURL_CA_BUNDLE",
-      httpProxy.sandboxCaBundlePath,
+      httpProxy.airialCaBundlePath,
       "--setenv",
       "REQUESTS_CA_BUNDLE",
-      httpProxy.sandboxCaBundlePath,
+      httpProxy.airialCaBundlePath,
       "--setenv",
       "GIT_SSL_CAINFO",
-      httpProxy.sandboxCaBundlePath,
+      httpProxy.airialCaBundlePath,
       "--setenv",
       "NODE_EXTRA_CA_CERTS",
-      httpProxy.sandboxCaCertPath,
+      httpProxy.airialCaCertPath,
     );
   }
 
   // Expose ONLY the filtered Secret Service proxy bus (read-only mount; connect() works on RO dir).
   if (secretProxySocketDir && isAbsolute(secretProxySocketDir)) {
-    const sandboxSecretDir = resolveSandboxRuntimeDir(xdgRuntimeDir, sandboxHome, "secrets");
-    args.push("--ro-bind", secretProxySocketDir, sandboxSecretDir);
-    args.push("--setenv", "DBUS_SESSION_BUS_ADDRESS", `unix:path=${posix.join(sandboxSecretDir, "bus")}`);
+    const airialSecretDir = resolveAirialRuntimeDir(xdgRuntimeDir, airialHome, "secrets");
+    args.push("--ro-bind", secretProxySocketDir, airialSecretDir);
+    args.push("--setenv", "DBUS_SESSION_BUS_ADDRESS", `unix:path=${posix.join(airialSecretDir, "bus")}`);
   }
 
   // Lock down `/` and the masked host `$HOME` skeleton read-only so the agent can only write
-  // inside `sandboxHome`, explicit RW binds, and ephemeral `/tmp` / `$XDG_RUNTIME_DIR`.
+  // inside `airialHome`, explicit RW binds, and ephemeral `/tmp` / `$XDG_RUNTIME_DIR`.
   args.push("--remount-ro", realHome, "--remount-ro", "/");
 
   args.push("--chdir", resolvedCwd, "--");

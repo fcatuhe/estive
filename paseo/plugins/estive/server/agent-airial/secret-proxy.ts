@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import type { ResolvedSandboxRule, SecretServiceMatcher } from "../../shared/agent-sandbox/settings.ts";
+import type { ResolvedAirialRule, SecretServiceMatcher } from "../../shared/agent-airial/settings.ts";
 import { SECRET_PROXY_PY } from "./secret-proxy-source.ts";
 
 interface RunningProxy {
@@ -24,9 +24,9 @@ interface PendingProxyStart {
 function defaultBaseDir(): string {
   const xdg = process.env.XDG_RUNTIME_DIR;
   if (xdg && existsSync(xdg)) {
-    return join(xdg, "paseo-agent-sandbox");
+    return join(xdg, "agent-airial", "secrets");
   }
-  return join(homedir(), ".cache", "paseo-agent-sandbox");
+  return join(homedir(), ".cache", "agent-airial", "secrets");
 }
 
 function resolveUpstreamDbusAddress(): string {
@@ -95,17 +95,17 @@ function waitForLine(proc: ChildProcess, match: (line: string) => boolean, label
     const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
       finish(() =>
         reject(
-          new Error(`agent-sandbox: ${label} exited early (code=${code}, signal=${signal})${stderrBuf ? `: ${stderrBuf.trim()}` : ""}`),
+          new Error(`agent-airial: ${label} exited early (code=${code}, signal=${signal})${stderrBuf ? `: ${stderrBuf.trim()}` : ""}`),
         ),
       );
     };
 
     const onError = (error: Error) => {
-      finish(() => reject(new Error(`agent-sandbox: failed to spawn ${label}: ${error.message}`)));
+      finish(() => reject(new Error(`agent-airial: failed to spawn ${label}: ${error.message}`)));
     };
 
     const timer = setTimeout(() => {
-      finish(() => reject(new Error(`agent-sandbox: timed out waiting for ${label}${stderrBuf ? `: ${stderrBuf.trim()}` : ""}`)));
+      finish(() => reject(new Error(`agent-airial: timed out waiting for ${label}${stderrBuf ? `: ${stderrBuf.trim()}` : ""}`)));
     }, timeoutMs);
 
     proc.stdout?.on("data", onStdout);
@@ -144,7 +144,7 @@ export class SecretProxyManager {
 
   async ensureProxy(ruleId: string, allowlist: readonly SecretServiceMatcher[]): Promise<string> {
     if (allowlist.length === 0) {
-      throw new Error(`agent-sandbox: ensureProxy called with empty allowlist for rule "${ruleId}"`);
+      throw new Error(`agent-airial: ensureProxy called with empty allowlist for rule "${ruleId}"`);
     }
 
     const signature = computeSignature(ruleId, allowlist);
@@ -202,7 +202,7 @@ export class SecretProxyManager {
     const upstreamAddr = resolveUpstreamDbusAddress();
     if (!upstreamAddr) {
       throw new Error(
-        "agent-sandbox: cannot start filtered Secret Service proxy without host DBUS_SESSION_BUS_ADDRESS or $XDG_RUNTIME_DIR/bus",
+        "agent-airial: cannot start filtered Secret Service proxy without host DBUS_SESSION_BUS_ADDRESS or $XDG_RUNTIME_DIR/bus",
       );
     }
 
@@ -229,7 +229,7 @@ export class SecretProxyManager {
       drainStdio(dbusProc);
 
       if (entry.cancelled) {
-        throw new Error(`agent-sandbox: Secret Service proxy start cancelled for rule "${ruleId}"`);
+        throw new Error(`agent-airial: Secret Service proxy start cancelled for rule "${ruleId}"`);
       }
 
       proxyProc = spawn("python3", [proxyPyPath], {
@@ -247,7 +247,7 @@ export class SecretProxyManager {
       drainStdio(proxyProc);
 
       if (entry.cancelled) {
-        throw new Error(`agent-sandbox: Secret Service proxy start cancelled for rule "${ruleId}"`);
+        throw new Error(`agent-airial: Secret Service proxy start cancelled for rule "${ruleId}"`);
       }
 
       const running: RunningProxy = {
@@ -291,7 +291,7 @@ export class SecretProxyManager {
     rmSync(running.rootDir, { recursive: true, force: true });
   }
 
-  reconcile(rules: readonly ResolvedSandboxRule[]): void {
+  reconcile(rules: readonly ResolvedAirialRule[]): void {
     const activeSignatures = new Map<string, string>();
     for (const rule of rules) {
       if (rule.enabled && rule.secretServiceAllowlist.length > 0) {

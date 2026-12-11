@@ -1,47 +1,47 @@
 import { homedir } from "node:os";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
-  type ResolvedSandboxRule,
-  type ResolvedSandboxSettings,
-  resolveSandboxSettings,
-  sandboxSettings,
-  sandboxSettingsSchema,
-  sandboxStatusRpc,
-} from "../../shared/agent-sandbox/settings.ts";
-import { HttpAuthProxyManager, type HttpProxyRuntime } from "./http-proxy.ts";
+  type ResolvedAirialRule,
+  type ResolvedAirialSettings,
+  airialSettings,
+  airialSettingsSchema,
+  airialStatusRpc,
+  resolveAirialSettings,
+} from "../../shared/agent-airial/settings.ts";
 import {
-  SANDBOX_METADATA_KEY,
+  AIRIAL_METADATA_KEY,
   buildBwrapWrap,
   canonicalizePath,
   isExecutable,
-  matchSandboxRule,
-  resolveSandboxRoot,
-  resolveSandboxRuntimeDir,
+  matchAirialRule,
+  resolveAirialRoot,
+  resolveAirialRuntimeDir,
   stripPaseoMcp,
-} from "./sandbox.ts";
+} from "./airial.ts";
+import { HttpAuthProxyManager, type HttpProxyRuntime } from "./http-proxy.ts";
 import { SecretProxyManager } from "./secret-proxy.ts";
 import { SshAgentManager, type SshRuntimeMount } from "./ssh-agent.ts";
 
-const SANDBOX_PROXY_IDLE_REAP_MS = 60_000;
+const AIRIAL_PROXY_IDLE_REAP_MS = 60_000;
 
-export interface AgentSandboxServerHandle {
+export interface AgentAirialServerHandle {
   start: () => () => void;
   dispose: () => void;
 }
 
-export function registerAgentSandboxServer(server: PluginServerContext, featuresReady: Promise<boolean>): AgentSandboxServerHandle {
-  const settingsHandle = server.registerSettings(sandboxSettings);
+export function registerAgentAirialServer(server: PluginServerContext, featuresReady: Promise<boolean>): AgentAirialServerHandle {
+  const settingsHandle = server.registerSettings(airialSettings);
   const secretProxies = new SecretProxyManager();
   const sshAgents = new SshAgentManager();
   const httpProxies = new HttpAuthProxyManager();
-  let cachedSettings: ResolvedSandboxSettings = resolveSandboxSettings(sandboxSettingsSchema.parse({}));
+  let cachedSettings: ResolvedAirialSettings = resolveAirialSettings(airialSettingsSchema.parse({}));
   let settingsStatus: "loading" | "ready" | "invalid" | "error" = "loading";
   let settingsError: string | null = null;
   let settingsReady: Promise<void> | null = null;
   let featureEnabled = false;
   let generation = 0;
 
-  // Track open sandboxed agents per rule so idle host proxies/agents can be reaped cleanly.
+  // Track open airial agents per rule so idle host proxies/agents can be reaped cleanly.
   const activeAgentsByRule = new Map<string, Set<string>>();
   const agentRuleById = new Map<string, string>();
   const reapTimers = new Map<string, ReturnType<typeof setTimeout>>();
@@ -102,7 +102,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
           if ((activeAgentsByRule.get(ruleId)?.size ?? 0) === 0) {
             stopRuleResources(ruleId);
           }
-        }, SANDBOX_PROXY_IDLE_REAP_MS);
+        }, AIRIAL_PROXY_IDLE_REAP_MS);
         reapTimers.set(ruleId, timer);
       }
     }
@@ -111,7 +111,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   const applySettingsState = (state: Awaited<ReturnType<typeof settingsHandle.read>>, expectedGen: number) => {
     if (expectedGen !== generation) return;
     if (state.status === "ready") {
-      cachedSettings = resolveSandboxSettings(state.values);
+      cachedSettings = resolveAirialSettings(state.values);
       settingsStatus = "ready";
       settingsError = null;
       if (featureEnabled) {
@@ -134,16 +134,16 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
         if (expectedGen !== generation) return;
         settingsStatus = "error";
         settingsError = error instanceof Error ? error.message : String(error);
-        console.error("[agent-sandbox] failed to read settings:", error);
+        console.error("[agent-airial] failed to read settings:", error);
       });
     settingsReady = promise;
     return promise;
   };
 
-  const ensureReadySettings = async (): Promise<ResolvedSandboxSettings | null> => {
+  const ensureReadySettings = async (): Promise<ResolvedAirialSettings | null> => {
     const featuresOk = await featuresReady;
     if (!featuresOk) {
-      throw new Error("agent-sandbox: refusing to launch unsandboxed because Estive feature settings could not be loaded");
+      throw new Error("agent-airial: refusing to launch unisolated because Estive feature settings could not be loaded");
     }
     if (!featureEnabled) return null;
 
@@ -155,24 +155,24 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     if (!featureEnabled) return null;
     if (settingsStatus !== "ready") {
       throw new Error(
-        `agent-sandbox: refusing to launch unsandboxed because sandbox settings are ${settingsStatus} (${settingsError ?? "unknown error"})`,
+        `agent-airial: refusing to launch unisolated because airial settings are ${settingsStatus} (${settingsError ?? "unknown error"})`,
       );
     }
     return cachedSettings;
   };
 
-  const resolvePastaPath = (current: ResolvedSandboxSettings, rule: ResolvedSandboxRule): string | null => {
+  const resolvePastaPath = (current: ResolvedAirialSettings, rule: ResolvedAirialRule): string | null => {
     if (rule.unshareNet || !rule.isolateLoopback) return null;
     if (process.platform !== "linux" || !isExecutable(current.pastaPath)) {
       throw new Error(
-        `agent-sandbox: rule "${rule.id}" has isolateLoopback=true which requires executable pasta at "${current.pastaPath}" (install passt or set isolateLoopback: false)`,
+        `agent-airial: rule "${rule.id}" has isolateLoopback=true which requires executable pasta at "${current.pastaPath}" (install passt or set isolateLoopback: false)`,
       );
     }
     return current.pastaPath;
   };
 
   const prepareRuleResources = async (
-    rule: ResolvedSandboxRule,
+    rule: ResolvedAirialRule,
     cwd: string,
   ): Promise<{
     secretProxySocketDir: string | null;
@@ -182,26 +182,26 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
     cancelReapTimer(rule.id);
     const realHome = canonicalizePath(homedir());
     const resolvedCwd = canonicalizePath(cwd, realHome);
-    const sandboxHome = resolveSandboxRoot(rule, resolvedCwd, realHome);
+    const airialHome = resolveAirialRoot(rule, resolvedCwd, realHome);
     const xdgRuntimeDir = process.env.XDG_RUNTIME_DIR ?? null;
 
-    const sshMountDir = resolveSandboxRuntimeDir(xdgRuntimeDir, sandboxHome, "ssh");
-    const httpCertDir = resolveSandboxRuntimeDir(xdgRuntimeDir, sandboxHome, "certs");
+    const sshMountDir = resolveAirialRuntimeDir(xdgRuntimeDir, airialHome, "ssh");
+    const httpCertDir = resolveAirialRuntimeDir(xdgRuntimeDir, airialHome, "certs");
 
     const [secretProxySocketDir, sshRuntime, httpProxy] = await Promise.all([
       rule.secretServiceAllowlist.length > 0 ? secretProxies.ensureProxy(rule.id, rule.secretServiceAllowlist) : Promise.resolve(null),
-      sshAgents.ensureMount(rule.id, rule.ssh, sandboxHome, sshMountDir),
+      sshAgents.ensureMount(rule.id, rule.ssh, airialHome, sshMountDir),
       !rule.unshareNet && rule.http.length > 0 ? httpProxies.ensureProxy(rule.id, rule.http, httpCertDir) : Promise.resolve(null),
     ]);
 
     return { secretProxySocketDir, sshRuntime, httpProxy };
   };
 
-  server.handle(sandboxStatusRpc, async () => {
+  server.handle(airialStatusRpc, async () => {
     await featuresReady;
     const state = await settingsHandle.read();
     applySettingsState(state, generation);
-    const current = state.status === "ready" ? resolveSandboxSettings(state.values) : cachedSettings;
+    const current = state.status === "ready" ? resolveAirialSettings(state.values) : cachedSettings;
     return {
       platform: process.platform,
       bwrapPath: current.bwrapPath,
@@ -221,7 +221,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   const stopAgentCreate = server.addHook("agent.create.before", async ({ request }) => {
     const current = await ensureReadySettings();
     if (!current) return;
-    const rule = matchSandboxRule(current, {
+    const rule = matchAirialRule(current, {
       workspaceId: request.workspaceId,
       cwd: request.config.cwd,
       metadata: request.metadata,
@@ -232,7 +232,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
       ...request,
       metadata: {
         ...request.metadata,
-        [SANDBOX_METADATA_KEY]: rule.id,
+        [AIRIAL_METADATA_KEY]: rule.id,
       },
     };
   });
@@ -240,7 +240,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   const stopAgentOpen = server.addHook("agent.open.before", async ({ request }) => {
     const current = await ensureReadySettings();
     if (!current) return;
-    const rule = matchSandboxRule(current, {
+    const rule = matchAirialRule(current, {
       workspaceId: request.workspaceId,
       cwd: request.cwd,
       metadata: request.metadata,
@@ -250,7 +250,7 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
 
     if (process.platform !== "linux" || !isExecutable(current.bwrapPath)) {
       throw new Error(
-        `agent-sandbox: rule "${rule.id}" requires executable bwrap at "${current.bwrapPath}" (platform=${process.platform})`,
+        `agent-airial: rule "${rule.id}" requires executable bwrap at "${current.bwrapPath}" (platform=${process.platform})`,
       );
     }
 
@@ -287,14 +287,14 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   const stopTerminalCreate = server.addHook("terminal.create.before", async ({ request }) => {
     const current = await ensureReadySettings();
     if (!current) return;
-    const rule = matchSandboxRule(current, {
+    const rule = matchAirialRule(current, {
       workspaceId: request.workspaceId,
       cwd: request.cwd,
     });
     if (!rule || !rule.wrapTerminals) return;
 
     if (process.platform !== "linux" || !isExecutable(current.bwrapPath)) {
-      throw new Error(`agent-sandbox: cannot wrap terminal without executable bwrap at "${current.bwrapPath}"`);
+      throw new Error(`agent-airial: cannot wrap terminal without executable bwrap at "${current.bwrapPath}"`);
     }
 
     const pastaPath = resolvePastaPath(current, rule);
@@ -319,14 +319,14 @@ export function registerAgentSandboxServer(server: PluginServerContext, features
   const stopCommandRun = server.addHook("command.run.before", async ({ request }) => {
     const current = await ensureReadySettings();
     if (!current) return;
-    const rule = matchSandboxRule(current, {
+    const rule = matchAirialRule(current, {
       workspaceId: request.workspaceId,
       cwd: request.cwd,
     });
     if (!rule || !rule.wrapTerminals) return;
 
     if (process.platform !== "linux" || !isExecutable(current.bwrapPath)) {
-      throw new Error(`agent-sandbox: cannot wrap command without executable bwrap at "${current.bwrapPath}"`);
+      throw new Error(`agent-airial: cannot wrap command without executable bwrap at "${current.bwrapPath}"`);
     }
 
     const pastaPath = resolvePastaPath(current, rule);

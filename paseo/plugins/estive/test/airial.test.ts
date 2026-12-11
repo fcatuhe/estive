@@ -13,26 +13,27 @@ import {
   isForbiddenHostname,
   isForbiddenUpstreamAddress,
   matchesAllowedPath,
-} from "../server/agent-sandbox/http-proxy.ts";
+} from "../server/agent-airial/http-proxy.ts";
 import {
-  SANDBOX_METADATA_KEY,
-  assertSafeSandboxCwd,
+  AIRIAL_METADATA_KEY,
+  LEGACY_SANDBOX_METADATA_KEY,
+  assertSafeAirialCwd,
   buildBwrapWrap,
   isExecutable,
   isPathWithin,
-  matchSandboxRule,
-  resolveSandboxRoot,
-  resolveSandboxRuntimeDir,
+  matchAirialRule,
+  resolveAirialRoot,
+  resolveAirialRuntimeDir,
   stripPaseoMcp,
-} from "../server/agent-sandbox/sandbox.ts";
-import { SecretProxyManager } from "../server/agent-sandbox/secret-proxy.ts";
-import { SshAgentManager } from "../server/agent-sandbox/ssh-agent.ts";
+} from "../server/agent-airial/airial.ts";
+import { SecretProxyManager } from "../server/agent-airial/secret-proxy.ts";
+import { SshAgentManager } from "../server/agent-airial/ssh-agent.ts";
 import {
-  GITHUB_PLACEHOLDER_TOKEN,
+  AIRIAL_PLACEHOLDER_TOKEN,
+  airialSettingsSchema,
+  resolveAirialRule,
   resolveHttpAuthRules,
-  resolveSandboxRule,
-  sandboxSettingsSchema,
-} from "../shared/agent-sandbox/settings.ts";
+} from "../shared/agent-airial/settings.ts";
 
 const execFileAsync = promisify(execFile);
 
@@ -103,8 +104,8 @@ function canRunSecretProxy(): boolean {
   }
 }
 
-describe("agent-sandbox", () => {
-  const baseSettings = sandboxSettingsSchema.parse({
+describe("agent-airial", () => {
+  const baseSettings = airialSettingsSchema.parse({
     enabled: true,
     bwrapPath: "/usr/bin/bwrap",
     rules: [
@@ -116,7 +117,7 @@ describe("agent-sandbox", () => {
           workspaceIds: ["wks_huttix"],
           cwdPrefixes: ["~/Work/huttix"],
         },
-        providerAuthBinds: [{ host: "~/.huttix-pi-auth", sandbox: "~/.pi" }],
+        providerAuthBinds: [{ host: "~/.huttix-pi-auth", target: "~/.pi" }],
         extraRoBinds: ["~/.local/share/mise"],
         unshareNet: false,
         allowPaseoMcp: false,
@@ -132,18 +133,18 @@ describe("agent-sandbox", () => {
     // Symlink resolution prevents bypassing prefix checks or escaping to $HOME
     const fakeReal = (p: string) => (p === "/home/azade/Projects/escape" ? "/home/azade" : p);
     assert.equal(isPathWithin("/home/azade/Projects/escape", "~/Projects", "/home/azade", fakeReal), false);
-    assert.throws(() => assertSafeSandboxCwd("/", "/home/azade", (p) => p), /root directory/);
-    assert.throws(() => assertSafeSandboxCwd("/home/azade", "/home/azade", (p) => p), /host home/);
-    assert.throws(() => assertSafeSandboxCwd("/home", "/home/azade", (p) => p), /host home/);
-    assert.throws(() => assertSafeSandboxCwd("/home/azade/.ssh", "/home/azade", (p) => p), /sensitive host path/);
-    assert.throws(() => assertSafeSandboxCwd("/home/azade/.paseo", "/home/azade", (p) => p), /sensitive host path/);
-    assert.throws(() => assertSafeSandboxCwd("/etc", "/home/azade", (p) => p), /sensitive system directory/);
-    assert.throws(() => assertSafeSandboxCwd("/home/azade/Projects/escape", "/home/azade", fakeReal), /host home/);
-    assert.doesNotThrow(() => assertSafeSandboxCwd("/home/azade/Work/huttix", "/home/azade", (p) => p));
+    assert.throws(() => assertSafeAirialCwd("/", "/home/azade", (p) => p), /root directory/);
+    assert.throws(() => assertSafeAirialCwd("/home/azade", "/home/azade", (p) => p), /host home/);
+    assert.throws(() => assertSafeAirialCwd("/home", "/home/azade", (p) => p), /host home/);
+    assert.throws(() => assertSafeAirialCwd("/home/azade/.ssh", "/home/azade", (p) => p), /sensitive host path/);
+    assert.throws(() => assertSafeAirialCwd("/home/azade/.paseo", "/home/azade", (p) => p), /sensitive host path/);
+    assert.throws(() => assertSafeAirialCwd("/etc", "/home/azade", (p) => p), /sensitive system directory/);
+    assert.throws(() => assertSafeAirialCwd("/home/azade/Projects/escape", "/home/azade", fakeReal), /host home/);
+    assert.doesNotThrow(() => assertSafeAirialCwd("/home/azade/Work/huttix", "/home/azade", (p) => p));
   });
 
   it("matches rules by workspaceId, cwd prefix, and forced metadata without metadata downgrade", () => {
-    const multiSettings = sandboxSettingsSchema.parse({
+    const multiSettings = airialSettingsSchema.parse({
       rules: [
         baseSettings.rules[0],
         {
@@ -152,13 +153,14 @@ describe("agent-sandbox", () => {
         },
       ],
     });
-    assert.equal(matchSandboxRule(baseSettings, { workspaceId: "wks_huttix" }, "/home/azade")?.id, "huttix");
-    assert.equal(matchSandboxRule(baseSettings, { cwd: "/home/azade/Work/huttix/sub" }, "/home/azade")?.id, "huttix");
-    assert.equal(matchSandboxRule(baseSettings, { metadata: { [SANDBOX_METADATA_KEY]: "huttix" } }, "/home/azade")?.id, "huttix");
-    assert.equal(matchSandboxRule(baseSettings, { cwd: "/home/azade/Projects/other" }, "/home/azade"), null);
+    assert.equal(matchAirialRule(baseSettings, { workspaceId: "wks_huttix" }, "/home/azade")?.id, "huttix");
+    assert.equal(matchAirialRule(baseSettings, { cwd: "/home/azade/Work/huttix/sub" }, "/home/azade")?.id, "huttix");
+    assert.equal(matchAirialRule(baseSettings, { metadata: { [AIRIAL_METADATA_KEY]: "huttix" } }, "/home/azade")?.id, "huttix");
+    assert.equal(matchAirialRule(baseSettings, { metadata: { [LEGACY_SANDBOX_METADATA_KEY]: "huttix" } }, "/home/azade")?.id, "huttix");
+    assert.equal(matchAirialRule(baseSettings, { cwd: "/home/azade/Projects/other" }, "/home/azade"), null);
     // Crafted metadata pointing to "relaxed" cannot downgrade a workspace matched by cwd rule "huttix"
     assert.equal(
-      matchSandboxRule(multiSettings, { cwd: "/home/azade/Work/huttix", metadata: { [SANDBOX_METADATA_KEY]: "relaxed" } }, "/home/azade")
+      matchAirialRule(multiSettings, { cwd: "/home/azade/Work/huttix", metadata: { [AIRIAL_METADATA_KEY]: "relaxed" } }, "/home/azade")
         ?.id,
       "huttix",
     );
@@ -215,7 +217,7 @@ describe("agent-sandbox", () => {
   it("executes a real bwrap sandbox hiding host HOME, /tmp, and secret env while exposing workspace", {
     skip: !canRunBwrap(),
   }, () => {
-    const workspace = mkdtempSync(join(tmpdir(), "paseo-sandbox-test-"));
+    const workspace = mkdtempSync(join(tmpdir(), "airial-test-"));
     const hostTmpSentinel = join(tmpdir(), `paseo-host-tmp-sentinel-${process.pid}-${Date.now()}`);
     writeFileSync(hostTmpSentinel, "HOST_TMP_SECRET");
     try {
@@ -274,17 +276,17 @@ describe("agent-sandbox", () => {
 
   it("supports extraEnv, secretServiceAllowlist validation, and read-only filtered D-Bus proxy mount", () => {
     assert.throws(() =>
-      sandboxSettingsSchema.parse({
+      airialSettingsSchema.parse({
         rules: [{ id: "bad", label: "Bad", match: {}, secretServiceAllowlist: [{}] }],
       }),
     );
 
-    const parsed = sandboxSettingsSchema.parse({
+    const parsed = airialSettingsSchema.parse({
       rules: [
         {
           id: "agy",
           label: "Antigravity",
-          match: { cwdPrefixes: ["~/SandboxTest"] },
+          match: { cwdPrefixes: ["~/AirialTest"] },
           extraEnv: { HTTP_PROXY: "http://127.0.0.1:8888", DBUS_SESSION_BUS_ADDRESS: "unix:path=/evil" },
           secretServiceAllowlist: [{ service: "gemini", username: "antigravity" }],
         },
@@ -293,21 +295,21 @@ describe("agent-sandbox", () => {
     const wrap = buildBwrapWrap({
       bwrapPath: "/usr/bin/bwrap",
       rule: parsed.rules[0],
-      cwd: "/home/azade/SandboxTest",
+      cwd: "/home/azade/AirialTest",
       homeDir: "/home/azade",
       xdgRuntimeDir: "/run/user/1000",
-      secretProxySocketDir: "/run/user/1000/paseo-agent-sandbox/rule-abc/sock",
+      secretProxySocketDir: "/run/user/1000/agent-airial/secrets/rule-abc/sock",
       pathExists: () => false,
       resolveRealPath: (p) => p,
     });
 
-    const proxyIdx = wrap.indexOf("/run/user/1000/paseo-agent-sandbox/rule-abc/sock");
+    const proxyIdx = wrap.indexOf("/run/user/1000/agent-airial/secrets/rule-abc/sock");
     assert.ok(proxyIdx > 0);
     assert.equal(wrap[proxyIdx - 1], "--ro-bind");
-    assert.ok(wrap.includes("/run/user/1000/paseo-sandbox-secrets"));
+    assert.ok(wrap.includes("/run/user/1000/airial-secrets"));
     // Proxy DBUS_SESSION_BUS_ADDRESS must come AFTER extraEnv so extraEnv cannot override it
     const evilIdx = wrap.indexOf("unix:path=/evil");
-    const proxyBusIdx = wrap.indexOf("unix:path=/run/user/1000/paseo-sandbox-secrets/bus");
+    const proxyBusIdx = wrap.indexOf("unix:path=/run/user/1000/airial-secrets/bus");
     assert.ok(proxyBusIdx > evilIdx);
     assert.ok(wrap.includes("HTTP_PROXY"));
     assert.ok(wrap.includes("http://127.0.0.1:8888"));
@@ -434,8 +436,8 @@ print(json.dumps({
 
       // Reconcile must stop the proxy if the rule's allowlist signature changes
       manager.reconcile([
-        resolveSandboxRule(
-          sandboxSettingsSchema.parse({
+        resolveAirialRule(
+          airialSettingsSchema.parse({
             rules: [{ id: "test-rule", match: {}, secretServiceAllowlist: [{ service: "other" }] }],
           }).rules[0],
         ),
@@ -448,14 +450,14 @@ print(json.dumps({
   });
 
   it("wraps bwrap inside pasta with upstream resolv.conf when isolateLoopback is enabled", () => {
-    const parsed = sandboxSettingsSchema.parse({
-      rules: [{ id: "iso", label: "Isolated", match: { cwdPrefixes: ["~/SandboxTest"] }, isolateLoopback: true }],
+    const parsed = airialSettingsSchema.parse({
+      rules: [{ id: "iso", label: "Isolated", match: { cwdPrefixes: ["~/AirialTest"] }, isolateLoopback: true }],
     });
     const wrap = buildBwrapWrap({
       bwrapPath: "/usr/bin/bwrap",
       pastaPath: "/usr/bin/pasta",
       rule: parsed.rules[0],
-      cwd: "/home/azade/SandboxTest",
+      cwd: "/home/azade/AirialTest",
       homeDir: "/home/azade",
       pathExists: (p) =>
         p === "/etc/resolv.conf" || p === "/run/systemd/resolve/stub-resolv.conf" || p === "/run/systemd/resolve/resolv.conf",
@@ -472,7 +474,7 @@ print(json.dumps({
   });
 
   it("blocks access to host 127.0.0.1 listeners inside pasta + bwrap", { skip: !canRunPasta() }, async () => {
-    const workspace = mkdtempSync(join(tmpdir(), "paseo-sandbox-pasta-"));
+    const workspace = mkdtempSync(join(tmpdir(), "airial-pasta-"));
     const server = createServer((socket) => {
       socket.end("HOST_LOOPBACK_LEAK");
     });
@@ -481,7 +483,7 @@ print(json.dumps({
     assert.ok(address && typeof address === "object");
 
     try {
-      const rule = sandboxSettingsSchema.parse({
+      const rule = airialSettingsSchema.parse({
         rules: [{ id: "iso", label: "Isolated", match: { cwdPrefixes: [workspace] }, isolateLoopback: true }],
       }).rules[0];
       const wrap = buildBwrapWrap({
@@ -509,7 +511,7 @@ print(json.dumps({
   });
 
   it("anchors HOME and providerAuthBinds (including string shorthand) on the workspace root and remounts / and host HOME read-only", () => {
-    const parsed = sandboxSettingsSchema.parse({
+    const parsed = airialSettingsSchema.parse({
       rules: [
         {
           id: "airial-azade",
@@ -523,7 +525,7 @@ print(json.dumps({
     assert.deepEqual(Object.keys(parsed.rules[0]), ["id", "match", "providerAuthBinds"]);
     const rule = parsed.rules[0];
     assert.equal(
-      resolveSandboxRoot(rule, "/home/azade/airial/azade/notes", "/home/azade", (p) => p),
+      resolveAirialRoot(rule, "/home/azade/airial/azade/notes", "/home/azade", (p) => p),
       "/home/azade/airial/azade",
     );
 
@@ -571,7 +573,7 @@ print(json.dumps({
       writeFileSync(join(fakeHome, ".gemini", "antigravity-cli", "antigravity-oauth-token"), "OAUTH_TOKEN_V1");
       mkdirSync(subdir, { recursive: true });
 
-      const rule = sandboxSettingsSchema.parse({
+      const rule = airialSettingsSchema.parse({
         rules: [
           {
             id: "airial-azade",
@@ -580,7 +582,7 @@ print(json.dumps({
             providerAuthBinds: [
               {
                 host: "~/.gemini/antigravity-cli/antigravity-oauth-token",
-                sandbox: "~/.gemini/antigravity-cli/antigravity-oauth-token",
+                target: "~/.gemini/antigravity-cli/antigravity-oauth-token",
                 readOnly: false,
               },
             ],
@@ -626,7 +628,7 @@ print(json.dumps({
   });
 
   it("expands GitHub preset, validates path prefixes against traversal, and blocks loopback/metadata destinations", () => {
-    const parsed = sandboxSettingsSchema.parse({
+    const parsed = airialSettingsSchema.parse({
       rules: [
         {
           id: "airial-huttix",
@@ -646,10 +648,10 @@ print(json.dumps({
       ],
     });
 
-    const rule = resolveSandboxRule(parsed.rules[0]);
+    const rule = resolveAirialRule(parsed.rules[0]);
     assert.equal(rule.ssh.length, 2);
     const resolvedHttp = resolveHttpAuthRules(rule.http);
-    assert.equal(resolvedHttp.placeholderEnvVars.GH_TOKEN, GITHUB_PLACEHOLDER_TOKEN);
+    assert.equal(resolvedHttp.placeholderEnvVars.GH_TOKEN, AIRIAL_PLACEHOLDER_TOKEN);
     assert.equal(resolvedHttp.targets.length, 2);
     assert.deepEqual(resolvedHttp.targets[0].hosts, ["api.github.com", "uploads.github.com"]);
     assert.equal(resolvedHttp.targets[0].authScheme, "header");
@@ -688,8 +690,8 @@ print(json.dumps({
 
     const manager = new SshAgentManager(runtimeBase, fakeHome);
     try {
-      const rule = resolveSandboxRule(
-        sandboxSettingsSchema.parse({
+      const rule = resolveAirialRule(
+        airialSettingsSchema.parse({
           rules: [
             {
               id: "ssh-test",
@@ -701,10 +703,10 @@ print(json.dumps({
         }).rules[0],
       );
 
-      const sandboxMountDir = resolveSandboxRuntimeDir(null, workspace, "ssh");
-      const sshRuntime = await manager.ensureMount(rule.id, rule.ssh, workspace, sandboxMountDir);
+      const airialMountDir = resolveAirialRuntimeDir(null, workspace, "ssh");
+      const sshRuntime = await manager.ensureMount(rule.id, rule.ssh, workspace, airialMountDir);
       assert.equal(manager.activeCount(), 1);
-      assert.ok(sshRuntime.sandboxAuthSock);
+      assert.ok(sshRuntime.airialAuthSock);
 
       const wrap = buildBwrapWrap({
         bwrapPath: "/usr/bin/bwrap",
@@ -737,7 +739,7 @@ print(json.dumps({
         { encoding: "utf8" },
       );
 
-      assert.match(stdout, /bin=.*\.paseo-sandbox-ssh\/bin\/ssh/);
+      assert.match(stdout, /bin=.*\.airial-ssh\/bin\/ssh/);
       assert.match(stdout, /\|del=BLOCKED\|leak=HIDDEN\|/);
       assert.match(stdout, /huttix-blind-test/);
       assert.match(stdout, /hostname github\.com;/);
@@ -827,8 +829,8 @@ print(json.dumps({
     });
 
     try {
-      const rule = resolveSandboxRule(
-        sandboxSettingsSchema.parse({
+      const rule = resolveAirialRule(
+        airialSettingsSchema.parse({
           rules: [
             {
               id: "http-test",
@@ -849,8 +851,8 @@ print(json.dumps({
         }).rules[0],
       );
 
-      const sandboxCertDir = resolveSandboxRuntimeDir(null, workspace, "certs");
-      const httpProxy = await proxyManager.ensureProxy(rule.id, rule.http, sandboxCertDir);
+      const airialCertDir = resolveAirialRuntimeDir(null, workspace, "certs");
+      const httpProxy = await proxyManager.ensureProxy(rule.id, rule.http, airialCertDir);
       assert.equal(proxyManager.activeCount(), 1);
 
       const wrap = buildBwrapWrap({
@@ -881,7 +883,7 @@ print(json.dumps({
         { encoding: "utf8" },
       );
 
-      assert.match(stdout, new RegExp(`^env=${GITHUB_PLACEHOLDER_TOKEN}\\|file=HIDDEN\\|other=BLOCKED\\|`));
+      assert.match(stdout, new RegExp(`^env=${AIRIAL_PLACEHOLDER_TOKEN}\\|file=HIDDEN\\|other=BLOCKED\\|`));
       assert.match(stdout, /"url":"\/allowed\/repo","auth":"Bearer SUPER_SECRET_PAT_VALUE"/);
       assert.match(stdout, /"url":"\/other\/repo","auth":null/);
 
@@ -889,7 +891,7 @@ print(json.dumps({
       const strictProxy = await strictProxyManager.ensureProxy(
         "strict",
         [{ hosts: ["api.github.com"], secret: { file: "~/.paseo/secrets/test-pat" } }],
-        sandboxCertDir,
+        airialCertDir,
       );
       const connectStatus = await new Promise<number>((resolve, reject) => {
         const req = http.request({

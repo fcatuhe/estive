@@ -4,18 +4,18 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
+  type AirialRule,
+  type AirialSettings,
   type BindMountInput,
   type HttpAuthRule,
   type HttpCustomAuth,
   type HttpGitHubPreset,
-  type SandboxRule,
-  type SandboxSettings,
   type SecretSource,
   type SshHostInput,
-  sandboxSettings,
-  sandboxSettingsSchema,
-  sandboxStatusRpc,
-} from "../../shared/agent-sandbox/settings.ts";
+  airialSettings,
+  airialSettingsSchema,
+  airialStatusRpc,
+} from "../../shared/agent-airial/settings.ts";
 import { JsonSettingsScreen } from "../json-settings.tsx";
 
 type SecretKind = "file" | "env" | "secretService";
@@ -57,8 +57,8 @@ function splitList(raw: string): string[] {
     .filter(Boolean);
 }
 
-function cleanRuleForSave(rule: SandboxRule): SandboxRule {
-  const out: SandboxRule = {
+function cleanRuleForSave(rule: AirialRule): AirialRule {
+  const out: AirialRule = {
     id: rule.id.trim(),
     match: {
       ...(rule.match.cwdPrefixes && rule.match.cwdPrefixes.length > 0 ? { cwdPrefixes: rule.match.cwdPrefixes } : {}),
@@ -91,8 +91,8 @@ function cleanRuleForSave(rule: SandboxRule): SandboxRule {
   return out;
 }
 
-function cleanSettingsForSave(draft: SandboxSettings): SandboxSettings {
-  const out: SandboxSettings = {
+function cleanSettingsForSave(draft: AirialSettings): AirialSettings {
+  const out: AirialSettings = {
     rules: draft.rules.map(cleanRuleForSave),
   };
   if (draft.enabled === false) out.enabled = false;
@@ -101,16 +101,16 @@ function cleanSettingsForSave(draft: SandboxSettings): SandboxSettings {
   return out;
 }
 
-export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
-  const settings = useSettings(sandboxSettings);
-  const fetchStatus = useRpc(sandboxStatusRpc);
+export function AirialSettingsScreen(surface: PluginSurfaceProps) {
+  const settings = useSettings(airialSettings);
+  const fetchStatus = useRpc(airialStatusRpc);
   const statusQuery = useQuery({
-    queryKey: ["estive", "agent-sandbox", "status"],
+    queryKey: ["estive", "agent-airial", "status"],
     queryFn: () => fetchStatus({}),
   });
 
   const [mode, setMode] = useState<"form" | "json">("form");
-  const [draft, setDraft] = useState<SandboxSettings>({ rules: [] });
+  const [draft, setDraft] = useState<AirialSettings>({ rules: [] });
   const [draftRevision, setDraftRevision] = useState<string | null>(null);
   const [dirty, setDirty] = useState(false);
   const [validationError, setValidationError] = useState<string | null>(null);
@@ -130,7 +130,7 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
 
   const statusText = statusData
     ? `Platform: ${statusData.platform} · bwrap: ${statusData.bwrapAvailable ? statusData.bwrapPath : "not found"} · pasta: ${statusData.pastaAvailable ? statusData.pastaPath : "not found"} · openssl: ${statusData.opensslAvailable ? "ok" : "missing"} · Active rules: ${statusData.activeRuleCount} · SSH agents: ${statusData.sshAgentCount} · HTTP proxies: ${statusData.httpProxyCount} · Secret proxies: ${statusData.secretProxyCount}`
-    : "Checking host sandbox…";
+    : "Checking host airial…";
 
   if (mode === "json" || settings.status === "invalid") {
     return (
@@ -150,9 +150,9 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
         <JsonSettingsScreen
           surface={surface}
           settings={settings}
-          schema={sandboxSettingsSchema}
-          statusSectionTitle="Host sandbox status"
-          jsonHint="Configure sandbox rules, blind SSH hosts (`ssh`), blind HTTP/GitHub auth (`http`), provider auth binds, and D-Bus Secret Service allowlists."
+          schema={airialSettingsSchema}
+          statusSectionTitle="Host airial status"
+          jsonHint="Configure airial rules, blind SSH hosts (`ssh`), blind HTTP/GitHub auth (`http`), provider auth binds, and D-Bus Secret Service allowlists."
           onSaved={() => void statusQuery.refetch()}
           statusContent={<Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{statusText}</Text>}
         />
@@ -195,13 +195,13 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
     fontSize: 12,
   } as const;
 
-  const updateDraft = (updater: (prev: SandboxSettings) => SandboxSettings) => {
+  const updateDraft = (updater: (prev: AirialSettings) => AirialSettings) => {
     setDraft((prev) => updater(prev));
     setDirty(true);
     setValidationError(null);
   };
 
-  const updateRule = (idx: number, updater: (rule: SandboxRule) => SandboxRule) => {
+  const updateRule = (idx: number, updater: (rule: AirialRule) => AirialRule) => {
     updateDraft((prev) => ({
       ...prev,
       rules: prev.rules.map((r, i) => (i === idx ? updater(r) : r)),
@@ -211,7 +211,7 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
   const handleSave = async () => {
     try {
       const cleaned = cleanSettingsForSave(draft);
-      const parsed = sandboxSettingsSchema.parse(cleaned);
+      const parsed = airialSettingsSchema.parse(cleaned);
       setValidationError(null);
       const ok = await settings.save(parsed, settings.revision);
       if (ok) {
@@ -225,21 +225,21 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
 
   return (
     <View style={{ padding: pad, gap: 16 }}>
-      <SettingsSection title="Host sandbox status">
+      <SettingsSection title="Host airial status">
         <SettingsCard>
           <View style={{ padding: 14, gap: 6 }}>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 13 }}>{statusText}</Text>
           </View>
           <SettingsSwitch
-            label="Sandbox rules active"
-            hint="Master switch for all sandbox rules on this host"
+            label="Airial rules active"
+            hint="Master switch for all airial rules on this host"
             value={draft.enabled !== false}
             disabled={settings.saving}
             onValueChange={(value) => updateDraft((prev) => ({ ...prev, enabled: value }))}
           />
           <SettingsAction
             label="Advanced JSON"
-            hint="Edit the raw sandbox.json directly (extraEnv, extraRoBinds, secretServiceAllowlist)"
+            hint="Edit the raw airial.json directly (extraEnv, extraRoBinds, secretServiceAllowlist)"
             actionLabel="JSON editor"
             onPress={() => setMode("json")}
           />
@@ -256,7 +256,7 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
             <SettingsCard>
               <SettingsSwitch
                 label="Enabled"
-                hint="Isolate agents and terminals matching this rule"
+                hint="Isolate agents and terminals matching this airial"
                 value={rule.enabled !== false}
                 onValueChange={(value) => updateRule(ruleIdx, (r) => ({ ...r, enabled: value }))}
               />
@@ -414,7 +414,7 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
               {/* Blind HTTP / GitHub auth */}
               <SettingsRow
                 label="Blind HTTP / GitHub auth"
-                hint="Host proxy injects headers only for matched hosts; tokens never enter the sandbox"
+                hint="Host proxy injects headers only for matched hosts; tokens never enter the airial"
               />
               {httpRules.map((httpEntry, httpIdx) => {
                 const isGitHub = "preset" in httpEntry && httpEntry.preset === "github";
@@ -511,7 +511,7 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
                           }
                           autoCapitalize="none"
                           autoCorrect={false}
-                          placeholder="Placeholder env var inside sandbox (optional, e.g. EXAMPLE_API_KEY)"
+                          placeholder="Placeholder env var inside airial (optional, e.g. EXAMPLE_API_KEY)"
                           style={inputStyle}
                         />
                       </>
@@ -601,13 +601,17 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
               {/* Provider auth binds */}
               <SettingsRow
                 label="Provider auth binds"
-                hint="Files/dirs remapped from host ~ to sandbox ~ (e.g. OAuth tokens)"
+                hint="Files/dirs remapped from host ~ to airial ~ (e.g. OAuth tokens)"
               />
               <View style={{ paddingHorizontal: 14, paddingBottom: 10, gap: 6 }}>
                 <TextInput
                   multiline
                   value={authBinds
-                    .map((b) => (typeof b === "string" ? b : `${b.host}${b.sandbox !== b.host ? ` -> ${b.sandbox}` : ""}${b.readOnly ? " (ro)" : ""}`))
+                    .map((b) => {
+                      if (typeof b === "string") return b;
+                      const dest = b.target ?? b.sandbox ?? b.host;
+                      return `${b.host}${dest !== b.host ? ` -> ${dest}` : ""}${b.readOnly ? " (ro)" : ""}`;
+                    })
                     .join("\n")}
                   onChangeText={(text) => {
                     const nextBinds: BindMountInput[] = text
@@ -619,10 +623,10 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
                         const clean = readOnly ? line.slice(0, -5).trim() : line;
                         const arrow = clean.indexOf(" -> ");
                         if (arrow < 0 && !readOnly) return clean;
-                        if (arrow < 0) return { host: clean, sandbox: clean, readOnly };
+                        if (arrow < 0) return { host: clean, target: clean, readOnly };
                         return {
                           host: clean.slice(0, arrow).trim(),
-                          sandbox: clean.slice(arrow + 4).trim(),
+                          target: clean.slice(arrow + 4).trim(),
                           ...(readOnly ? { readOnly: true } : {}),
                         };
                       });
@@ -653,8 +657,8 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
       <SettingsSection title="Actions">
         <SettingsCard>
           <SettingsAction
-            label="Add sandbox rule"
-            hint="Create a new isolated workspace rule"
+            label="Add airial rule"
+            hint="Create a new isolated workspace airial"
             actionLabel="+ Add rule"
             onPress={() =>
               updateDraft((prev) => ({
@@ -681,7 +685,7 @@ export function SandboxSettingsScreen(surface: PluginSurfaceProps) {
             </View>
           ) : null}
           <SettingsAction
-            label="Save sandbox settings"
+            label="Save airial settings"
             hint={dirty ? "Unsaved changes — validates and reloads live" : "All changes saved"}
             actionLabel={settings.saving ? "Saving…" : "Save"}
             disabled={settings.saving || !dirty}

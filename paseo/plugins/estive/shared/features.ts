@@ -9,7 +9,7 @@ export const estiveFeaturesSchema = z.object({
   modelFallback: z.boolean().default(false),
   pageScroll: z.boolean().default(false),
   hostMonitor: z.boolean().default(false),
-  agentSandbox: z.boolean().default(false),
+  agentAirial: z.boolean().default(false),
   telegramBridge: z.boolean().default(false),
 });
 
@@ -91,9 +91,9 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     hint: "Sidebar CPU, RAM, disk, and latency monitor for this host (works on VPS or workstation; VPS shows before local when both are enabled)",
   },
   {
-    key: "agentSandbox",
+    key: "agentAirial",
     group: "vps",
-    label: "Agent sandbox",
+    label: "Agent airial",
     hint: "Isolate matching Linux agents and terminals on this host with bubblewrap, pasta loopback isolation, blind SSH agent, blind HTTP/GitHub auth proxy, and filtered Secret Service proxy",
   },
   {

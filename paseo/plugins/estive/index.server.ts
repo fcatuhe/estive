@@ -1,5 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { registerAgentSandboxServer } from "./server/agent-sandbox/index.ts";
+import { registerAgentAirialServer } from "./server/agent-airial/index.ts";
 import { registerHostMonitorServer } from "./server/host-monitor/index.ts";
 import { registerModelFallbackServer } from "./server/model-fallback/index.ts";
 import { registerOmarchyThemeServer } from "./server/omarchy-theme/index.ts";
@@ -47,7 +47,7 @@ export default function contribute(server: PluginServerContext) {
 
   const ready = featuresReady.then(() => undefined);
 
-  const agentSandbox = registerAgentSandboxServer(server, featuresReady);
+  const agentAirial = registerAgentAirialServer(server, featuresReady);
   const modelFallback = registerModelFallbackServer(server, featuresReady);
   const telegramBridge = registerTelegramBridgeServer(server);
   const usagePace = registerUsagePaceServer(server);
@@ -58,7 +58,7 @@ export default function contribute(server: PluginServerContext) {
     usagePace: usagePace.start,
     modelFallback: modelFallback.start,
     hostMonitor: registerHostMonitorServer(server),
-    agentSandbox: agentSandbox.start,
+    agentAirial: agentAirial.start,
     telegramBridge: telegramBridge.start,
   });
 
@@ -88,7 +88,7 @@ export default function contribute(server: PluginServerContext) {
     stopped = true;
     stopSettings();
     controller.dispose();
-    agentSandbox.dispose();
+    agentAirial.dispose();
     await Promise.all([modelFallback.shutdown(), telegramBridge.shutdown(), usagePace.shutdown()]);
     subscribers.clear();
   };

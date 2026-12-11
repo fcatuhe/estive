@@ -393,7 +393,7 @@ describe("telegram-bridge", () => {
       thinking: "high",
       cwd: "/home/azade/Telegram/azade",
       homeDir: "/home/azade",
-      sandboxRule: "telegram-azade",
+      airialRule: "airial-azade",
       contextUsedTokens: 16247,
       contextMaxTokens: 1_000_000,
       pendingPermissions: 0,

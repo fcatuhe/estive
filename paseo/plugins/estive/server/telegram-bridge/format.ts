@@ -457,7 +457,7 @@ export interface StatusMessageInput {
   thinking: string | null;
   cwd: string;
   homeDir?: string;
-  sandboxRule: string | null;
+  airialRule?: string | null;
   contextUsedTokens: number | null;
   contextMaxTokens: number | null;
   pendingPermissions: number;
@@ -515,10 +515,10 @@ export function formatStatusMessage(input: StatusMessageInput): string {
 
   const displayCwd =
     input.homeDir && input.cwd.startsWith(`${input.homeDir}/`) ? `~/${input.cwd.slice(input.homeDir.length + 1)}` : input.cwd;
-  if (input.sandboxRule) {
-    lines.push(`🔒 Sandbox : <code>${escapeHtml(input.sandboxRule)}</code> (<code>${escapeHtml(displayCwd)}</code>)`);
+  if (input.airialRule) {
+    lines.push(`🔒 Airial : <code>${escapeHtml(input.airialRule)}</code> (<code>${escapeHtml(displayCwd)}</code>)`);
   } else {
-    lines.push(`🔓 Hors sandbox (<code>${escapeHtml(displayCwd)}</code>)`);
+    lines.push(`🔓 Hors airial (<code>${escapeHtml(displayCwd)}</code>)`);
   }
 
   const now = input.now ?? Date.now();

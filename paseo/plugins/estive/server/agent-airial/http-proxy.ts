@@ -8,14 +8,14 @@ import { homedir } from "node:os";
 import { join, posix } from "node:path";
 import tls from "node:tls";
 import {
-  GITHUB_PLACEHOLDER_TOKEN,
+  AIRIAL_PLACEHOLDER_TOKEN,
   type HttpAuthRule,
+  type ResolvedAirialRule,
   type ResolvedHttpTarget,
-  type ResolvedSandboxRule,
   type SecretSource,
   resolveHttpAuthRules,
-} from "../../shared/agent-sandbox/settings.ts";
-import { canonicalizePath } from "./sandbox.ts";
+} from "../../shared/agent-airial/settings.ts";
+import { canonicalizePath } from "./airial.ts";
 
 const SYSTEM_CA_CANDIDATES = [
   "/etc/ssl/certs/ca-certificates.crt",
@@ -27,9 +27,9 @@ export interface HttpProxyRuntime {
   port: number;
   proxyUrl: string;
   hostCertDir: string;
-  sandboxCertDir: string;
-  sandboxCaCertPath: string;
-  sandboxCaBundlePath: string;
+  airialCertDir: string;
+  airialCaCertPath: string;
+  airialCaBundlePath: string;
   placeholderEnvVars: Record<string, string>;
 }
 
@@ -73,9 +73,9 @@ export interface HttpProxyManagerOptions {
 function defaultBaseDir(): string {
   const xdg = process.env.XDG_RUNTIME_DIR;
   if (xdg && existsSync(xdg)) {
-    return join(xdg, "paseo-agent-sandbox", "http");
+    return join(xdg, "agent-airial", "http");
   }
-  return join(homedir(), ".cache", "paseo-agent-sandbox", "http");
+  return join(homedir(), ".cache", "agent-airial", "http");
 }
 
 function findSystemCaBundle(): string {
@@ -115,11 +115,11 @@ export function resolveSecretSource(
   if ("file" in source) {
     const resolved = canonicalizePath(source.file, homeDir);
     if (!existsSync(resolved)) {
-      throw new Error(`agent-sandbox: HTTP auth secret file "${source.file}" (resolved "${resolved}") not found`);
+      throw new Error(`agent-airial: HTTP auth secret file "${source.file}" (resolved "${resolved}") not found`);
     }
     const value = readFileSync(resolved, "utf8").replace(/[\r\n]+$/, "");
     if (!value) {
-      throw new Error(`agent-sandbox: HTTP auth secret file "${source.file}" is empty`);
+      throw new Error(`agent-airial: HTTP auth secret file "${source.file}" is empty`);
     }
     return value;
   }
@@ -127,7 +127,7 @@ export function resolveSecretSource(
   if ("env" in source) {
     const value = hostEnv[source.env]?.trim();
     if (!value) {
-      throw new Error(`agent-sandbox: HTTP auth secret env var "${source.env}" is not set on host`);
+      throw new Error(`agent-airial: HTTP auth secret env var "${source.env}" is not set on host`);
     }
     return value;
   }
@@ -141,7 +141,7 @@ export function resolveSecretSource(
     stdio: ["ignore", "pipe", "pipe"],
   }).replace(/[\r\n]+$/, "");
   if (!value) {
-    throw new Error("agent-sandbox: HTTP auth secretService lookup returned empty secret");
+    throw new Error("agent-airial: HTTP auth secretService lookup returned empty secret");
   }
   return value;
 }
@@ -192,7 +192,7 @@ function generateEphemeralCa(metaDir: string, certDir: string): { caKeyPath: str
       "-days",
       "7",
       "-subj",
-      "/CN=Paseo Sandbox Ephemeral CA/O=Paseo",
+      "/CN=Agent Airial Ephemeral CA/O=Estive",
       "-addext",
       "basicConstraints=critical,CA:TRUE,pathlen:0",
       "-addext",
@@ -319,7 +319,7 @@ function applyAuthHeaders(
   }
 
   // Never leak placeholder dummy token upstream if a request on an intercepted host did not match allowedPathPrefixes.
-  if (!matched && typeof headers.authorization === "string" && headers.authorization.includes(GITHUB_PLACEHOLDER_TOKEN)) {
+  if (!matched && typeof headers.authorization === "string" && headers.authorization.includes(AIRIAL_PLACEHOLDER_TOKEN)) {
     delete headers.authorization;
   }
 
@@ -351,9 +351,9 @@ export class HttpAuthProxyManager {
     return this.proxies.size;
   }
 
-  async ensureProxy(ruleId: string, httpRules: readonly HttpAuthRule[], sandboxCertDir: string): Promise<HttpProxyRuntime> {
+  async ensureProxy(ruleId: string, httpRules: readonly HttpAuthRule[], airialCertDir: string): Promise<HttpProxyRuntime> {
     if (httpRules.length === 0) {
-      throw new Error(`agent-sandbox: ensureProxy called with empty http rules for "${ruleId}"`);
+      throw new Error(`agent-airial: ensureProxy called with empty http rules for "${ruleId}"`);
     }
 
     const signature = computeSignature(ruleId, httpRules);
@@ -361,7 +361,7 @@ export class HttpAuthProxyManager {
 
     const existing = this.proxies.get(ruleId);
     if (existing && existing.signature === signature && existing.server.listening) {
-      return this.toRuntime(existing, sandboxCertDir);
+      return this.toRuntime(existing, airialCertDir);
     }
 
     if (existing) {
@@ -378,7 +378,7 @@ export class HttpAuthProxyManager {
     const inflight = this.starting.get(startKey);
     if (inflight && !inflight.cancelled) {
       const running = await inflight.promise;
-      return this.toRuntime(running, sandboxCertDir);
+      return this.toRuntime(running, airialCertDir);
     }
 
     const entry: PendingHttpProxyStart = {
@@ -394,17 +394,17 @@ export class HttpAuthProxyManager {
     });
     this.starting.set(startKey, entry);
     const running = await entry.promise;
-    return this.toRuntime(running, sandboxCertDir);
+    return this.toRuntime(running, airialCertDir);
   }
 
-  private toRuntime(running: RunningHttpProxy, sandboxCertDir: string): HttpProxyRuntime {
+  private toRuntime(running: RunningHttpProxy, airialCertDir: string): HttpProxyRuntime {
     return {
       port: running.port,
       proxyUrl: `http://127.0.0.1:${running.port}`,
       hostCertDir: running.certDir,
-      sandboxCertDir,
-      sandboxCaCertPath: posix.join(sandboxCertDir, "ca.crt"),
-      sandboxCaBundlePath: posix.join(sandboxCertDir, "ca-bundle.crt"),
+      airialCertDir,
+      airialCaCertPath: posix.join(airialCertDir, "ca.crt"),
+      airialCaBundlePath: posix.join(airialCertDir, "ca-bundle.crt"),
       placeholderEnvVars: { ...running.placeholderEnvVars },
     };
   }
@@ -615,12 +615,12 @@ export class HttpAuthProxyManager {
       });
 
       if (entry.cancelled) {
-        throw new Error(`agent-sandbox: HTTP auth proxy start cancelled for rule "${ruleId}"`);
+        throw new Error(`agent-airial: HTTP auth proxy start cancelled for rule "${ruleId}"`);
       }
 
       const addr = server.address();
       if (!addr || typeof addr !== "object") {
-        throw new Error(`agent-sandbox: HTTP auth proxy failed to bind port for rule "${ruleId}"`);
+        throw new Error(`agent-airial: HTTP auth proxy failed to bind port for rule "${ruleId}"`);
       }
 
       const running: RunningHttpProxy = {
@@ -662,7 +662,7 @@ export class HttpAuthProxyManager {
     rmSync(running.rootDir, { recursive: true, force: true });
   }
 
-  reconcile(rules: readonly ResolvedSandboxRule[]): void {
+  reconcile(rules: readonly ResolvedAirialRule[]): void {
     const activeSignatures = new Map<string, string>();
     for (const rule of rules) {
       if (rule.enabled && rule.http.length > 0) {

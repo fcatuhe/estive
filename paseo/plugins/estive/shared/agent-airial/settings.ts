@@ -1,15 +1,21 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const bindMountObjectSchema = z.object({
-  host: z.string().min(1),
-  sandbox: z.string().min(1),
-  readOnly: z.boolean().optional(),
-});
+export const bindMountObjectSchema = z
+  .object({
+    host: z.string().min(1),
+    target: z.string().min(1).optional(),
+    /** Legacy alias for `target`. */
+    sandbox: z.string().min(1).optional(),
+    readOnly: z.boolean().optional(),
+  })
+  .refine((entry) => Boolean(entry.target || entry.sandbox), {
+    message: "Bind mount must specify `target`",
+  });
 
 export const bindMountSchema = z.union([z.string().min(1), bindMountObjectSchema]);
 
-export const sandboxMatchSchema = z.object({
+export const airialMatchSchema = z.object({
   workspaceIds: z.array(z.string().min(1)).optional(),
   cwdPrefixes: z.array(z.string().min(1)).optional(),
 });
@@ -52,11 +58,11 @@ export const httpCustomAuthSchema = z.object({
 
 export const httpAuthRuleSchema = z.union([httpGitHubPresetSchema, httpCustomAuthSchema]);
 
-export const sandboxRuleSchema = z.object({
+export const airialRuleSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1).optional(),
   enabled: z.boolean().optional(),
-  match: sandboxMatchSchema,
+  match: airialMatchSchema,
   providerAuthBinds: z.array(bindMountSchema).optional(),
   ssh: z.array(sshHostSchema).optional(),
   http: z.array(httpAuthRuleSchema).optional(),
@@ -70,11 +76,11 @@ export const sandboxRuleSchema = z.object({
   wrapTerminals: z.boolean().optional(),
 });
 
-export const sandboxSettingsSchema = z.object({
+export const airialSettingsSchema = z.object({
   enabled: z.boolean().optional(),
   bwrapPath: z.string().min(1).optional(),
   pastaPath: z.string().min(1).optional(),
-  rules: z.array(sandboxRuleSchema).default([]),
+  rules: z.array(airialRuleSchema).default([]),
 });
 
 export type BindMountInput = z.infer<typeof bindMountSchema>;
@@ -84,12 +90,12 @@ export type SshHostInput = z.infer<typeof sshHostSchema>;
 export type HttpGitHubPreset = z.infer<typeof httpGitHubPresetSchema>;
 export type HttpCustomAuth = z.infer<typeof httpCustomAuthSchema>;
 export type HttpAuthRule = z.infer<typeof httpAuthRuleSchema>;
-export type SandboxRule = z.infer<typeof sandboxRuleSchema>;
-export type SandboxSettings = z.infer<typeof sandboxSettingsSchema>;
+export type AirialRule = z.infer<typeof airialRuleSchema>;
+export type AirialSettings = z.infer<typeof airialSettingsSchema>;
 
 export interface ResolvedBindMount {
   host: string;
-  sandbox: string;
+  target: string;
   readOnly: boolean;
 }
 
@@ -116,7 +122,7 @@ export interface ResolvedHttpAuth {
   placeholderEnvVars: Record<string, string>;
 }
 
-export interface ResolvedSandboxRule {
+export interface ResolvedAirialRule {
   id: string;
   label: string;
   enabled: boolean;
@@ -137,14 +143,14 @@ export interface ResolvedSandboxRule {
   wrapTerminals: boolean;
 }
 
-export interface ResolvedSandboxSettings {
+export interface ResolvedAirialSettings {
   enabled: boolean;
   bwrapPath: string;
   pastaPath: string;
-  rules: ResolvedSandboxRule[];
+  rules: ResolvedAirialRule[];
 }
 
-export const GITHUB_PLACEHOLDER_TOKEN = "paseo-sandbox-injected";
+export const AIRIAL_PLACEHOLDER_TOKEN = "airial-proxy-injected";
 
 export function resolveHttpAuthRules(rules: readonly HttpAuthRule[]): ResolvedHttpAuth {
   const targets: ResolvedHttpTarget[] = [];
@@ -177,7 +183,7 @@ export function resolveHttpAuthRules(rules: readonly HttpAuthRule[]): ResolvedHt
       });
 
       const envName = rule.placeholderEnv ?? "GH_TOKEN";
-      placeholderEnvVars[envName] = GITHUB_PLACEHOLDER_TOKEN;
+      placeholderEnvVars[envName] = AIRIAL_PLACEHOLDER_TOKEN;
     } else {
       const custom = rule as HttpCustomAuth;
       const authScheme = custom.authScheme ?? "header";
@@ -191,7 +197,7 @@ export function resolveHttpAuthRules(rules: readonly HttpAuthRule[]): ResolvedHt
         secret: custom.secret,
       });
       if (custom.placeholderEnv) {
-        placeholderEnvVars[custom.placeholderEnv] = GITHUB_PLACEHOLDER_TOKEN;
+        placeholderEnvVars[custom.placeholderEnv] = AIRIAL_PLACEHOLDER_TOKEN;
       }
     }
   }
@@ -201,16 +207,16 @@ export function resolveHttpAuthRules(rules: readonly HttpAuthRule[]): ResolvedHt
 
 export function resolveBindMount(entry: BindMountInput): ResolvedBindMount {
   if (typeof entry === "string") {
-    return { host: entry, sandbox: entry, readOnly: false };
+    return { host: entry, target: entry, readOnly: false };
   }
   return {
     host: entry.host,
-    sandbox: entry.sandbox,
+    target: entry.target ?? entry.sandbox ?? entry.host,
     readOnly: entry.readOnly ?? false,
   };
 }
 
-export function resolveSandboxRule(rule: SandboxRule): ResolvedSandboxRule {
+export function resolveAirialRule(rule: AirialRule): ResolvedAirialRule {
   return {
     id: rule.id,
     label: rule.label ?? rule.id,
@@ -239,24 +245,24 @@ export function resolveSandboxRule(rule: SandboxRule): ResolvedSandboxRule {
   };
 }
 
-export function resolveSandboxSettings(settings: SandboxSettings): ResolvedSandboxSettings {
+export function resolveAirialSettings(settings: AirialSettings): ResolvedAirialSettings {
   return {
     enabled: settings.enabled ?? true,
     bwrapPath: settings.bwrapPath ?? "/usr/bin/bwrap",
     pastaPath: settings.pastaPath ?? "/usr/bin/pasta",
-    rules: settings.rules.map(resolveSandboxRule),
+    rules: settings.rules.map(resolveAirialRule),
   };
 }
 
-export const sandboxSettings = defineSettings({
-  id: "sandbox",
+export const airialSettings = defineSettings({
+  id: "airial",
   scope: "host",
   version: 1,
-  schema: sandboxSettingsSchema,
+  schema: airialSettingsSchema,
 });
 
-export const sandboxStatusRpc = defineRpc({
-  name: "sandbox.status",
+export const airialStatusRpc = defineRpc({
+  name: "airial.status",
   input: z.object({}),
   output: z.object({
     platform: z.string(),

@@ -1,6 +1,6 @@
 import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import contributeAgentChime from "./client/agent-chime/index.ts";
-import contributeAgentSandbox from "./client/agent-sandbox/index.ts";
+import contributeAgentAirial from "./client/agent-airial/index.ts";
 import contributeHostMonitor from "./client/host-monitor/index.tsx";
 import contributeModelFallback from "./client/model-fallback/index.ts";
 import contributeOmarchyTheme from "./client/omarchy-theme/index.ts";
@@ -29,7 +29,7 @@ export default function contribute(client: PluginClientContext) {
     modelFallback: () => contributeModelFallback(client),
     pageScroll: () => contributePageScroll(client),
     hostMonitor: () => contributeHostMonitor(client),
-    agentSandbox: () => contributeAgentSandbox(client),
+    agentAirial: () => contributeAgentAirial(client),
     telegramBridge: () => contributeTelegramBridge(client),
   });
 

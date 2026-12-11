@@ -4,8 +4,8 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync }
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { join, posix } from "node:path";
-import type { ResolvedSandboxRule, ResolvedSshHost } from "../../shared/agent-sandbox/settings.ts";
-import { canonicalizePath } from "./sandbox.ts";
+import type { ResolvedAirialRule, ResolvedSshHost } from "../../shared/agent-airial/settings.ts";
+import { canonicalizePath } from "./airial.ts";
 
 const SSH_AGENTC_REQUEST_IDENTITIES = 11;
 const SSH_AGENTC_SIGN_REQUEST = 13;
@@ -14,14 +14,14 @@ const MAX_AGENT_FRAME_BYTES = 256 * 1024;
 const ALLOWED_AGENT_TYPES = new Set([SSH_AGENTC_REQUEST_IDENTITIES, SSH_AGENTC_SIGN_REQUEST]);
 
 export interface SshRuntimeMount {
-  /** Host directory mounted read-only into the sandbox at `sandboxMountDir`. */
+  /** Host directory mounted read-only into the airial at `airialMountDir`. */
   hostDir: string;
-  /** Inside-sandbox mount point for `hostDir` (contains `bin/`, `pub/`, `ssh_config`, `known_hosts`, `sock/`). */
-  sandboxMountDir: string;
-  /** Inside-sandbox path to `bin/` directory containing `ssh` and `scp` wrappers. */
-  sandboxBinDir: string;
-  /** Inside-sandbox `SSH_AUTH_SOCK` path when an isolated agent is running, else null. */
-  sandboxAuthSock: string | null;
+  /** Inside-airial mount point for `hostDir` (contains `bin/`, `pub/`, `ssh_config`, `known_hosts`, `sock/`). */
+  airialMountDir: string;
+  /** Inside-airial path to `bin/` directory containing `ssh` and `scp` wrappers. */
+  airialBinDir: string;
+  /** Inside-airial `SSH_AUTH_SOCK` path when an isolated agent is running, else null. */
+  airialAuthSock: string | null;
 }
 
 interface RunningSshAgent {
@@ -44,9 +44,9 @@ interface PendingSshAgentStart {
 function defaultBaseDir(): string {
   const xdg = process.env.XDG_RUNTIME_DIR;
   if (xdg && existsSync(xdg)) {
-    return join(xdg, "paseo-agent-sandbox", "ssh");
+    return join(xdg, "agent-airial", "ssh");
   }
-  return join(homedir(), ".cache", "paseo-agent-sandbox", "ssh");
+  return join(homedir(), ".cache", "agent-airial", "ssh");
 }
 
 function killQuietly(proc: ChildProcess | undefined): void {
@@ -60,7 +60,7 @@ function killQuietly(proc: ChildProcess | undefined): void {
 
 function assertSafeSshToken(label: string, value: string): void {
   if (/[\r\n\t\s#"'`\\]/.test(value) || value.length === 0) {
-    throw new Error(`agent-sandbox: invalid SSH ${label} "${value}"`);
+    throw new Error(`agent-airial: invalid SSH ${label} "${value}"`);
   }
 }
 
@@ -76,7 +76,7 @@ function extractPublicKey(privateKeyPath: string): string {
     env: { ...process.env, SSH_ASKPASS_REQUIRE: "force", DISPLAY: "" },
   }).trim();
   if (!derived) {
-    throw new Error(`agent-sandbox: failed to extract public key from "${privateKeyPath}"`);
+    throw new Error(`agent-airial: failed to extract public key from "${privateKeyPath}"`);
   }
   return `${derived}\n`;
 }
@@ -161,14 +161,14 @@ exec /usr/bin/scp -S ${sshBin} "$@"
 
 export function buildSshConfigContent(
   hosts: readonly ResolvedSshHost[],
-  sandboxMountDir: string,
-  sandboxHome: string,
+  airialMountDir: string,
+  airialHome: string,
   pubFilenames: readonly string[],
 ): string {
   const lines: string[] = [
-    "# Managed by Paseo agent-sandbox (read-only). Private keys live only in the host ssh-agent.",
+    "# Managed by Estive agent-airial (read-only). Private keys live only in the host ssh-agent.",
     "Host *",
-    `  UserKnownHostsFile ${posix.join(sandboxHome, ".ssh", "known_hosts")} ${posix.join(sandboxMountDir, "known_hosts")}`,
+    `  UserKnownHostsFile ${posix.join(airialHome, ".ssh", "known_hosts")} ${posix.join(airialMountDir, "known_hosts")}`,
     "",
   ];
 
@@ -181,13 +181,13 @@ export function buildSshConfigContent(
     if (entry.hostName) lines.push(`  HostName ${entry.hostName}`);
     if (entry.user) lines.push(`  User ${entry.user}`);
     if (entry.port) lines.push(`  Port ${entry.port}`);
-    lines.push(`  IdentityFile ${posix.join(sandboxMountDir, "pub", pubFilenames[idx])}`);
+    lines.push(`  IdentityFile ${posix.join(airialMountDir, "pub", pubFilenames[idx])}`);
     lines.push("  IdentitiesOnly yes");
     lines.push("");
   });
 
   // Allow user non-secret SSH options inside the airial without overriding managed Host blocks above.
-  lines.push(`Include ${posix.join(sandboxHome, ".ssh", "config")}`);
+  lines.push(`Include ${posix.join(airialHome, ".ssh", "config")}`);
   lines.push("");
   return lines.join("\n");
 }
@@ -207,10 +207,10 @@ function waitForSocketFile(socketPath: string, proc: ChildProcess, timeoutMs = 5
     };
 
     const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
-      finish(() => reject(new Error(`agent-sandbox: ssh-agent exited early (code=${code}, signal=${signal})`)));
+      finish(() => reject(new Error(`agent-airial: ssh-agent exited early (code=${code}, signal=${signal})`)));
     };
     const onError = (err: Error) => {
-      finish(() => reject(new Error(`agent-sandbox: failed to spawn ssh-agent: ${err.message}`)));
+      finish(() => reject(new Error(`agent-airial: failed to spawn ssh-agent: ${err.message}`)));
     };
 
     proc.once("exit", onExit);
@@ -220,7 +220,7 @@ function waitForSocketFile(socketPath: string, proc: ChildProcess, timeoutMs = 5
       if (existsSync(socketPath)) {
         finish(() => resolve());
       } else if (Date.now() - start > timeoutMs) {
-        finish(() => reject(new Error("agent-sandbox: timed out waiting for ssh-agent socket")));
+        finish(() => reject(new Error("agent-airial: timed out waiting for ssh-agent socket")));
       }
     }, 25);
   });
@@ -359,31 +359,31 @@ export class SshAgentManager {
   async ensureMount(
     ruleId: string,
     hosts: readonly ResolvedSshHost[],
-    sandboxHome: string,
-    sandboxMountDir: string,
+    airialHome: string,
+    airialMountDir: string,
   ): Promise<SshRuntimeMount> {
     if (hosts.length === 0) {
-      const sig = computeSignature(ruleId, [], sandboxHome, sandboxMountDir);
+      const sig = computeSignature(ruleId, [], airialHome, airialMountDir);
       const mountDir = join(this.baseDir, `base-${sig}`);
       const binDir = join(mountDir, "bin");
       mkdirSync(binDir, { recursive: true, mode: 0o700 });
-      const sandboxBinDir = posix.join(sandboxMountDir, "bin");
-      writeFileSync(join(binDir, "ssh"), buildSshWrapperScript("", sandboxHome), { mode: 0o755 });
-      writeFileSync(join(binDir, "scp"), buildScpWrapperScript(posix.join(sandboxBinDir, "ssh")), { mode: 0o755 });
+      const airialBinDir = posix.join(airialMountDir, "bin");
+      writeFileSync(join(binDir, "ssh"), buildSshWrapperScript("", airialHome), { mode: 0o755 });
+      writeFileSync(join(binDir, "scp"), buildScpWrapperScript(posix.join(airialBinDir, "ssh")), { mode: 0o755 });
       return {
         hostDir: mountDir,
-        sandboxMountDir,
-        sandboxBinDir,
-        sandboxAuthSock: null,
+        airialMountDir,
+        airialBinDir,
+        airialAuthSock: null,
       };
     }
 
-    const mountDir = await this.ensureAgent(ruleId, hosts, sandboxHome, sandboxMountDir);
+    const mountDir = await this.ensureAgent(ruleId, hosts, airialHome, airialMountDir);
     return {
       hostDir: mountDir,
-      sandboxMountDir,
-      sandboxBinDir: posix.join(sandboxMountDir, "bin"),
-      sandboxAuthSock: posix.join(sandboxMountDir, "sock", "agent.sock"),
+      airialMountDir,
+      airialBinDir: posix.join(airialMountDir, "bin"),
+      airialAuthSock: posix.join(airialMountDir, "sock", "agent.sock"),
     };
   }
 
@@ -475,7 +475,7 @@ export class SshAgentManager {
     try {
       await waitForSocketFile(upstreamSock, agentProc);
       if (entry.cancelled) {
-        throw new Error(`agent-sandbox: SSH agent start cancelled for rule "${ruleId}"`);
+        throw new Error(`agent-airial: SSH agent start cancelled for rule "${ruleId}"`);
       }
 
       const addedKeys = new Set<string>();
@@ -484,7 +484,7 @@ export class SshAgentManager {
       hosts.forEach((h, idx) => {
         const keyPath = canonicalizePath(h.key, this.homeDir);
         if (!existsSync(keyPath)) {
-          throw new Error(`agent-sandbox: SSH key "${h.key}" (resolved "${keyPath}") not found for rule "${ruleId}"`);
+          throw new Error(`agent-airial: SSH key "${h.key}" (resolved "${keyPath}") not found for rule "${ruleId}"`);
         }
 
         const pubText = extractPublicKey(keyPath);
@@ -506,7 +506,7 @@ export class SshAgentManager {
             });
           } catch (err) {
             const msg = err instanceof Error ? err.message : String(err);
-            throw new Error(`agent-sandbox: failed to load SSH key "${h.key}" into isolated agent: ${msg}`);
+            throw new Error(`agent-airial: failed to load SSH key "${h.key}" into isolated agent: ${msg}`);
           }
         }
       });
@@ -525,7 +525,7 @@ export class SshAgentManager {
       proxyServer = await startReadOnlyAgentProxy(upstreamSock, proxySock, clients);
 
       if (entry.cancelled) {
-        throw new Error(`agent-sandbox: SSH agent start cancelled for rule "${ruleId}"`);
+        throw new Error(`agent-airial: SSH agent start cancelled for rule "${ruleId}"`);
       }
 
       const running: RunningSshAgent = {
@@ -580,7 +580,7 @@ export class SshAgentManager {
     rmSync(running.rootDir, { recursive: true, force: true });
   }
 
-  reconcile(rules: readonly ResolvedSandboxRule[]): void {
+  reconcile(rules: readonly ResolvedAirialRule[]): void {
     const activeHostSigs = new Map<string, string>();
     for (const rule of rules) {
       if (rule.enabled && rule.ssh.length > 0) {
