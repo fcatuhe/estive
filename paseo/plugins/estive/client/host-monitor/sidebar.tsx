@@ -42,10 +42,10 @@ const MIN_FILL_WIDTH = 2;
 const SPARKLINE_HEIGHT = 22;
 const PCT_TEMPLATE = "100%";
 const DISK_TEMPLATE = "99%";
-const RTT_TEMPLATE = "99ms";
+const RTT_TEMPLATE = "100ms";
 const ESTIMATED_PCT_SLOT = FONT_SIZE * 2.4;
 const ESTIMATED_DISK_SLOT = FONT_SIZE * 1.9;
-const ESTIMATED_RTT_SLOT = FONT_SIZE * 2.5;
+const ESTIMATED_RTT_SLOT = FONT_SIZE * 3.1;
 const STEAL_WARN_PCT = 5;
 const IOWAIT_WARN_PCT = 10;
 
@@ -98,19 +98,17 @@ function Meter({
   palette,
   percent,
   severity,
-  quiet = false,
   height = METER_HEIGHT,
   style,
 }: {
   palette: UsagePalette;
   percent: number;
   severity: Severity;
-  quiet?: boolean;
   height?: number;
   style?: ViewStyle;
 }) {
   const clamped = Math.min(Math.max(percent, 0), 100);
-  const fill = severityColor(palette, severity, quiet ? palette.surface4 : palette.accent);
+  const fill = severityColor(palette, severity, palette.statusSuccess);
   return (
     <View style={[{ height, borderRadius: height / 2, overflow: "hidden", backgroundColor: palette.surface3 }, style]}>
       <View
@@ -223,14 +221,13 @@ function MetricLine({ palette, layout, slots }: { palette: UsagePalette; layout:
             palette={palette}
             percent={meteredPercent}
             severity={metric.severity}
-            quiet
             style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: MIN_METER_WIDTH, marginLeft: ICON_GAP }}
           />
         ) : null}
         <Text
           numberOfLines={1}
           style={{
-            color: severityColor(palette, metric.severity, palette.foreground),
+            color: metered ? palette.foreground : severityColor(palette, metric.severity, palette.foreground),
             fontSize: FONT_SIZE,
             fontVariant: ["tabular-nums"],
             ...(metered
@@ -492,7 +489,6 @@ function DiskSection({ palette, disks }: { palette: UsagePalette; disks: HostSta
           icon="HardDrive"
           label={`Disk ${disk.mount} · ${formatBytes(disk.availableBytes)} free`}
           value={formatPercent(percent)}
-          valueColor={severityColor(palette, sev, palette.foreground)}
         />
         <Text style={{ paddingLeft: DETAIL_INDENT, color: palette.foregroundMuted, fontSize: SMALL_FONT, fontVariant: ["tabular-nums"] }}>
           {formatBytesPair(disk.usedBytes, disk.totalBytes)}
@@ -528,7 +524,7 @@ function DiskSection({ palette, disks }: { palette: UsagePalette; disks: HostSta
               </Text>
               <Text style={{ color: palette.foregroundMuted, fontSize: SMALL_FONT, fontVariant: ["tabular-nums"] }}>
                 {formatBytesPair(disk.usedBytes, disk.totalBytes)} ·{" "}
-                <Text style={{ color: severityColor(palette, sev, palette.foreground) }}>{formatPercent(percent)}</Text>
+                <Text style={{ color: palette.foreground }}>{formatPercent(percent)}</Text>
               </Text>
             </View>
             <Meter palette={palette} percent={percent} severity={sev} height={4} />
@@ -631,7 +627,7 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
   const latencySev = isError ? "critical" : rttSeverity(rttMs);
   const roleLabel = stats.role === "vps" ? "VPS" : stats.role === "workstation" ? "Local" : null;
   const roleBadge = [roleLabel, formatPlatformShort(stats.platform)].filter(Boolean).join(" · ");
-  const percentBarColor = (value: number) => severityColor(palette, percentSeverity(value), palette.accent);
+  const percentBarColor = (value: number) => severityColor(palette, percentSeverity(value), palette.statusSuccess);
 
   return (
     <View style={rootStyle}>
@@ -662,7 +658,6 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
         icon="Cpu"
         label={`CPU · ${stats.cpuCount} ${stats.cpuCount === 1 ? "core" : "cores"}`}
         value={formatPercent(current.cpuPercent)}
-        valueColor={severityColor(palette, percentSeverity(current.cpuPercent), palette.foreground)}
         barColor={percentBarColor}
         values={cpuValues}
         detail={cpuDetailNode(palette, current, stats.loadAverage, stats.cpuCount)}
@@ -674,8 +669,7 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
         icon="MemoryStick"
         label={`RAM · ${formatBytesPair(memory.usedBytes, memory.totalBytes)}`}
         value={formatPercent(memoryPercent(memory))}
-        valueColor={severityColor(palette, ramSev, palette.foreground)}
-        barColor={memory.pressure ? severityColor(palette, ramSev, palette.accent) : percentBarColor}
+        barColor={memory.pressure ? severityColor(palette, ramSev, palette.statusSuccess) : percentBarColor}
         values={ramValues}
         detail={memoryDetailNode(palette, memory)}
         windowLabel={windowLabel}
@@ -686,8 +680,8 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
         icon={isError ? "WifiOff" : "Wifi"}
         label="Latency"
         value={isError ? "Offline" : formatRtt(rttMs)}
-        valueColor={severityColor(palette, latencySev, palette.foreground)}
-        barColor={severityColor(palette, latencySev, palette.accent)}
+        valueColor={isError ? palette.statusDanger : undefined}
+        barColor={severityColor(palette, latencySev, palette.statusSuccess)}
         values={scaleToCeiling(rttHistory, 100)}
         windowLabel={rttWindowLabel}
         summaryLabel={rttStats ? `avg ${formatRtt(rttStats.avg)} · max ${formatRtt(rttStats.max)}` : undefined}
