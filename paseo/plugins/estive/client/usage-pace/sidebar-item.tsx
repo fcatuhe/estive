@@ -3,6 +3,7 @@ import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Fragment, useCallback, useEffect, useMemo, useState } from "react";
 import { type LayoutChangeEvent, Pressable, type PressableStateCallbackType, Text, View } from "react-native";
 import type { UsageDisplayAs, UsageSummaryLines } from "../../shared/usage-pace/preferences.ts";
+import type { UsageEntry } from "../../shared/usage-pace/usage.ts";
 import { UsageSourceIcon } from "./chrome.tsx";
 import { useUsageDisplay } from "./display.ts";
 import { useSidebarUsageHost } from "./hosts.ts";
@@ -30,6 +31,7 @@ const SOURCE_ICON_SIZE = 14;
 /** The plain Usage row's height, so switching between it and one summary line does not jump. */
 const MIN_TRIGGER_HEIGHT = 28;
 const NO_SOURCES: readonly PinnedUsageSource[] = [];
+const NO_REPORTS: readonly UsageEntry[] = [];
 
 /**
  * The sidebar footer's usage entry: a placeholder until its host and reports settle, then each
@@ -46,10 +48,9 @@ export function UsageSidebarItem(props: PluginSidebarItemProps) {
 }
 
 function UsageSidebarEntry() {
-  const { preferences: initialPreferences } = useUsageDisplay([]);
-  const host = useSidebarUsageHost(initialPreferences.serverId);
+  const { preferences, display } = useUsageDisplay(NO_REPORTS);
+  const host = useSidebarUsageHost(preferences.serverId);
   const { reports, settled } = useUsageHostReports({ serverId: host.serverId, shouldPoll: true });
-  const { preferences, display } = useUsageDisplay(reports);
   const now = useRelativeTimeTick({ enabled: true });
   const sources = useMemo(() => resolvePinnedUsage(reports, preferences, now), [now, preferences, reports]);
   const state = useMemo(

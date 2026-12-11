@@ -1,5 +1,5 @@
 import { useSettings } from "@getpaseo/plugin/client";
-import { useCallback, useMemo } from "react";
+import { useCallback, useMemo, useRef } from "react";
 import {
   DEFAULT_USAGE_PREFERENCES,
   type UsageDisplayAs,
@@ -34,12 +34,19 @@ export function useUsageDisplay(reports: readonly UsageEntry[]): { preferences: 
   const settings = useSettings(usagePreferences);
   const preferences = settings.status === "ready" ? settings.values : DEFAULT_USAGE_PREFERENCES;
   const revision = settings.status === "ready" ? settings.revision : null;
-  const { save } = settings;
+  // Paseo's useSettings recreates `save` on every render; keep it in a ref so callbacks passed to
+  // effects keep a stable identity within a revision and cannot re-trigger passive effects while
+  // an async save is pending.
+  const saveRef = useRef(settings.save);
+  saveRef.current = settings.save;
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+
   const update = useCallback(
     (next: UsagePreferences) => {
-      if (revision !== null) void save(next, revision);
+      if (revision !== null) void saveRef.current(next, revision);
     },
-    [revision, save],
+    [revision],
   );
   const setDisplayAs = useCallback((displayAs: UsageDisplayAs) => update({ ...preferences, displayAs }), [preferences, update]);
   const togglePin = useCallback((pin: UsagePin) => update(toggleUsagePin({ preferences, pin, reports })), [preferences, reports, update]);
@@ -54,9 +61,10 @@ export function useUsageDisplay(reports: readonly UsageEntry[]): { preferences: 
   const setServerId = useCallback((serverId: string) => update({ ...preferences, serverId }), [preferences, update]);
   const rememberSummaryLines = useCallback(
     (summaryLines: UsageSummaryLines) => {
-      if (preferences.summaryLines !== summaryLines) update({ ...preferences, summaryLines });
+      const current = preferencesRef.current;
+      if (current.summaryLines !== summaryLines) update({ ...current, summaryLines });
     },
-    [preferences, update],
+    [update],
   );
   const error = settings.status === "error" || settings.status === "invalid" ? settings.error : settings.saveError;
   const display = useMemo<UsageDisplay>(
