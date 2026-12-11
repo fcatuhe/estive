@@ -16,6 +16,7 @@ import {
   formatAge,
   formatBytes,
   formatBytesPair,
+  formatLoadPercent,
   formatPercent,
   formatPlatformShort,
   formatRtt,
@@ -99,6 +100,11 @@ describe("host-monitor shared math & formatting", () => {
     assert.equal(loadSeverity(2.0, 2), "warning");
     assert.equal(loadSeverity(3.1, 2), "critical");
     assert.equal(loadSeverity(5, 0), "normal");
+
+    assert.equal(formatLoadPercent(0.44, 2), "22%");
+    assert.equal(formatLoadPercent(2, 2), "100%");
+    assert.equal(formatLoadPercent(3, 2), "150%");
+    assert.equal(formatLoadPercent(1, 0), "0%");
 
     assert.equal(swapPercent({ swapTotalBytes: 0, swapUsedBytes: 0 }), null);
     assert.equal(swapPercent({ swapTotalBytes: 2000, swapUsedBytes: 1000 }), 50);

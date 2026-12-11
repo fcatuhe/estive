@@ -132,6 +132,12 @@ export function formatPercent(percent: number): string {
   return `${Math.round(clamped)}%`;
 }
 
+/** Load average as a share of total CPU capacity; may exceed 100% under saturation. */
+export function formatLoadPercent(load: number, cpuCount: number): string {
+  if (cpuCount <= 0) return "0%";
+  return `${Math.round((Math.max(load, 0) / cpuCount) * 100)}%`;
+}
+
 export function formatBytes(bytes: number): string {
   let value = Math.max(bytes, 0);
   let unit = 0;

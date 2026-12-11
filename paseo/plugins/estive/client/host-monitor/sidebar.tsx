@@ -7,6 +7,7 @@ import {
   formatAge,
   formatBytes,
   formatBytesPair,
+  formatLoadPercent,
   formatPercent,
   formatPlatformShort,
   formatRtt,
@@ -424,12 +425,24 @@ function PreviewRow({
   );
 }
 
-function cpuDetailNode(palette: UsagePalette, sample: HostStats["current"]): ReactNode {
-  const parts: string[] = [];
-  if (sample.stealPercent && sample.stealPercent >= STEAL_WARN_PCT) parts.push(`steal ${formatPercent(sample.stealPercent)}`);
-  if (sample.iowaitPercent && sample.iowaitPercent >= IOWAIT_WARN_PCT) parts.push(`iowait ${formatPercent(sample.iowaitPercent)}`);
-  if (parts.length === 0) return null;
-  return <Text style={{ paddingLeft: DETAIL_INDENT, color: palette.statusWarning, fontSize: SMALL_FONT }}>{parts.join(" · ")}</Text>;
+function cpuDetailNode(
+  palette: UsagePalette,
+  sample: HostStats["current"],
+  loadAverage: HostStats["loadAverage"],
+  cpuCount: number,
+): ReactNode {
+  const [one, five, fifteen] = loadAverage;
+  const pct = (load: number) => formatLoadPercent(load, cpuCount);
+  const loadText = `avg 1m ${pct(one)} · 5m ${pct(five)} · 15m ${pct(fifteen)}`;
+  const warnings: string[] = [];
+  if (sample.stealPercent && sample.stealPercent >= STEAL_WARN_PCT) warnings.push(`steal ${formatPercent(sample.stealPercent)}`);
+  if (sample.iowaitPercent && sample.iowaitPercent >= IOWAIT_WARN_PCT) warnings.push(`iowait ${formatPercent(sample.iowaitPercent)}`);
+  return (
+    <Text style={{ paddingLeft: DETAIL_INDENT, color: palette.foregroundMuted, fontSize: SMALL_FONT, fontVariant: ["tabular-nums"] }}>
+      <Text style={{ color: severityColor(palette, loadSeverity(one, cpuCount)) }}>{loadText}</Text>
+      {warnings.length > 0 ? <Text style={{ color: palette.statusWarning }}>{` · ${warnings.join(" · ")}`}</Text> : null}
+    </Text>
+  );
 }
 
 function memoryDetailNode(palette: UsagePalette, memory: HostStats["memory"]): ReactNode {
@@ -625,11 +638,7 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
           ) : null}
         </View>
         <Text style={{ color: palette.foregroundMuted, fontSize: SMALL_FONT, fontVariant: ["tabular-nums"] }}>
-          up {formatUptime(stats.uptimeSeconds)} · load{" "}
-          <Text style={{ color: severityColor(palette, loadSeverity(stats.loadAverage[0], stats.cpuCount)) }}>
-            {stats.loadAverage.map((n) => n.toFixed(2)).join(" ")}
-          </Text>{" "}
-          ({stats.cpuCount} cpu)
+          up {formatUptime(stats.uptimeSeconds)}
         </Text>
         {isError ? (
           <Text style={{ color: palette.statusDanger, fontSize: SMALL_FONT }}>
@@ -646,7 +655,7 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
         valueColor={severityColor(palette, percentSeverity(current.cpuPercent), palette.foreground)}
         barColor={percentBarColor}
         values={cpuValues}
-        detail={cpuDetailNode(palette, current)}
+        detail={cpuDetailNode(palette, current, stats.loadAverage, stats.cpuCount)}
         windowLabel={windowLabel}
         summaryLabel={cpuStats ? `peak ${formatPercent(cpuStats.max)}` : undefined}
       />
