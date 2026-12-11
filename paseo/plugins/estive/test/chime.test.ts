@@ -5,8 +5,10 @@ import { chimeSource, createChimePlayer } from "../client/agent-chime/player.ts"
 import {
   CHIME_MUTE_METADATA_KEY,
   createAgentChimeTracker,
+  createWorkspacePinChecker,
   focusedAgentIdFromLayout,
   parseActiveRoute,
+  shouldPlayChimeForWorkspace,
   shouldSuppressChime,
 } from "../client/agent-chime/tracker.ts";
 
@@ -136,4 +138,122 @@ test("suppresses done chimes only when the window is focused on that agent's tab
   assert.equal(shouldSuppressChime({ ...base, kind: "done", focusedAgentIdInWorkspace: "a2" }), false);
   assert.equal(shouldSuppressChime({ ...base, kind: "done", pathname: "/h/srv_local/workspace/wks_2" }), false);
   assert.equal(shouldSuppressChime({ ...base, kind: "done", pathname: "/h/srv_vps/workspace/wks_1" }), false);
+});
+
+test("workspace pin gate checks pinned status on demand and fails closed on missing id, error, or stop", async () => {
+  let lookups = 0;
+  const neverCalled = async () => {
+    lookups += 1;
+    return false;
+  };
+
+  assert.equal(
+    await shouldPlayChimeForWorkspace({
+      workspaceId: "wks_1",
+      pinnedOnly: () => false,
+      isStopped: () => false,
+      isWorkspacePinned: neverCalled,
+    }),
+    true,
+  );
+  assert.equal(
+    await shouldPlayChimeForWorkspace({
+      workspaceId: undefined,
+      pinnedOnly: () => true,
+      isStopped: () => false,
+      isWorkspacePinned: neverCalled,
+    }),
+    false,
+  );
+  assert.equal(lookups, 0);
+
+  assert.equal(
+    await shouldPlayChimeForWorkspace({
+      workspaceId: "wks_pinned",
+      pinnedOnly: () => true,
+      isStopped: () => false,
+      isWorkspacePinned: async (id) => id === "wks_pinned",
+    }),
+    true,
+  );
+  assert.equal(
+    await shouldPlayChimeForWorkspace({
+      workspaceId: "wks_unpinned",
+      pinnedOnly: () => true,
+      isStopped: () => false,
+      isWorkspacePinned: async (id) => id === "wks_pinned",
+    }),
+    false,
+  );
+  assert.equal(
+    await shouldPlayChimeForWorkspace({
+      workspaceId: "wks_err",
+      pinnedOnly: () => true,
+      isStopped: () => false,
+      isWorkspacePinned: async () => {
+        throw new Error("disconnected");
+      },
+    }),
+    false,
+  );
+
+  let stopped = false;
+  let releaseStopped!: (value: boolean) => void;
+  const stoppedCheck = shouldPlayChimeForWorkspace({
+    workspaceId: "wks_1",
+    pinnedOnly: () => true,
+    isStopped: () => stopped,
+    isWorkspacePinned: () =>
+      new Promise<boolean>((resolve) => {
+        releaseStopped = resolve;
+      }),
+  });
+  stopped = true;
+  releaseStopped(true);
+  assert.equal(await stoppedCheck, false);
+
+  let pinnedOnly = true;
+  let releaseToggled!: (value: boolean) => void;
+  const toggledCheck = shouldPlayChimeForWorkspace({
+    workspaceId: "wks_1",
+    pinnedOnly: () => pinnedOnly,
+    isStopped: () => false,
+    isWorkspacePinned: () =>
+      new Promise<boolean>((resolve) => {
+        releaseToggled = resolve;
+      }),
+  });
+  pinnedOnly = false;
+  releaseToggled(false);
+  assert.equal(await toggledCheck, true);
+});
+
+test("workspace pin checker deduplicates concurrent lookups without caching settled results", async () => {
+  let calls = 0;
+  let pinned = true;
+  let release!: (value: boolean) => void;
+
+  const check = createWorkspacePinChecker((_workspaceId) => {
+    calls += 1;
+    if (calls === 1) {
+      return new Promise<boolean>((resolve) => {
+        release = resolve;
+      });
+    }
+    if (calls === 2) return Promise.resolve(pinned);
+    return Promise.reject(new Error("boom"));
+  });
+
+  const first = check("wks_1");
+  const second = check("wks_1");
+  assert.equal(calls, 1);
+  release(true);
+  assert.deepEqual(await Promise.all([first, second]), [true, true]);
+
+  pinned = false;
+  assert.equal(await check("wks_1"), false);
+  assert.equal(calls, 2);
+
+  assert.equal(await check("wks_1"), false);
+  assert.equal(calls, 3);
 });

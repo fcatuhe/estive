@@ -9,7 +9,12 @@ import { EstiveSettingsScreen } from "./client/settings.tsx";
 import contributeTelegramBridge from "./client/telegram-bridge/index.ts";
 import contributeTokenRate from "./client/token-rate/index.tsx";
 import contributeUsagePace from "./client/usage-pace/index.tsx";
-import { createFeatureController, estiveFeatureEvents } from "./shared/features.ts";
+import {
+  createFeatureController,
+  DEFAULT_ESTIVE_FEATURES,
+  type EstiveFeatures,
+  estiveFeatureEvents,
+} from "./shared/features.ts";
 
 const RECONNECT_MS = 2_000;
 
@@ -21,11 +26,13 @@ export default function contribute(client: PluginClientContext) {
     Component: EstiveSettingsScreen,
   });
 
+  let latestFeatures: EstiveFeatures = DEFAULT_ESTIVE_FEATURES;
+
   const controller = createFeatureController({
     omarchyTheme: () => contributeOmarchyTheme(client),
     tokenRate: () => contributeTokenRate(client),
     usagePace: () => contributeUsagePace(client),
-    agentChime: () => contributeAgentChime(client),
+    agentChime: () => contributeAgentChime(client, { pinnedOnly: () => latestFeatures.agentChimePinnedOnly }),
     modelFallback: () => contributeModelFallback(client),
     pageScroll: () => contributePageScroll(client),
     hostMonitor: () => contributeHostMonitor(client),
@@ -44,7 +51,9 @@ export default function contribute(client: PluginClientContext) {
       estiveFeatureEvents,
       {},
       (features) => {
-        if (!stopped) controller.apply(features);
+        if (stopped) return;
+        latestFeatures = features;
+        controller.apply(features);
       },
       {
         onClosed() {

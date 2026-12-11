@@ -4,7 +4,8 @@ import { Text, View } from "react-native";
 import {
   ESTIVE_FEATURE_GROUPS,
   ESTIVE_FEATURE_ITEMS,
-  type EstiveFeatureKey,
+  ESTIVE_FEATURE_OPTIONS,
+  type EstiveSettingsKey,
   estiveSettings,
 } from "../shared/features.ts";
 
@@ -50,7 +51,7 @@ export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps
     );
   }
 
-  const toggle = (key: EstiveFeatureKey, nextValue: boolean) => {
+  const toggle = (key: EstiveSettingsKey, nextValue: boolean) => {
     void settings.save({ ...settings.values, [key]: nextValue }, settings.revision);
   };
 
@@ -60,7 +61,7 @@ export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps
       {ESTIVE_FEATURE_GROUPS.map((group) => (
         <SettingsSection key={group.id} title={group.title} testID={`estive-group-${group.id}`}>
           <SettingsCard>
-            {ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => (
+            {ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).flatMap((item) => [
               <SettingsSwitch
                 key={item.key}
                 label={item.label}
@@ -69,8 +70,19 @@ export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps
                 disabled={settings.saving}
                 onValueChange={(value) => toggle(item.key, value)}
                 testID={`estive-feature-${item.key}`}
-              />
-            ))}
+              />,
+              ...ESTIVE_FEATURE_OPTIONS.filter((option) => option.feature === item.key).map((option) => (
+                <SettingsSwitch
+                  key={option.key}
+                  label={option.label}
+                  hint={option.hint}
+                  value={settings.values[option.key]}
+                  disabled={settings.saving || !settings.values[item.key]}
+                  onValueChange={(value) => toggle(option.key, value)}
+                  testID={`estive-feature-${option.key}`}
+                />
+              )),
+            ])}
           </SettingsCard>
         </SettingsSection>
       ))}

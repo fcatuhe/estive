@@ -1,11 +1,26 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import { createChimePlayer } from "./player.ts";
-import { createAgentChimeTracker, focusedAgentIdFromLayout, shouldSuppressChime } from "./tracker.ts";
+import {
+  createAgentChimeTracker,
+  createWorkspacePinChecker,
+  focusedAgentIdFromLayout,
+  shouldPlayChimeForWorkspace,
+  shouldSuppressChime,
+} from "./tracker.ts";
 import { readWebFocusContext } from "./web.ts";
 
-export default function contribute(client: PluginClientContext) {
+export interface AgentChimeOptions {
+  pinnedOnly?: () => boolean;
+}
+
+export default function contribute(client: PluginClientContext, options: AgentChimeOptions = {}) {
   const play = createChimePlayer((source) => client.playAudio(source));
   const tracker = createAgentChimeTracker();
+  const pinnedOnly = options.pinnedOnly ?? (() => false);
+  const isWorkspacePinned = createWorkspacePinChecker(async (workspaceId) => {
+    const workspace = await client.paseo.workspaces.ref(workspaceId).refresh();
+    return workspace?.pinnedAt != null;
+  });
   let stopped = false;
   let selfServerId: string | null = null;
   let releaseSubscription: (() => Promise<void>) | null = null;
@@ -51,7 +66,19 @@ export default function contribute(client: PluginClientContext) {
       }
     }
 
-    play(kind);
+    if (!pinnedOnly()) {
+      play(kind);
+      return;
+    }
+
+    void shouldPlayChimeForWorkspace({
+      workspaceId: update.agent.workspaceId,
+      pinnedOnly,
+      isStopped: () => stopped,
+      isWorkspacePinned,
+    }).then((allowed) => {
+      if (allowed && !stopped) play(kind);
+    });
   });
 
   void client.paseo.agents

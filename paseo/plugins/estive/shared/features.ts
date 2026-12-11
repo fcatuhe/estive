@@ -1,7 +1,7 @@
 import { defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const estiveFeaturesSchema = z.object({
+export const estiveFeatureFlagsSchema = z.object({
   omarchyTheme: z.boolean().default(false),
   tokenRate: z.boolean().default(true),
   usagePace: z.boolean().default(true),
@@ -13,8 +13,15 @@ export const estiveFeaturesSchema = z.object({
   telegramBridge: z.boolean().default(false),
 });
 
+export const estiveFeaturesSchema = estiveFeatureFlagsSchema.extend({
+  agentChimePinnedOnly: z.boolean().default(false),
+});
+
+export type EstiveFeatureFlags = z.infer<typeof estiveFeatureFlagsSchema>;
+export type EstiveFeatureKey = keyof EstiveFeatureFlags;
 export type EstiveFeatures = z.infer<typeof estiveFeaturesSchema>;
-export type EstiveFeatureKey = keyof EstiveFeatures;
+export type EstiveSettingsKey = keyof EstiveFeatures;
+export type EstiveFeatureOptionKey = Exclude<EstiveSettingsKey, EstiveFeatureKey>;
 
 export const DEFAULT_ESTIVE_FEATURES: EstiveFeatures = estiveFeaturesSchema.parse({});
 
@@ -104,6 +111,20 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
   },
 ];
 
+export const ESTIVE_FEATURE_OPTIONS: readonly {
+  key: EstiveFeatureOptionKey;
+  feature: EstiveFeatureKey;
+  label: string;
+  hint: string;
+}[] = [
+  {
+    key: "agentChimePinnedOnly",
+    feature: "agentChime",
+    label: "Pinned workspaces only",
+    hint: "Only chime for agents in pinned workspaces on this host",
+  },
+];
+
 export type FeatureLifecycle = Record<EstiveFeatureKey, () => () => void>;
 
 export function createFeatureController(starters: Partial<FeatureLifecycle>) {
@@ -111,7 +132,7 @@ export function createFeatureController(starters: Partial<FeatureLifecycle>) {
   let disposed = false;
 
   return {
-    apply(features: EstiveFeatures): void {
+    apply(features: EstiveFeatureFlags): void {
       if (disposed) return;
       for (const [key, start] of Object.entries(starters) as [EstiveFeatureKey, (() => () => void) | undefined][]) {
         if (!start) continue;

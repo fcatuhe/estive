@@ -82,6 +82,54 @@ export function shouldSuppressChime(input: {
   return Boolean(input.workspaceId && route.workspaceId === input.workspaceId && input.focusedAgentIdInWorkspace === input.agentId);
 }
 
+export type WorkspacePinLookup = (workspaceId: string) => Promise<boolean>;
+
+export function createWorkspacePinChecker(lookup: WorkspacePinLookup): WorkspacePinLookup {
+  const inflight = new Map<string, Promise<boolean>>();
+
+  return (workspaceId: string): Promise<boolean> => {
+    const existing = inflight.get(workspaceId);
+    if (existing) return existing;
+
+    const pending = (async () => {
+      try {
+        return Boolean(await lookup(workspaceId));
+      } catch {
+        return false;
+      }
+    })().finally(() => {
+      if (inflight.get(workspaceId) === pending) {
+        inflight.delete(workspaceId);
+      }
+    });
+
+    inflight.set(workspaceId, pending);
+    return pending;
+  };
+}
+
+export async function shouldPlayChimeForWorkspace(input: {
+  workspaceId?: string;
+  pinnedOnly: () => boolean;
+  isStopped: () => boolean;
+  isWorkspacePinned: WorkspacePinLookup;
+}): Promise<boolean> {
+  if (input.isStopped()) return false;
+  if (!input.pinnedOnly()) return true;
+  if (!input.workspaceId) return false;
+
+  let pinned = false;
+  try {
+    pinned = await input.isWorkspacePinned(input.workspaceId);
+  } catch {
+    pinned = false;
+  }
+
+  if (input.isStopped()) return false;
+  if (!input.pinnedOnly()) return true;
+  return pinned;
+}
+
 type Snapshot = {
   status: string;
   permissionIds: Set<string>;

@@ -3,7 +3,7 @@ Unified Paseo companion plugin that bundles nine features inside one plugin proc
 **General**
 - **Token rate**: live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries in the chat timeline.
 - **Usage pace**: Paseo's Usage view with pace markers showing whether each limit lasts until reset.
-- **Agent chime**: short herdr chimes when a foreground agent finishes a turn or asks for permission.
+- **Agent chime**: short herdr chimes when a foreground agent finishes a turn or asks for permission, with an optional toggle to restrict chimes to pinned workspaces.
 - **Model fallback** *(opt-in)*: switches model or provider on quota failures and skips exhausted targets on new agents (configured under Settings → Fallback).
 
 **Workstation** *(opt-in)*
