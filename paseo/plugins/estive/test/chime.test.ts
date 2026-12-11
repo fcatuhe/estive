@@ -11,6 +11,7 @@ import {
   shouldPlayChimeForWorkspace,
   shouldSuppressChime,
 } from "../client/agent-chime/tracker.ts";
+import { chimeSettingsSchema, DEFAULT_CHIME_SETTINGS } from "../shared/agent-chime/settings.ts";
 
 test("plays done when a foreground agent finishes or fails, and ignores initial state, mark-unread, background, and internal agents", () => {
   const tracker = createAgentChimeTracker();
@@ -256,4 +257,9 @@ test("workspace pin checker deduplicates concurrent lookups without caching sett
 
   assert.equal(await check("wks_1"), false);
   assert.equal(calls, 3);
+});
+
+test("chime settings default to chiming for all workspaces", () => {
+  assert.deepEqual(chimeSettingsSchema.parse({}), { pinnedWorkspacesOnly: false });
+  assert.deepEqual(DEFAULT_CHIME_SETTINGS, { pinnedWorkspacesOnly: false });
 });

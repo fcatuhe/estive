@@ -1,5 +1,7 @@
-import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
+import { type ChimeSettings, chimeSettingsEvents, DEFAULT_CHIME_SETTINGS } from "../../shared/agent-chime/settings.ts";
 import { createChimePlayer } from "./player.ts";
+import { ChimeSettingsScreen } from "./settings.tsx";
 import {
   createAgentChimeTracker,
   createWorkspacePinChecker,
@@ -9,14 +11,20 @@ import {
 } from "./tracker.ts";
 import { readWebFocusContext } from "./web.ts";
 
-export interface AgentChimeOptions {
-  pinnedOnly?: () => boolean;
-}
+const RECONNECT_MS = 2_000;
 
-export default function contribute(client: PluginClientContext, options: AgentChimeOptions = {}) {
+export default function contribute(client: PluginClientContext) {
+  const stopSettingsScreen = client.addSettingsScreen({
+    id: "chime",
+    title: "Chime",
+    icon: "Bell",
+    Component: ChimeSettingsScreen,
+  });
+
   const play = createChimePlayer((source) => client.playAudio(source));
   const tracker = createAgentChimeTracker();
-  const pinnedOnly = options.pinnedOnly ?? (() => false);
+  let latestSettings: ChimeSettings = DEFAULT_CHIME_SETTINGS;
+  const pinnedOnly = () => latestSettings.pinnedWorkspacesOnly;
   const isWorkspacePinned = createWorkspacePinChecker(async (workspaceId) => {
     const workspace = await client.paseo.workspaces.ref(workspaceId).refresh();
     return workspace?.pinnedAt != null;
@@ -24,6 +32,29 @@ export default function contribute(client: PluginClientContext, options: AgentCh
   let stopped = false;
   let selfServerId: string | null = null;
   let releaseSubscription: (() => Promise<void>) | null = null;
+  let settingsHandle: PluginSubscriptionHandle | null = null;
+  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function connectSettings() {
+    reconnectTimer = null;
+    if (stopped) return;
+    settingsHandle = client.subscribe(
+      chimeSettingsEvents,
+      {},
+      (next) => {
+        if (!stopped) latestSettings = next;
+      },
+      {
+        onClosed() {
+          settingsHandle = null;
+          if (stopped) return;
+          reconnectTimer = setTimeout(connectSettings, RECONNECT_MS);
+        },
+      },
+    );
+  }
+
+  connectSettings();
 
   void client.paseo.hosts
     .list()
@@ -95,7 +126,10 @@ export default function contribute(client: PluginClientContext, options: AgentCh
 
   return () => {
     stopped = true;
+    if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+    void settingsHandle?.release().catch(() => {});
     unsubscribe();
     void releaseSubscription?.().catch(() => {});
+    stopSettingsScreen();
   };
 }
