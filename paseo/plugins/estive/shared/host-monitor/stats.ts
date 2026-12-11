@@ -97,9 +97,7 @@ export function loadSeverity(load1m: number, cpuCount: number): Severity {
 }
 
 export function swapPercent(memory: Pick<MemoryUsage, "swapUsedBytes" | "swapTotalBytes">): number | null {
-  return memory.swapTotalBytes && memory.swapTotalBytes > 0
-    ? (Math.max(memory.swapUsedBytes ?? 0, 0) / memory.swapTotalBytes) * 100
-    : null;
+  return memory.swapTotalBytes && memory.swapTotalBytes > 0 ? (Math.max(memory.swapUsedBytes ?? 0, 0) / memory.swapTotalBytes) * 100 : null;
 }
 
 export function memoryPercent(memory: Pick<MemoryUsage, "usedBytes" | "totalBytes">): number {

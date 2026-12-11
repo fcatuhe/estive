@@ -249,9 +249,7 @@ export function registerAgentAirialServer(server: PluginServerContext, featuresR
     if (!rule) return;
 
     if (process.platform !== "linux" || !isExecutable(current.bwrapPath)) {
-      throw new Error(
-        `agent-airial: rule "${rule.id}" requires executable bwrap at "${current.bwrapPath}" (platform=${process.platform})`,
-      );
+      throw new Error(`agent-airial: rule "${rule.id}" requires executable bwrap at "${current.bwrapPath}" (platform=${process.platform})`);
     }
 
     const pastaPath = resolvePastaPath(current, rule);

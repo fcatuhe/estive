@@ -160,8 +160,7 @@ describe("agent-airial", () => {
     assert.equal(matchAirialRule(baseSettings, { cwd: "/home/azade/Projects/other" }, "/home/azade"), null);
     // Crafted metadata pointing to "relaxed" cannot downgrade a workspace matched by cwd rule "huttix"
     assert.equal(
-      matchAirialRule(multiSettings, { cwd: "/home/azade/Work/huttix", metadata: { [AIRIAL_METADATA_KEY]: "relaxed" } }, "/home/azade")
-        ?.id,
+      matchAirialRule(multiSettings, { cwd: "/home/azade/Work/huttix", metadata: { [AIRIAL_METADATA_KEY]: "relaxed" } }, "/home/azade")?.id,
       "huttix",
     );
   });
@@ -659,11 +658,17 @@ print(json.dumps({
     assert.equal(resolvedHttp.targets[1].authScheme, "basic");
 
     // Path allowlist + traversal rejection
-    assert.equal(matchesAllowedPath("/boris-en-mer/hutmail/info/refs?service=git-upload-pack", resolvedHttp.targets[1].allowedPathPrefixes), true);
+    assert.equal(
+      matchesAllowedPath("/boris-en-mer/hutmail/info/refs?service=git-upload-pack", resolvedHttp.targets[1].allowedPathPrefixes),
+      true,
+    );
     assert.equal(matchesAllowedPath("/boris-en-mer/hutmail.git/git-receive-pack", resolvedHttp.targets[1].allowedPathPrefixes), true);
     assert.equal(matchesAllowedPath("/other-owner/secret/info/refs", resolvedHttp.targets[1].allowedPathPrefixes), false);
     assert.equal(matchesAllowedPath("/boris-en-mer/hutmail/../../other/secret", resolvedHttp.targets[1].allowedPathPrefixes), false);
-    assert.equal(matchesAllowedPath("/boris-en-mer/hutmail/%2e%2e/%2e%2e/other/secret", resolvedHttp.targets[1].allowedPathPrefixes), false);
+    assert.equal(
+      matchesAllowedPath("/boris-en-mer/hutmail/%2e%2e/%2e%2e/other/secret", resolvedHttp.targets[1].allowedPathPrefixes),
+      false,
+    );
 
     // Loopback / link-local SSRF guards
     assert.equal(isForbiddenHostname("localhost"), true);
@@ -797,13 +802,10 @@ print(json.dumps({
     );
 
     const upCertPem = readFileSync(upCertPath, "utf8");
-    const upstreamServer = https.createServer(
-      { key: readFileSync(upKeyPath, "utf8"), cert: upCertPem },
-      (req, res) => {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ url: req.url, auth: req.headers.authorization ?? null }));
-      },
-    );
+    const upstreamServer = https.createServer({ key: readFileSync(upKeyPath, "utf8"), cert: upCertPem }, (req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ url: req.url, auth: req.headers.authorization ?? null }));
+    });
     const forbiddenHostServer = createServer((sock) => sock.end("HOST_LOOPBACK_LEAK"));
 
     await Promise.all([
