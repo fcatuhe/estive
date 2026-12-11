@@ -2,6 +2,7 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerAgentAirialServer } from "./server/agent-airial/index.ts";
 import { registerAgentChimeServer } from "./server/agent-chime/index.ts";
 import { registerHostMonitorServer } from "./server/host-monitor/index.ts";
+import { registerMcpServersServer } from "./server/mcp-servers/index.ts";
 import { registerModelFallbackServer } from "./server/model-fallback/index.ts";
 import { registerOmarchyThemeServer } from "./server/omarchy-theme/index.ts";
 import { registerTelegramBridgeServer } from "./server/telegram-bridge/index.ts";
@@ -50,6 +51,7 @@ export default function contribute(server: PluginServerContext) {
 
   const agentAirial = registerAgentAirialServer(server, featuresReady);
   const stopAgentChime = registerAgentChimeServer(server);
+  const mcpServers = registerMcpServersServer(server, featuresReady);
   const modelFallback = registerModelFallbackServer(server, featuresReady);
   const telegramBridge = registerTelegramBridgeServer(server);
   const usagePace = registerUsagePaceServer(server);
@@ -59,6 +61,7 @@ export default function contribute(server: PluginServerContext) {
     tokenRate: registerTokenRateServer(server),
     usagePace: usagePace.start,
     modelFallback: modelFallback.start,
+    mcpServers: mcpServers.start,
     hostMonitor: registerHostMonitorServer(server),
     agentAirial: agentAirial.start,
     telegramBridge: telegramBridge.start,
@@ -92,7 +95,7 @@ export default function contribute(server: PluginServerContext) {
     controller.dispose();
     stopAgentChime();
     agentAirial.dispose();
-    await Promise.all([modelFallback.shutdown(), telegramBridge.shutdown(), usagePace.shutdown()]);
+    await Promise.all([mcpServers.shutdown(), modelFallback.shutdown(), telegramBridge.shutdown(), usagePace.shutdown()]);
     subscribers.clear();
   };
 }

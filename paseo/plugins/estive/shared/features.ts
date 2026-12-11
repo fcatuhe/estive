@@ -7,6 +7,7 @@ export const estiveFeaturesSchema = z.object({
   usagePace: z.boolean().default(true),
   agentChime: z.boolean().default(true),
   modelFallback: z.boolean().default(false),
+  mcpServers: z.boolean().default(false),
   pageScroll: z.boolean().default(false),
   hostMonitor: z.boolean().default(false),
   agentAirial: z.boolean().default(false),
@@ -71,6 +72,12 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "general",
     label: "Model fallback",
     hint: "Switch model or provider on quota failures and skip exhausted targets on new agents",
+  },
+  {
+    key: "mcpServers",
+    group: "general",
+    label: "Shared MCP servers",
+    hint: "Inject shared MCP servers across Antigravity, Claude, and Codex with one CIMD OAuth login and blind token refresh proxy",
   },
   {
     key: "pageScroll",
