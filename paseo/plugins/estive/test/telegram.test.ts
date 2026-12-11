@@ -16,6 +16,7 @@ import {
   formatStatusMessage,
   isSenderAllowed,
   markdownToTelegramHtml,
+  matchesCallsign,
   matchesRouteChat,
   normalizeChatActionTopicId,
   normalizeOutboundTopicId,
@@ -771,5 +772,60 @@ describe("telegram-bridge", () => {
       allowRich: false,
     });
     assert.deepEqual(disabled.calls, ["editMessageText:13"]);
+  });
+
+  it("triggers requireMentionInGroup on plain callsign and injects Telegram topic context at session startup", () => {
+    assert.equal(matchesCallsign("Huttix, tu peux regarder ?", "Huttix"), true);
+    assert.equal(matchesCallsign("salut huttix !", "Huttix"), true);
+    assert.equal(matchesCallsign("@Huttix check", "Huttix"), true);
+    assert.equal(matchesCallsign("subhuttix ou huttix2", "Huttix"), false);
+
+    const route = telegramRouteSchema.parse({
+      id: "huttix-forum",
+      chatId: "-1003794126079",
+      perTopicSessions: true,
+      allowedUserIds: ["7721714219", "1032795608"],
+      requireMentionInGroup: false,
+      callsign: "Huttix",
+      workspaceCwd: "/home/azade/airial/huttix",
+      profileId: "huttix",
+      topicOverrides: {
+        "1610": { topicName: "HutNews" },
+        "9999": { topicName: "Carré", requireMentionInGroup: true },
+      },
+    });
+
+    const msgQuietUnmentioned: TelegramMessage = {
+      message_id: 1,
+      chat: { id: -1003794126079, type: "supergroup", is_forum: true },
+      from: { id: 1032795608, username: "BorisCastor" },
+      message_thread_id: 9999,
+      is_topic_message: true,
+      text: "On part demain matin ?",
+    };
+    const quietRoute = resolveEffectiveRouteForTopic(route, msgQuietUnmentioned);
+    assert.ok(quietRoute);
+    assert.equal(quietRoute.requireMentionInGroup, true);
+    assert.equal(shouldTriggerRoute(quietRoute, msgQuietUnmentioned, "huttix_bot", 999), false);
+
+    const msgQuietCallsign: TelegramMessage = { ...msgQuietUnmentioned, text: "Huttix, tu peux vérifier la météo ?" };
+    assert.equal(shouldTriggerRoute(quietRoute, msgQuietCallsign, "huttix_bot", 999), true);
+
+    const cfg = resolveRouteAgentConfig(
+      quietRoute,
+      [
+        {
+          id: "huttix",
+          name: "Huttix 🦫",
+          provider: "antigravity",
+          model: "gemini-4-neon",
+          systemPrompt: "Tu es Huttix 🦫.",
+        },
+      ],
+      "HutNews",
+    );
+    assert.equal(cfg.title, "Huttix 🦫 · HutNews");
+    assert.match(cfg.systemPrompt ?? "", /Tu es Huttix 🦫\./);
+    assert.match(cfg.systemPrompt ?? "", /topic Telegram « HutNews »/);
   });
 });

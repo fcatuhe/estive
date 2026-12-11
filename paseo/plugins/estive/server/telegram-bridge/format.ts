@@ -127,6 +127,13 @@ export function formatSenderName(from?: TelegramUser): string {
   return [from.first_name, from.last_name].filter(Boolean).join(" ") || `user:${from.id}`;
 }
 
+export function matchesCallsign(text: string, callsign?: string | null): boolean {
+  const clean = callsign?.trim();
+  if (!clean) return false;
+  const escaped = clean.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?<![\\p{L}\\p{N}_])@?${escaped}(?![\\p{L}\\p{N}_])`, "iu").test(text);
+}
+
 export function stripBotMention(text: string, botUsername: string | null): string {
   if (!botUsername) return text.trim();
   const escaped = botUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -195,7 +202,7 @@ export function resolveEffectiveRouteForTopic(
   const override = route.topicOverrides[topicKey] ?? (topicKey === "general" ? route.topicOverrides["1"] : undefined);
   if (override?.enabled === false) return null;
 
-  const topicLabel = resolveTopicLabel(msg, knownTopicName);
+  const topicLabel = override?.topicName ?? resolveTopicLabel(msg, knownTopicName);
   const derivedTitle = override?.agentTitle ? override.agentTitle : route.agentTitle ? `${route.agentTitle} · ${topicLabel}` : undefined;
 
   return {
@@ -255,6 +262,9 @@ export function shouldTriggerRoute(
   const isTopicCreationStub = Boolean(msg.reply_to_message?.forum_topic_created);
   if (!isTopicCreationStub && botId !== null && msg.reply_to_message?.from?.id === botId) return true;
   if (botUsername && new RegExp(`@${botUsername.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i").test(body)) {
+    return true;
+  }
+  if (route.callsign && matchesCallsign(body, route.callsign)) {
     return true;
   }
   return false;

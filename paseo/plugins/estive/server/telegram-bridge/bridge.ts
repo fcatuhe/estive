@@ -36,9 +36,12 @@ export function resolveRouteAgentConfig(
     throw new Error(`Route "${route.id}" has neither provider nor profileId`);
   }
 
-  const systemPrompt = profile?.systemPrompt?.trim() || undefined;
+  const baseSystemPrompt = profile?.systemPrompt?.trim() || undefined;
+  const cleanTopic = topicLabel?.trim() || undefined;
+  const topicContext = cleanTopic ? `# Contexte Telegram\nTu réponds dans le topic Telegram « ${cleanTopic} » du groupe.` : undefined;
+  const systemPrompt = [baseSystemPrompt, topicContext].filter(Boolean).join("\n\n") || undefined;
   const baseTitle = route.agentTitle ?? profile?.name ?? route.id;
-  const title = !route.agentTitle && topicLabel ? `${baseTitle} · ${topicLabel}` : baseTitle;
+  const title = !route.agentTitle && cleanTopic ? `${baseTitle} · ${cleanTopic}` : baseTitle;
 
   return {
     provider,
@@ -582,7 +585,10 @@ export class TelegramBridgeManager {
             if (oldestKey !== undefined) this.topicNames.delete(oldestKey);
           }
         }
-        const knownName = this.topicNames.get(topicCacheKey);
+        const topicKey = outboundTopicId !== undefined ? String(outboundTopicId) : "general";
+        const override =
+          parentRt.route.topicOverrides[topicKey] ?? (topicKey === "general" ? parentRt.route.topicOverrides["1"] : undefined);
+        const knownName = override?.topicName ?? this.topicNames.get(topicCacheKey);
         const effectiveRoute = resolveEffectiveRouteForTopic(parentRt.route, msg, knownName);
         if (!effectiveRoute) continue;
         rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum, resolveTopicLabel(msg, knownName));

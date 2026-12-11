@@ -8,8 +8,10 @@ export const secretToolRefSchema = z.object({
 
 export const telegramTopicOverrideSchema = z.object({
   enabled: z.boolean().optional(),
+  topicName: z.string().min(1).optional(),
   allowedUserIds: z.array(z.string().min(1)).optional(),
   requireMentionInGroup: z.boolean().optional(),
+  callsign: z.string().min(1).optional(),
   groupContextWindow: z.number().int().min(0).max(50).optional(),
   workspaceCwd: z.string().min(1).optional(),
   agentId: z.string().min(1).optional(),
@@ -35,6 +37,7 @@ export const telegramRouteSchema = z
     topicOverrides: z.record(z.string().min(1), telegramTopicOverrideSchema).optional(),
     allowedUserIds: z.array(z.string().min(1)).optional(),
     requireMentionInGroup: z.boolean().optional(),
+    callsign: z.string().min(1).optional(),
     groupContextWindow: z.number().int().min(0).max(50).optional(),
     workspaceCwd: z.string().min(1),
     agentId: z.string().min(1).optional(),
@@ -83,6 +86,7 @@ export interface ResolvedTelegramRoute {
   topicOverrides: Record<string, TelegramTopicOverride>;
   allowedUserIds: string[];
   requireMentionInGroup: boolean;
+  callsign?: string;
   groupContextWindow: number;
   workspaceCwd: string;
   agentId?: string;
@@ -120,6 +124,7 @@ export function resolveTelegramRoute(route: TelegramRoute): ResolvedTelegramRout
     topicOverrides: route.topicOverrides ?? {},
     allowedUserIds: route.allowedUserIds ?? [],
     requireMentionInGroup: route.requireMentionInGroup ?? true,
+    callsign: route.callsign,
     groupContextWindow: route.groupContextWindow ?? 10,
     workspaceCwd: route.workspaceCwd,
     agentId: route.agentId,
