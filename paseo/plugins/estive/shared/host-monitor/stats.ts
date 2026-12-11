@@ -20,6 +20,8 @@ export const hostSampleSchema = z.object({
   at: z.number(),
   cpuPercent: z.number(),
   memoryPercent: z.number(),
+  iowaitPercent: z.number().optional(),
+  stealPercent: z.number().optional(),
 });
 
 export const diskUsageSchema = z.object({
@@ -36,10 +38,12 @@ export const memoryUsageSchema = z.object({
   totalBytes: z.number(),
   /** Memory in use and not reclaimable: what the RAM percentage shows. */
   usedBytes: z.number(),
-  /** macOS: cached files the system can drop at once, counted as neither used nor free. */
+  /** Reclaimable file/buffer cache (macOS file-backed + purgeable, Linux Buffers + Cached). */
   cachedBytes: z.number().nullable(),
   /** macOS: the kernel's memory pressure level; when present it, not the percentage, sets the color. */
   pressure: z.enum(["normal", "warning", "critical"]).nullable(),
+  swapTotalBytes: z.number().optional(),
+  swapUsedBytes: z.number().optional(),
 });
 
 export const hostStatsSchema = z.object({
@@ -84,6 +88,20 @@ export function rttSeverity(rttMs: number): Severity {
   return "normal";
 }
 
+export function loadSeverity(load1m: number, cpuCount: number): Severity {
+  if (cpuCount <= 0) return "normal";
+  const ratio = load1m / cpuCount;
+  if (ratio >= 1.5) return "critical";
+  if (ratio >= 1) return "warning";
+  return "normal";
+}
+
+export function swapPercent(memory: Pick<MemoryUsage, "swapUsedBytes" | "swapTotalBytes">): number | null {
+  return memory.swapTotalBytes && memory.swapTotalBytes > 0
+    ? (Math.max(memory.swapUsedBytes ?? 0, 0) / memory.swapTotalBytes) * 100
+    : null;
+}
+
 export function memoryPercent(memory: Pick<MemoryUsage, "usedBytes" | "totalBytes">): number {
   return memory.totalBytes > 0 ? (memory.usedBytes / memory.totalBytes) * 100 : 0;
 }
@@ -122,6 +140,34 @@ export function formatBytes(bytes: number): string {
     unit += 1;
   }
   return `${value >= 100 || unit === 0 ? Math.round(value) : value.toFixed(1)} ${UNITS[unit]}`;
+}
+
+/** Shares one unit suffix when both values land in the same unit ("2.4 / 3.7 GiB"). */
+export function formatBytesPair(usedBytes: number, totalBytes: number): string {
+  const used = formatBytes(usedBytes);
+  const total = formatBytes(totalBytes);
+  const [usedVal, usedUnit] = used.split(" ");
+  const [totalVal, totalUnit] = total.split(" ");
+  return usedUnit && usedUnit === totalUnit ? `${usedVal} / ${totalVal} ${totalUnit}` : `${used} / ${total}`;
+}
+
+export function formatPlatformShort(platform: string): string {
+  const trimmed = platform.trim();
+  if (/^Darwin\b/i.test(trimmed)) return "macOS";
+  if (/^Windows/i.test(trimmed)) return "Windows";
+  const linux = /^Linux\s+(\d+\.\d+)/i.exec(trimmed);
+  return linux?.[1] ? `Linux ${linux[1]}` : trimmed;
+}
+
+export function seriesStats(values: readonly number[]): { avg: number; max: number } | null {
+  if (values.length === 0) return null;
+  let sum = 0;
+  let max = -Infinity;
+  for (const value of values) {
+    sum += value;
+    if (value > max) max = value;
+  }
+  return { avg: sum / values.length, max };
 }
 
 export function formatUptime(seconds: number): string {

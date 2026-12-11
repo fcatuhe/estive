@@ -18,12 +18,22 @@ const execFileAsync = promisify(execFile);
 
 const DISK_INTERVAL_MS = 30_000;
 const IGNORED_DISK_FS = new Set(["squashfs", "iso9660", "udf", "erofs"]);
+const IGNORED_MOUNT_PREFIXES = ["/boot", "/efi", "/snap", "/run", "/var/lib/docker", "/var/lib/containers"];
 const MAC_COMMAND_TIMEOUT_MS = 1_500;
 const MAC_PRESSURE_LEVELS: Record<string, MemoryPressure> = { "1": "normal", "2": "warning", "4": "critical" };
 
 export interface CpuTimes {
   idle: number;
+  iowait: number;
+  steal: number;
   total: number;
+}
+
+export interface ProcMemInfo {
+  availableBytes: number;
+  cachedBytes: number | null;
+  swapTotalBytes: number | null;
+  swapUsedBytes: number | null;
 }
 
 export interface MountEntry {
@@ -40,7 +50,12 @@ export function parseProcCpuLine(line: string): CpuTimes | null {
     .split(/\s+/)
     .slice(1)
     .map(Number);
-  return { idle: idle + iowait, total: user + nice + system + idle + iowait + irq + softirq + steal };
+  return {
+    idle: idle + iowait,
+    iowait,
+    steal,
+    total: user + nice + system + idle + iowait + irq + softirq + steal,
+  };
 }
 
 function readCpuTimes(): CpuTimes {
@@ -58,29 +73,49 @@ function readCpuTimes(): CpuTimes {
     idle += cpuIdle;
     total += user + nice + sys + cpuIdle + irq;
   }
-  return { idle, total };
+  return { idle, iowait: 0, steal: 0, total };
+}
+
+function readMemInfoBytes(meminfo: string, field: string): number | null {
+  const match = new RegExp(`^${field}:\\s+(\\d+) kB`, "m").exec(meminfo);
+  return match ? Number(match[1]) * 1024 : null;
 }
 
 export function parseProcMemAvailable(meminfo: string): number | null {
-  const match = /^MemAvailable:\s+(\d+) kB/m.exec(meminfo);
-  return match ? Number(match[1]) * 1024 : null;
+  return readMemInfoBytes(meminfo, "MemAvailable");
+}
+
+export function parseProcMemInfo(meminfo: string): ProcMemInfo | null {
+  const availableBytes = readMemInfoBytes(meminfo, "MemAvailable");
+  if (availableBytes === null) return null;
+  const buffers = readMemInfoBytes(meminfo, "Buffers");
+  const cached = readMemInfoBytes(meminfo, "Cached");
+  const cachedBytes = buffers !== null || cached !== null ? (buffers ?? 0) + (cached ?? 0) : null;
+  const swapTotal = readMemInfoBytes(meminfo, "SwapTotal");
+  const swapFree = readMemInfoBytes(meminfo, "SwapFree");
+  const swapTotalBytes = swapTotal !== null && swapTotal > 0 ? swapTotal : null;
+  const swapUsedBytes = swapTotalBytes !== null && swapFree !== null ? Math.max(swapTotalBytes - swapFree, 0) : null;
+  return { availableBytes, cachedBytes, swapTotalBytes, swapUsedBytes };
 }
 
 function readMemory(): MemoryUsage {
   const totalBytes = os.totalmem();
-  const usage = (usedBytes: number): MemoryUsage => ({
-    totalBytes,
-    usedBytes: Math.min(Math.max(usedBytes, 0), totalBytes),
-    cachedBytes: null,
-    pressure: null,
-  });
+  let info: ProcMemInfo | null = null;
   try {
-    const available = parseProcMemAvailable(readFileSync("/proc/meminfo", "utf8"));
-    if (available !== null) return usage(totalBytes - available);
+    info = parseProcMemInfo(readFileSync("/proc/meminfo", "utf8"));
   } catch {
     // Non-Linux hosts fall back to os.freemem().
   }
-  return usage(totalBytes - os.freemem());
+  const usedBytes = info !== null ? totalBytes - info.availableBytes : totalBytes - os.freemem();
+  return {
+    totalBytes,
+    usedBytes: Math.min(Math.max(usedBytes, 0), totalBytes),
+    cachedBytes: info?.cachedBytes ?? null,
+    pressure: null,
+    ...(info?.swapTotalBytes != null && info.swapUsedBytes != null
+      ? { swapTotalBytes: info.swapTotalBytes, swapUsedBytes: info.swapUsedBytes }
+      : {}),
+  };
 }
 
 export function parseVmStat(output: string): { pageSize: number; pages: Map<string, number> } | null {
@@ -142,12 +177,16 @@ function unescapeMountField(field: string): string {
   return field.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
 }
 
-/** Deduplicates block-backed (and ZFS) mounts by shortest mount path per device. */
+function isIgnoredMount(mount: string): boolean {
+  return IGNORED_MOUNT_PREFIXES.some((prefix) => mount === prefix || mount.startsWith(`${prefix}/`));
+}
+
+/** Deduplicates block-backed (and ZFS) mounts by shortest mount path per device, skipping boot/runtime mounts. */
 export function parseLocalMounts(mountsRaw: string, platform: NodeJS.Platform = process.platform): MountEntry[] {
   const byDevice = new Map<string, MountEntry>();
   for (const line of mountsRaw.split("\n")) {
     const [device, mount, fsType] = line.split(" ").map(unescapeMountField);
-    if (!device || !mount || !fsType || IGNORED_DISK_FS.has(fsType)) continue;
+    if (!device || !mount || !fsType || IGNORED_DISK_FS.has(fsType) || isIgnoredMount(mount)) continue;
     if (!device.startsWith("/dev/") && fsType !== "zfs") continue;
     const seen = byDevice.get(device);
     if (!seen || mount.length < seen.mount.length) {
@@ -240,14 +279,18 @@ export function startSampler(options: { idlePauseMs?: number } = {}): { read(): 
     const cpu = readCpuTimes();
     const prev = previousCpu ?? cpu;
     const totalDelta = cpu.total - prev.total;
-    const idleDelta = cpu.idle - prev.idle;
     if (isMac) void refreshMacMemory();
     memory = macMemory ?? readMemory();
 
+    const share = (delta: number) => (totalDelta > 0 ? Math.min(Math.max((delta / totalDelta) * 100, 0), 100) : 0);
+    const iowaitPercent = share(cpu.iowait - prev.iowait);
+    const stealPercent = share(cpu.steal - prev.steal);
     const sample: HostSample = {
       at: now,
-      cpuPercent: totalDelta > 0 ? Math.min(Math.max((1 - idleDelta / totalDelta) * 100, 0), 100) : 0,
+      cpuPercent: share(totalDelta - (cpu.idle - prev.idle)),
       memoryPercent: memory.totalBytes > 0 ? (memory.usedBytes / memory.totalBytes) * 100 : 0,
+      ...(iowaitPercent > 0 ? { iowaitPercent } : {}),
+      ...(stealPercent > 0 ? { stealPercent } : {}),
     };
     history.push(sample);
     if (history.length > HISTORY_LENGTH) history.shift();

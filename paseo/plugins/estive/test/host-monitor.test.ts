@@ -7,6 +7,7 @@ import {
   parseLocalMounts,
   parseProcCpuLine,
   parseProcMemAvailable,
+  parseProcMemInfo,
   parseVmStat,
   startSampler,
 } from "../server/host-monitor/sampler.ts";
@@ -14,15 +15,20 @@ import {
   diskPercent,
   formatAge,
   formatBytes,
+  formatBytesPair,
   formatPercent,
+  formatPlatformShort,
   formatRtt,
   formatUptime,
+  loadSeverity,
   memoryPercent,
   memorySeverity,
   percentSeverity,
   rttSeverity,
   scaleToCeiling,
+  seriesStats,
   sumDisks,
+  swapPercent,
 } from "../shared/host-monitor/stats.ts";
 
 describe("host-monitor shared math & formatting", () => {
@@ -87,19 +93,54 @@ describe("host-monitor shared math & formatting", () => {
     assert.deepEqual(scaleToCeiling([10, 25, 50], 100), [10, 25, 50]);
     assert.deepEqual(scaleToCeiling([50, 200], 100), [25, 100]);
   });
+
+  it("computes load severity, swap percent, compact byte pairs, short platforms, and series stats", () => {
+    assert.equal(loadSeverity(0.8, 2), "normal");
+    assert.equal(loadSeverity(2.0, 2), "warning");
+    assert.equal(loadSeverity(3.1, 2), "critical");
+    assert.equal(loadSeverity(5, 0), "normal");
+
+    assert.equal(swapPercent({ swapTotalBytes: 0, swapUsedBytes: 0 }), null);
+    assert.equal(swapPercent({ swapTotalBytes: 2000, swapUsedBytes: 1000 }), 50);
+
+    assert.equal(formatBytesPair(2.4 * 1024 ** 3, 3.7 * 1024 ** 3), "2.4 / 3.7 GiB");
+    assert.equal(formatBytesPair(512 * 1024 ** 2, 1.9 * 1024 ** 3), "512 MiB / 1.9 GiB");
+
+    assert.equal(formatPlatformShort("Linux 6.12.121+deb13-arm64"), "Linux 6.12");
+    assert.equal(formatPlatformShort("Darwin 24.1.0"), "macOS");
+    assert.equal(formatPlatformShort("Windows_NT 10.0.22631"), "Windows");
+
+    assert.equal(seriesStats([]), null);
+    assert.deepEqual(seriesStats([10, 20, 60]), { avg: 30, max: 60 });
+  });
 });
 
 describe("host-monitor system parsers", () => {
   it("parses Linux /proc/stat CPU line counting iowait as idle and steal as busy", () => {
     const parsed = parseProcCpuLine("cpu  100 10 40 800 20 5 5 20 0 0");
-    assert.deepEqual(parsed, { idle: 820, total: 1000 });
+    assert.deepEqual(parsed, { idle: 820, iowait: 20, steal: 20, total: 1000 });
     assert.equal(parseProcCpuLine("cpu0 10 0 0 90"), null);
   });
 
-  it("parses MemAvailable from /proc/meminfo", () => {
-    const sample = "MemTotal:       16384000 kB\nMemFree:         1024000 kB\nMemAvailable:    8192000 kB\n";
+  it("parses MemAvailable, cache, and swap from /proc/meminfo", () => {
+    const sample = [
+      "MemTotal:       16384000 kB",
+      "MemFree:         1024000 kB",
+      "MemAvailable:    8192000 kB",
+      "Buffers:           30000 kB",
+      "Cached:           500000 kB",
+      "SwapTotal:       2000000 kB",
+      "SwapFree:         900000 kB",
+    ].join("\n");
     assert.equal(parseProcMemAvailable(sample), 8192000 * 1024);
+    assert.deepEqual(parseProcMemInfo(sample), {
+      availableBytes: 8192000 * 1024,
+      cachedBytes: 530000 * 1024,
+      swapTotalBytes: 2000000 * 1024,
+      swapUsedBytes: 1100000 * 1024,
+    });
     assert.equal(parseProcMemAvailable("MemTotal: 1000 kB\n"), null);
+    assert.equal(parseProcMemInfo("MemTotal: 1000 kB\n"), null);
   });
 
   it("parses macOS vm_stat output into Activity Monitor accounting", () => {
@@ -120,11 +161,16 @@ describe("host-monitor system parsers", () => {
     });
   });
 
-  it("filters virtual and read-only mounts and deduplicates by shortest mount point", () => {
+  it("filters virtual, boot/EFI, and read-only mounts and deduplicates by shortest mount point", () => {
     const mounts = [
       "tmpfs /run tmpfs rw 0 0",
-      "/dev/vda1 /var/lib/docker/overlay2 ext4 rw 0 0",
+      "/dev/vda1 /mnt/bind ext4 rw 0 0",
       "/dev/vda1 / ext4 rw 0 0",
+      "/dev/vdc1 /var/lib/docker/overlay2 ext4 rw 0 0",
+      "/dev/vdd1 /var/lib/containers/storage ext4 rw 0 0",
+      "/dev/sda15 /boot/efi vfat rw 0 0",
+      "/dev/sda2 /boot ext4 rw 0 0",
+      "/dev/sda3 /efi vfat rw 0 0",
       "/dev/loop0 /snap/core squashfs ro 0 0",
       "tank/data /mnt/my\\040pool zfs rw 0 0",
       "nfs:/export /mnt/nfs nfs4 rw 0 0",

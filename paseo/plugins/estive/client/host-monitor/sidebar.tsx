@@ -1,37 +1,64 @@
-import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginPopoverProps, PluginSidebarItemProps } from "@getpaseo/plugin/client";
 import { Icon } from "@getpaseo/plugin/client/ui";
-import { useCallback, useState } from "react";
+import { type ReactNode, useCallback, useMemo, useState } from "react";
 import { type LayoutChangeEvent, Pressable, type PressableStateCallbackType, Text, View, type ViewStyle } from "react-native";
 import {
   diskPercent,
   formatAge,
   formatBytes,
+  formatBytesPair,
   formatPercent,
+  formatPlatformShort,
   formatRtt,
   formatUptime,
   type HostStats,
+  loadSeverity,
   memoryPercent,
   memorySeverity,
   percentSeverity,
   rttSeverity,
   type Severity,
   scaleToCeiling,
+  seriesStats,
   sumDisks,
+  swapPercent,
 } from "../../shared/host-monitor/stats.ts";
+import { type UsagePalette, usagePalette } from "../usage-pace/palette.ts";
 import { type HostMonitorPeerOption, useHostMonitorStats } from "./use-host-stats.ts";
 
 const ICON_SIZE = 14;
 const FONT_SIZE = 12;
+const SMALL_FONT = FONT_SIZE - 1;
+const TINY_FONT = FONT_SIZE - 2;
 const ICON_GAP = 6;
-const METRIC_GAP = 10;
+const DETAIL_INDENT = ICON_SIZE + ICON_GAP;
+const METRIC_GAP = 8;
 const MIN_METER_WIDTH = 16;
-const METER_GAP = 4;
+const VALUE_GAP = 4;
 const METER_HEIGHT = 6;
 const MIN_FILL_WIDTH = 2;
-const TEXT_GAP = 4;
-const SLOT_TEMPLATES = ["100%", "999ms"];
-const ESTIMATED_SLOT_WIDTH = FONT_SIZE * 2.8;
+const SPARKLINE_HEIGHT = 22;
+const PCT_TEMPLATE = "100%";
+const RTT_TEMPLATE = "999ms";
+const ESTIMATED_PCT_SLOT = FONT_SIZE * 2.4;
+const ESTIMATED_RTT_SLOT = FONT_SIZE * 3.1;
+const STEAL_WARN_PCT = 5;
+const IOWAIT_WARN_PCT = 10;
+
+const ROW_BASE_STYLE = {
+  width: "100%" as const,
+  flexDirection: "row" as const,
+  alignItems: "center" as const,
+  minHeight: 28,
+  paddingVertical: 4,
+  paddingHorizontal: 8,
+};
+
+const TEMPLATE_STYLE = {
+  alignSelf: "flex-start" as const,
+  fontSize: FONT_SIZE,
+  fontVariant: ["tabular-nums" as const],
+};
 
 type MetricKey = "cpu" | "memory" | "disk" | "rtt";
 
@@ -40,76 +67,62 @@ interface Metric {
   icon: string;
   text: string;
   percent?: number;
-  severity?: Severity;
+  severity: Severity;
+}
+
+interface SlotWidths {
+  pct: number;
+  rtt: number;
 }
 
 interface LineLayout {
   shown: readonly Metric[];
-  meters: boolean;
+  meteredKeys: ReadonlySet<MetricKey>;
 }
+
+const METER_TIERS: readonly ReadonlySet<MetricKey>[] = [
+  new Set(["cpu", "memory", "disk"]),
+  new Set(["cpu", "memory"]),
+  new Set(),
+];
 
 // On a narrow sidebar, drop slow-moving disk first, then RTT; CPU and RAM always stay.
 const DROP_ORDER: readonly MetricKey[] = ["disk", "rtt"];
 
-function severityColor(theme: PluginTheme, severity: Severity): string {
-  if (severity === "critical") return theme.colors.statusDanger;
-  if (severity === "warning") return theme.colors.statusWarning;
-  return theme.colors.foregroundMuted;
+function severityColor(palette: UsagePalette, severity: Severity, fallback = palette.foregroundMuted): string {
+  if (severity === "critical") return palette.statusDanger;
+  if (severity === "warning") return palette.statusWarning;
+  return fallback;
 }
 
 function Meter({
-  theme,
+  palette,
   percent,
   severity,
-  height,
+  quiet = false,
+  height = METER_HEIGHT,
   style,
 }: {
-  theme: PluginTheme;
+  palette: UsagePalette;
   percent: number;
-  severity?: Severity;
-  height: number;
+  severity: Severity;
+  quiet?: boolean;
+  height?: number;
   style?: ViewStyle;
 }) {
+  const clamped = Math.min(Math.max(percent, 0), 100);
+  const fill = severityColor(palette, severity, quiet ? palette.surface4 : palette.accent);
   return (
-    <View
-      style={[
-        {
-          height,
-          borderRadius: height / 2,
-          borderWidth: 1,
-          borderColor: theme.colors.border,
-          overflow: "hidden",
-          backgroundColor: theme.colors.surface2,
-        },
-        style,
-      ]}
-    >
+    <View style={[{ height, borderRadius: height / 2, overflow: "hidden", backgroundColor: palette.surface3 }, style]}>
       <View
         style={{
           height: "100%",
-          width: `${Math.min(Math.max(percent, 0), 100)}%`,
-          minWidth: percent > 0 ? MIN_FILL_WIDTH : 0,
-          backgroundColor: severityColor(theme, severity ?? percentSeverity(percent)),
+          width: `${clamped}%`,
+          minWidth: clamped > 0 ? MIN_FILL_WIDTH : 0,
+          borderRadius: 9999,
+          backgroundColor: fill,
         }}
       />
-    </View>
-  );
-}
-
-function Sparkline({ values, color, height }: { values: readonly number[]; color: string; height: number }) {
-  return (
-    <View style={{ flexDirection: "row", alignItems: "flex-end", height, gap: 1 }}>
-      {values.map((value, index) => (
-        <View
-          key={index}
-          style={{
-            flex: 1,
-            height: Math.max(1, (Math.min(value, 100) / 100) * height),
-            backgroundColor: color,
-            opacity: 0.6,
-          }}
-        />
-      ))}
     </View>
   );
 }
@@ -125,67 +138,45 @@ function metricsOf(stats: HostStats, rttMs: number): Metric[] {
       percent: current.cpuPercent,
       severity: percentSeverity(current.cpuPercent),
     },
-    {
-      key: "memory",
-      icon: "MemoryStick",
-      text: formatPercent(ram),
-      percent: ram,
-      severity: memorySeverity(memory),
-    },
+    { key: "memory", icon: "MemoryStick", text: formatPercent(ram), percent: ram, severity: memorySeverity(memory) },
   ];
   if (disks.length > 0) {
     const { percent } = sumDisks(disks);
-    metrics.push({
-      key: "disk",
-      icon: "HardDrive",
-      text: formatPercent(percent),
-      percent,
-      severity: percentSeverity(percent),
-    });
+    metrics.push({ key: "disk", icon: "HardDrive", text: formatPercent(percent), percent, severity: percentSeverity(percent) });
   }
-  metrics.push({
-    key: "rtt",
-    icon: "Wifi",
-    text: formatRtt(rttMs),
-    severity: rttSeverity(rttMs),
-  });
+  metrics.push({ key: "rtt", icon: "Wifi", text: formatRtt(rttMs), severity: rttSeverity(rttMs) });
   return metrics;
 }
 
-function lineWidth(metrics: readonly Metric[], slotWidth: number): number {
+function lineWidth(metrics: readonly Metric[], slots: SlotWidths, meteredKeys: ReadonlySet<MetricKey>): number {
   let width = Math.max(metrics.length - 1, 0) * METRIC_GAP;
-  for (const _ of metrics) {
-    width += ICON_SIZE + TEXT_GAP + slotWidth;
+  for (const metric of metrics) {
+    const slot = metric.key === "rtt" ? slots.rtt : slots.pct;
+    const metered = metric.percent !== undefined && meteredKeys.has(metric.key);
+    width += ICON_SIZE + VALUE_GAP + slot + (metered ? ICON_GAP + MIN_METER_WIDTH : 0);
   }
   return width;
 }
 
-function chooseLayout(available: number | null, metrics: readonly Metric[], slotWidth: number): LineLayout {
+function chooseLayout(available: number | null, metrics: readonly Metric[], slots: SlotWidths): LineLayout {
   let shown = metrics;
-  if (available === null) return { shown, meters: false };
-  for (const drop of [...DROP_ORDER, null]) {
-    const plain = lineWidth(shown, slotWidth);
-    const meterCount = shown.filter((m) => m.percent !== undefined).length;
-    if (plain + meterCount * (ICON_GAP + MIN_METER_WIDTH + METER_GAP - TEXT_GAP) <= available) {
-      return { shown, meters: true };
+  if (available !== null) {
+    for (const drop of [...DROP_ORDER, null]) {
+      for (const meteredKeys of METER_TIERS) {
+        if (lineWidth(shown, slots, meteredKeys) <= available) return { shown, meteredKeys };
+      }
+      if (drop) shown = shown.filter((m) => m.key !== drop);
     }
-    if (plain <= available || drop === null) return { shown, meters: false };
-    shown = shown.filter((m) => m.key !== drop);
   }
-  return { shown, meters: false };
+  return { shown, meteredKeys: METER_TIERS[2]! };
 }
 
-function triggerStyle(theme: PluginTheme) {
+function triggerStyle(palette: UsagePalette) {
   return ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => ({
-    width: "100%" as const,
-    flexDirection: "row" as const,
-    alignItems: "center" as const,
+    ...ROW_BASE_STYLE,
     overflow: "hidden" as const,
-    minHeight: 28,
-    paddingVertical: 4,
-    paddingHorizontal: 8,
     borderRadius: 8,
-    backgroundColor: hovered ? theme.colors.surface2 : undefined,
+    backgroundColor: hovered ? palette.sidebarHover : undefined,
   });
 }
 
@@ -195,24 +186,17 @@ function describe(stats: HostStats, rttMs: number): string {
   if (memory.pressure) parts.push(`memory pressure ${memory.pressure}`);
   if (disks.length > 0) parts.push(`disk ${formatPercent(sumDisks(disks).percent)}`);
   parts.push(`latency ${formatRtt(rttMs)}`);
-  return `Host status: ${parts.join(", ")}`;
+  return `Host status (${stats.hostname}): ${parts.join(", ")}`;
 }
 
 function layoutWidth(event: LayoutChangeEvent): number {
   return event.nativeEvent.layout.width;
 }
 
-function MetricLine({ theme, layout, slotWidth }: { theme: PluginTheme; layout: LineLayout; slotWidth: number }) {
+function MetricLine({ palette, layout, slots }: { palette: UsagePalette; layout: LineLayout; slots: SlotWidths }) {
   return layout.shown.map((metric, index) => {
-    const metered = layout.meters && metric.percent !== undefined;
-    const valueColor =
-      metric.severity !== undefined && metric.severity !== "normal"
-        ? severityColor(theme, metric.severity)
-        : theme.colors.foreground;
-    const iconColor =
-      metric.key === "rtt" && metric.severity && metric.severity !== "normal"
-        ? severityColor(theme, metric.severity)
-        : theme.colors.foregroundMuted;
+    const meteredPercent = layout.meteredKeys.has(metric.key) ? metric.percent : undefined;
+    const metered = meteredPercent !== undefined;
     return (
       <View
         key={metric.key}
@@ -224,24 +208,28 @@ function MetricLine({ theme, layout, slotWidth }: { theme: PluginTheme; layout: 
           flexShrink: metered ? 1 : 0,
         }}
       >
-        <Icon name={metric.icon} size={ICON_SIZE} color={iconColor} />
-        {metered ? (
+        <Icon
+          name={metric.icon}
+          size={ICON_SIZE}
+          color={metric.key === "rtt" ? severityColor(palette, metric.severity) : palette.foregroundMuted}
+        />
+        {meteredPercent !== undefined ? (
           <Meter
-            theme={theme}
-            percent={metric.percent ?? 0}
+            palette={palette}
+            percent={meteredPercent}
             severity={metric.severity}
-            height={METER_HEIGHT}
+            quiet
             style={{ flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: MIN_METER_WIDTH, marginLeft: ICON_GAP }}
           />
         ) : null}
         <Text
           numberOfLines={1}
           style={{
-            color: valueColor,
+            color: severityColor(palette, metric.severity, palette.foreground),
             fontSize: FONT_SIZE,
             fontVariant: ["tabular-nums"],
-            width: slotWidth,
-            marginLeft: metered ? METER_GAP : TEXT_GAP,
+            width: metric.key === "rtt" ? slots.rtt : slots.pct,
+            marginLeft: VALUE_GAP,
             textAlign: "right",
           }}
         >
@@ -252,15 +240,27 @@ function MetricLine({ theme, layout, slotWidth }: { theme: PluginTheme; layout: 
   });
 }
 
+function HostMonitorSkeleton({ palette }: { palette: UsagePalette }) {
+  const block = { backgroundColor: palette.surface3, opacity: 0.6, borderRadius: 4 };
+  return (
+    <View pointerEvents="none" aria-hidden style={[ROW_BASE_STYLE, { gap: METRIC_GAP }]}>
+      <View style={[block, { width: ICON_SIZE, height: ICON_SIZE }]} />
+      <View style={[block, { flex: 1, height: 10 }]} />
+      <View style={[block, { width: ICON_SIZE, height: ICON_SIZE }]} />
+      <View style={[block, { flex: 1, height: 10 }]} />
+    </View>
+  );
+}
+
 export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) {
+  const palette = useMemo(() => usagePalette(theme), [theme]);
   const { data, isError } = useHostMonitorStats();
   const [available, setAvailable] = useState<number | null>(null);
-  const [measuredSlot, setMeasuredSlot] = useState<number | null>(null);
+  const [pctSlot, setPctSlot] = useState<number | null>(null);
+  const [rttSlot, setRttSlot] = useState<number | null>(null);
   const onAvailable = useCallback((e: LayoutChangeEvent) => setAvailable(layoutWidth(e)), []);
-  const onTemplate = useCallback((e: LayoutChangeEvent) => {
-    const width = Math.ceil(layoutWidth(e));
-    setMeasuredSlot((current) => Math.max(current ?? 0, width));
-  }, []);
+  const onPctTemplate = useCallback((e: LayoutChangeEvent) => setPctSlot(Math.ceil(layoutWidth(e))), []);
+  const onRttTemplate = useCallback((e: LayoutChangeEvent) => setRttSlot(Math.ceil(layoutWidth(e))), []);
 
   if (isError) {
     const ageLabel = data ? ` · ${formatAge(Date.now() - data.measuredAt)}` : "";
@@ -269,11 +269,11 @@ export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) 
         accessibilityRole="button"
         accessibilityLabel={`Host status: offline${ageLabel}`}
         onPress={() => openPopover(HostMonitorPopover)}
-        style={triggerStyle(theme)}
+        style={triggerStyle(palette)}
       >
         <View style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", gap: ICON_GAP }}>
-          <Icon name="WifiOff" size={ICON_SIZE} color={theme.colors.statusDanger} />
-          <Text numberOfLines={1} style={{ color: theme.colors.statusDanger, fontSize: FONT_SIZE }}>
+          <Icon name="WifiOff" size={ICON_SIZE} color={palette.statusDanger} />
+          <Text numberOfLines={1} style={{ color: palette.statusDanger, fontSize: FONT_SIZE }}>
             Offline{ageLabel}
           </Text>
         </View>
@@ -281,24 +281,27 @@ export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) 
     );
   }
 
-  if (!data?.stats) return null;
+  if (!data?.stats) return <HostMonitorSkeleton palette={palette} />;
 
   const metrics = metricsOf(data.stats, data.rttMs);
-  const slotWidth = measuredSlot ?? ESTIMATED_SLOT_WIDTH;
-  const layout = chooseLayout(available, metrics, slotWidth);
+  const slots: SlotWidths = {
+    pct: pctSlot ?? ESTIMATED_PCT_SLOT,
+    rtt: rttSlot ?? ESTIMATED_RTT_SLOT,
+  };
+  const layout = chooseLayout(available, metrics, slots);
 
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={describe(data.stats, data.rttMs)}
       onPress={() => openPopover(HostMonitorPopover)}
-      style={triggerStyle(theme)}
+      style={triggerStyle(palette)}
     >
       <View
         style={{ flex: 1, minWidth: 0, flexDirection: "row", alignItems: "center", overflow: "hidden" }}
         onLayout={onAvailable}
       >
-        <MetricLine theme={theme} layout={layout} slotWidth={slotWidth} />
+        <MetricLine palette={palette} layout={layout} slots={slots} />
       </View>
       <View
         pointerEvents="none"
@@ -306,133 +309,220 @@ export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) 
         importantForAccessibility="no-hide-descendants"
         style={{ position: "absolute", top: 0, left: 0, width: 10_000, opacity: 0 }}
       >
-        {SLOT_TEMPLATES.map((template) => (
-          <Text
-            key={template}
-            onLayout={onTemplate}
-            style={{ alignSelf: "flex-start", fontSize: FONT_SIZE, fontVariant: ["tabular-nums"] }}
-          >
-            {template}
-          </Text>
-        ))}
+        <Text onLayout={onPctTemplate} style={TEMPLATE_STYLE}>
+          {PCT_TEMPLATE}
+        </Text>
+        <Text onLayout={onRttTemplate} style={TEMPLATE_STYLE}>
+          {RTT_TEMPLATE}
+        </Text>
       </View>
     </Pressable>
   );
 }
 
-function Caption({ theme, text }: { theme: PluginTheme; text: string }) {
-  return (
-    <Text style={{ paddingLeft: ICON_SIZE + ICON_GAP, color: theme.colors.foregroundMuted, fontSize: FONT_SIZE - 1 }}>
-      {text}
-    </Text>
-  );
+function Divider({ palette }: { palette: UsagePalette }) {
+  return <View style={{ height: 1, backgroundColor: palette.border }} />;
 }
 
-function PreviewRow({
-  theme,
+function SectionHeader({
+  palette,
   icon,
   label,
   value,
   valueColor,
-  color,
-  values,
-  detail,
 }: {
-  theme: PluginTheme;
+  palette: UsagePalette;
   icon: string;
   label: string;
   value: string;
   valueColor?: string;
-  color: string;
-  values: readonly number[];
-  detail?: string;
 }) {
   return (
-    <View style={{ gap: 4 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: ICON_GAP }}>
-        <Icon name={icon} size={ICON_SIZE} color={theme.colors.foregroundMuted} />
-        <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontSize: FONT_SIZE }}>{label}</Text>
-        <Text style={{ color: valueColor ?? theme.colors.foreground, fontSize: FONT_SIZE, fontVariant: ["tabular-nums"] }}>
-          {value}
-        </Text>
-      </View>
-      {detail ? <Caption theme={theme} text={detail} /> : null}
-      <Sparkline values={values} color={color} height={18} />
+    <View style={{ flexDirection: "row", alignItems: "center", gap: ICON_GAP }}>
+      <Icon name={icon} size={ICON_SIZE} color={palette.foregroundMuted} />
+      <Text numberOfLines={1} style={{ flex: 1, color: palette.foregroundMuted, fontSize: FONT_SIZE }}>
+        {label}
+      </Text>
+      <Text
+        style={{
+          color: valueColor ?? palette.foreground,
+          fontSize: FONT_SIZE,
+          fontWeight: "500",
+          fontVariant: ["tabular-nums"],
+        }}
+      >
+        {value}
+      </Text>
     </View>
   );
 }
 
-function memoryDetail(memory: HostStats["memory"]): string | undefined {
-  const parts: string[] = [];
-  if (memory.cachedBytes !== null) parts.push(`Cached files ${formatBytes(memory.cachedBytes)}`);
-  if (memory.pressure !== null) parts.push(`pressure ${memory.pressure}`);
-  return parts.length > 0 ? parts.join(" · ") : undefined;
+function PreviewRow({
+  palette,
+  icon,
+  label,
+  value,
+  valueColor,
+  values,
+  barColor,
+  detail,
+  windowLabel,
+  summaryLabel,
+}: {
+  palette: UsagePalette;
+  icon: string;
+  label: string;
+  value: string;
+  valueColor?: string;
+  values: readonly number[];
+  barColor: string | ((value: number) => string);
+  detail?: ReactNode;
+  windowLabel?: string;
+  summaryLabel?: string;
+}) {
+  return (
+    <View style={{ gap: 4 }}>
+      <SectionHeader palette={palette} icon={icon} label={label} value={value} valueColor={valueColor} />
+      {detail}
+      <View style={{ gap: 3 }}>
+        <View
+          style={{
+            flexDirection: "row",
+            alignItems: "flex-end",
+            height: SPARKLINE_HEIGHT + 6,
+            padding: 3,
+            gap: 1,
+            borderRadius: 5,
+            backgroundColor: palette.surface2,
+          }}
+        >
+          {values.map((v, index) => (
+            <View
+              key={index}
+              style={{
+                flex: 1,
+                height: Math.max(2, (Math.min(Math.max(v, 0), 100) / 100) * SPARKLINE_HEIGHT),
+                borderRadius: 1,
+                backgroundColor: typeof barColor === "function" ? barColor(v) : barColor,
+                opacity: 0.85,
+              }}
+            />
+          ))}
+        </View>
+        {windowLabel || summaryLabel ? (
+          <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+            <Text style={{ color: palette.foregroundMuted, fontSize: TINY_FONT, fontVariant: ["tabular-nums"] }}>
+              {windowLabel ?? ""}
+            </Text>
+            <Text style={{ color: palette.foregroundMuted, fontSize: TINY_FONT, fontVariant: ["tabular-nums"] }}>
+              {summaryLabel ?? ""}
+            </Text>
+          </View>
+        ) : null}
+      </View>
+    </View>
+  );
 }
 
-function DiskSection({ theme, disks }: { theme: PluginTheme; disks: HostStats["disks"] }) {
+function cpuDetailNode(palette: UsagePalette, sample: HostStats["current"]): ReactNode {
+  const parts: string[] = [];
+  if (sample.stealPercent && sample.stealPercent >= STEAL_WARN_PCT) parts.push(`steal ${formatPercent(sample.stealPercent)}`);
+  if (sample.iowaitPercent && sample.iowaitPercent >= IOWAIT_WARN_PCT) parts.push(`iowait ${formatPercent(sample.iowaitPercent)}`);
+  if (parts.length === 0) return null;
+  return <Text style={{ paddingLeft: DETAIL_INDENT, color: palette.statusWarning, fontSize: SMALL_FONT }}>{parts.join(" · ")}</Text>;
+}
+
+function memoryDetailNode(palette: UsagePalette, memory: HostStats["memory"]): ReactNode {
+  const lead: string[] = [];
+  if (memory.cachedBytes && memory.cachedBytes > 0) lead.push(`Cached ${formatBytes(memory.cachedBytes)}`);
+  if (memory.pressure) lead.push(`pressure ${memory.pressure}`);
+  const swapPct = swapPercent(memory);
+  if (lead.length === 0 && swapPct === null) return null;
+  return (
+    <Text
+      numberOfLines={1}
+      style={{ paddingLeft: DETAIL_INDENT, color: palette.foregroundMuted, fontSize: SMALL_FONT, fontVariant: ["tabular-nums"] }}
+    >
+      {lead.join(" · ")}
+      {lead.length > 0 && swapPct !== null ? " · " : ""}
+      {swapPct !== null ? (
+        <Text style={{ color: severityColor(palette, percentSeverity(swapPct)) }}>
+          Swap {formatBytesPair(memory.swapUsedBytes ?? 0, memory.swapTotalBytes ?? 0)}
+        </Text>
+      ) : null}
+    </Text>
+  );
+}
+
+function DiskSection({ palette, disks }: { palette: UsagePalette; disks: HostStats["disks"] }) {
+  const isApfs = disks.some((disk) => disk.fsType === "apfs");
+
+  if (disks.length === 1) {
+    const [disk] = disks;
+    if (!disk) return null;
+    const percent = diskPercent(disk);
+    const sev = percentSeverity(percent);
+    return (
+      <View style={{ gap: 5 }}>
+        <SectionHeader
+          palette={palette}
+          icon="HardDrive"
+          label={`Disk ${disk.mount} · ${formatBytes(disk.availableBytes)} free`}
+          value={formatPercent(percent)}
+          valueColor={severityColor(palette, sev, palette.foreground)}
+        />
+        <Text style={{ paddingLeft: DETAIL_INDENT, color: palette.foregroundMuted, fontSize: SMALL_FONT, fontVariant: ["tabular-nums"] }}>
+          {formatBytesPair(disk.usedBytes, disk.totalBytes)}
+          {isApfs ? " · APFS container" : ""}
+        </Text>
+        <Meter palette={palette} percent={percent} severity={sev} height={5} />
+      </View>
+    );
+  }
+
   const total = sumDisks(disks);
   return (
     <View style={{ gap: 6 }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: ICON_GAP }}>
-        <Icon name="HardDrive" size={ICON_SIZE} color={theme.colors.foregroundMuted} />
-        <Text style={{ flex: 1, color: theme.colors.foregroundMuted, fontSize: FONT_SIZE }}>
-          Disk · {formatBytes(total.usedBytes)} / {formatBytes(total.totalBytes)}
+      <SectionHeader
+        palette={palette}
+        icon="HardDrive"
+        label={`Disks · ${formatBytes(total.availableBytes)} free`}
+        value={formatPercent(total.percent)}
+      />
+      {isApfs ? (
+        <Text style={{ paddingLeft: DETAIL_INDENT, color: palette.foregroundMuted, fontSize: SMALL_FONT }}>
+          APFS container: all volumes sharing it
         </Text>
-        <Text style={{ color: theme.colors.foreground, fontSize: FONT_SIZE, fontVariant: ["tabular-nums"] }}>
-          {formatPercent(total.percent)}
-        </Text>
-      </View>
-      {disks.some((disk) => disk.fsType === "apfs") ? (
-        <Caption theme={theme} text="APFS container: all volumes sharing it" />
       ) : null}
-      {disks.length === 1 ? <Meter theme={theme} percent={total.percent} height={METER_HEIGHT - 2} /> : null}
-      {disks.length > 1
-        ? disks.map((disk) => {
-            const percent = diskPercent(disk);
-            return (
-              <View key={disk.mount} style={{ gap: 3, paddingLeft: ICON_SIZE + ICON_GAP }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: ICON_GAP }}>
-                  <Text
-                    numberOfLines={1}
-                    ellipsizeMode="middle"
-                    style={{ flex: 1, color: theme.colors.foreground, fontSize: FONT_SIZE - 1 }}
-                  >
-                    {disk.mount}
-                  </Text>
-                  <Text
-                    style={{
-                      color: theme.colors.foregroundMuted,
-                      fontSize: FONT_SIZE - 1,
-                      fontVariant: ["tabular-nums"],
-                    }}
-                  >
-                    {formatBytes(disk.usedBytes)} / {formatBytes(disk.totalBytes)} ·{" "}
-                    <Text
-                      style={{
-                        color:
-                          percent >= 70 ? severityColor(theme, percentSeverity(percent)) : theme.colors.foreground,
-                      }}
-                    >
-                      {formatPercent(percent)}
-                    </Text>
-                  </Text>
-                </View>
-                <Meter theme={theme} percent={percent} height={METER_HEIGHT - 2} />
-              </View>
-            );
-          })
-        : null}
+      {disks.map((disk) => {
+        const percent = diskPercent(disk);
+        const sev = percentSeverity(percent);
+        return (
+          <View key={disk.mount} style={{ gap: 3, paddingLeft: DETAIL_INDENT }}>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: ICON_GAP }}>
+              <Text numberOfLines={1} ellipsizeMode="middle" style={{ flex: 1, color: palette.foreground, fontSize: SMALL_FONT }}>
+                {disk.mount}
+              </Text>
+              <Text style={{ color: palette.foregroundMuted, fontSize: SMALL_FONT, fontVariant: ["tabular-nums"] }}>
+                {formatBytesPair(disk.usedBytes, disk.totalBytes)} ·{" "}
+                <Text style={{ color: severityColor(palette, sev, palette.foreground) }}>{formatPercent(percent)}</Text>
+              </Text>
+            </View>
+            <Meter palette={palette} percent={percent} severity={sev} height={4} />
+          </View>
+        );
+      })}
     </View>
   );
 }
 
 function HostSwitcher({
-  theme,
+  palette,
   peers,
   activeServerId,
   onSelect,
 }: {
-  theme: PluginTheme;
+  palette: UsagePalette;
   peers: readonly HostMonitorPeerOption[];
   activeServerId: string | null;
   onSelect: (serverId: string) => void;
@@ -446,7 +536,7 @@ function HostSwitcher({
         gap: 4,
         padding: 3,
         borderRadius: 6,
-        backgroundColor: theme.colors.surface2,
+        backgroundColor: palette.surface2,
       }}
     >
       {peers.map((peer) => {
@@ -463,15 +553,15 @@ function HostSwitcher({
               paddingVertical: 4,
               borderRadius: 4,
               alignItems: "center",
-              backgroundColor: active ? theme.colors.surface1 : "transparent",
+              backgroundColor: active ? palette.surface1 : "transparent",
             }}
           >
             <Text
               numberOfLines={1}
               style={{
-                fontSize: FONT_SIZE - 1,
+                fontSize: SMALL_FONT,
                 fontWeight: active ? "600" : "400",
-                color: active ? theme.colors.foreground : theme.colors.foregroundMuted,
+                color: active ? palette.foreground : palette.foregroundMuted,
               }}
             >
               {peer.label}
@@ -484,19 +574,20 @@ function HostSwitcher({
 }
 
 function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
+  const palette = useMemo(() => usagePalette(theme), [theme]);
   const { data, isError, peers, activeServerId, selectServerId } = useHostMonitorStats();
   const rootStyle = {
     gap: 10,
-    padding: layout.compact ? 16 : 12,
-    minWidth: 240,
-    backgroundColor: theme.colors.surface1,
+    padding: layout.compact ? 16 : 14,
+    minWidth: 288,
+    backgroundColor: palette.surface1,
   };
 
   if (!data?.stats) {
     return (
       <View style={rootStyle}>
-        <HostSwitcher theme={theme} peers={peers} activeServerId={activeServerId} onSelect={selectServerId} />
-        <Text style={{ color: isError ? theme.colors.statusDanger : theme.colors.foregroundMuted, fontSize: FONT_SIZE }}>
+        <HostSwitcher palette={palette} peers={peers} activeServerId={activeServerId} onSelect={selectServerId} />
+        <Text style={{ color: isError ? palette.statusDanger : palette.foregroundMuted, fontSize: FONT_SIZE }}>
           {isError ? "Host unreachable" : "Loading..."}
         </Text>
       </View>
@@ -505,49 +596,89 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
 
   const { stats, rttMs, measuredAt, rttHistory } = data;
   const { current, history, memory, disks } = stats;
-  const latencySeverity = isError ? "critical" : rttSeverity(rttMs);
+  const cpuValues = history.map((s) => s.cpuPercent);
+  const ramValues = history.map((s) => s.memoryPercent);
+  const cpuStats = seriesStats(cpuValues);
+  const ramStats = seriesStats(ramValues);
+  const rttStats = seriesStats(rttHistory);
+  const windowLabel = history.length > 0 ? formatAge(history.length * stats.sampleIntervalMs) : undefined;
+  const rttWindowLabel = rttHistory.length > 0 ? formatAge(rttHistory.length * stats.sampleIntervalMs) : undefined;
+
+  const ramSev = memorySeverity(memory);
+  const latencySev = isError ? "critical" : rttSeverity(rttMs);
+  const roleLabel = stats.role === "vps" ? "VPS" : stats.role === "workstation" ? "Local" : null;
+  const roleBadge = [roleLabel, formatPlatformShort(stats.platform)].filter(Boolean).join(" · ");
+  const percentBarColor = (value: number) => severityColor(palette, percentSeverity(value), palette.accent);
 
   return (
     <View style={rootStyle}>
-      <HostSwitcher theme={theme} peers={peers} activeServerId={activeServerId} onSelect={selectServerId} />
+      <HostSwitcher palette={palette} peers={peers} activeServerId={activeServerId} onSelect={selectServerId} />
       <View style={{ gap: 2 }}>
-        <Text style={{ color: theme.colors.foreground, fontSize: FONT_SIZE + 1 }}>{stats.hostname}</Text>
-        <Text style={{ color: theme.colors.foregroundMuted, fontSize: FONT_SIZE - 1 }}>
-          up {formatUptime(stats.uptimeSeconds)} · load {stats.loadAverage.map((n) => n.toFixed(2)).join(" ")}
+        <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+          <Text numberOfLines={1} style={{ flex: 1, color: palette.foreground, fontSize: FONT_SIZE + 1, fontWeight: "600" }}>
+            {stats.hostname}
+          </Text>
+          {roleBadge ? (
+            <Text numberOfLines={1} style={{ color: palette.foregroundMuted, fontSize: SMALL_FONT }}>
+              {roleBadge}
+            </Text>
+          ) : null}
+        </View>
+        <Text style={{ color: palette.foregroundMuted, fontSize: SMALL_FONT, fontVariant: ["tabular-nums"] }}>
+          up {formatUptime(stats.uptimeSeconds)} · load{" "}
+          <Text style={{ color: severityColor(palette, loadSeverity(stats.loadAverage[0], stats.cpuCount)) }}>
+            {stats.loadAverage.map((n) => n.toFixed(2)).join(" ")}
+          </Text>{" "}
+          ({stats.cpuCount} cpu)
         </Text>
         {isError ? (
-          <Text style={{ color: theme.colors.statusDanger, fontSize: FONT_SIZE - 1 }}>
+          <Text style={{ color: palette.statusDanger, fontSize: SMALL_FONT }}>
             Offline · last sample {formatAge(Date.now() - measuredAt)} ago
           </Text>
         ) : null}
       </View>
+      <Divider palette={palette} />
       <PreviewRow
-        theme={theme}
+        palette={palette}
         icon="Cpu"
-        label={`CPU · ${stats.cpuCount} cores`}
+        label={`CPU · ${stats.cpuCount} ${stats.cpuCount === 1 ? "core" : "cores"}`}
         value={formatPercent(current.cpuPercent)}
-        color={severityColor(theme, percentSeverity(current.cpuPercent))}
-        values={history.map((s) => s.cpuPercent)}
+        valueColor={severityColor(palette, percentSeverity(current.cpuPercent), palette.foreground)}
+        barColor={percentBarColor}
+        values={cpuValues}
+        detail={cpuDetailNode(palette, current)}
+        windowLabel={windowLabel}
+        summaryLabel={cpuStats ? `peak ${formatPercent(cpuStats.max)}` : undefined}
       />
       <PreviewRow
-        theme={theme}
+        palette={palette}
         icon="MemoryStick"
-        label={`RAM · ${formatBytes(memory.usedBytes)} / ${formatBytes(memory.totalBytes)}`}
+        label={`RAM · ${formatBytesPair(memory.usedBytes, memory.totalBytes)}`}
         value={formatPercent(memoryPercent(memory))}
-        color={severityColor(theme, memorySeverity(memory))}
-        values={history.map((s) => s.memoryPercent)}
-        detail={memoryDetail(memory)}
+        valueColor={severityColor(palette, ramSev, palette.foreground)}
+        barColor={memory.pressure ? severityColor(palette, ramSev, palette.accent) : percentBarColor}
+        values={ramValues}
+        detail={memoryDetailNode(palette, memory)}
+        windowLabel={windowLabel}
+        summaryLabel={ramStats ? `peak ${formatPercent(ramStats.max)}` : undefined}
       />
       <PreviewRow
-        theme={theme}
+        palette={palette}
         icon={isError ? "WifiOff" : "Wifi"}
         label="Latency"
         value={isError ? "Offline" : formatRtt(rttMs)}
-        valueColor={latencySeverity === "normal" ? theme.colors.foreground : severityColor(theme, latencySeverity)}
-        color={latencySeverity === "normal" ? theme.colors.accent : severityColor(theme, latencySeverity)}
+        valueColor={severityColor(palette, latencySev, palette.foreground)}
+        barColor={severityColor(palette, latencySev, palette.accent)}
         values={scaleToCeiling(rttHistory, 100)}
+        windowLabel={rttWindowLabel}
+        summaryLabel={rttStats ? `avg ${formatRtt(rttStats.avg)} · max ${formatRtt(rttStats.max)}` : undefined}
       />
-      {disks.length > 0 ? <DiskSection theme={theme} disks={disks} /> : null}
+      {disks.length > 0 ? (
+        <>
+          <Divider palette={palette} />
+          <DiskSection palette={palette} disks={disks} />
+        </>
+      ) : null}
     </View>
   );
 }
