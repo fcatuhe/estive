@@ -22,6 +22,7 @@ export const telegramTopicOverrideSchema = z.object({
   agentTitle: z.string().min(1).optional(),
   replyToMessageInGroup: z.boolean().optional(),
   idleCloseMinutes: z.number().int().min(0).max(1440).optional(),
+  receiveMedia: z.boolean().optional(),
 });
 
 export const telegramRouteSchema = z
@@ -56,6 +57,8 @@ export const telegramRouteSchema = z
     activeTurnBehavior: z.enum(["steer", "queue", "interrupt"]).optional(),
     /** Close (hibernate) idle Telegram agents after N minutes without archiving (0 = disabled, default 30). */
     idleCloseMinutes: z.number().int().min(0).max(1440).optional(),
+    /** Download inbound photos/documents/videos into `<workspaceCwd>/.telegram-inbox/` (default true). */
+    receiveMedia: z.boolean().optional(),
   })
   .refine((route) => Boolean(route.profileId || route.provider), {
     message: "Each route must specify either profileId or provider",
@@ -104,6 +107,7 @@ export interface ResolvedTelegramRoute {
   echoVoiceTranscript: boolean;
   activeTurnBehavior: "steer" | "queue" | "interrupt";
   idleCloseMinutes: number;
+  receiveMedia: boolean;
 }
 
 export interface ResolvedTelegramSettings {
@@ -142,6 +146,7 @@ export function resolveTelegramRoute(route: TelegramRoute): ResolvedTelegramRout
     echoVoiceTranscript: route.echoVoiceTranscript ?? true,
     activeTurnBehavior: route.activeTurnBehavior ?? "steer",
     idleCloseMinutes: route.idleCloseMinutes ?? 30,
+    receiveMedia: route.receiveMedia ?? true,
   };
 }
 

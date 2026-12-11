@@ -9,9 +9,34 @@ import {
   type TelegramUpdate,
   type TelegramUser,
 } from "./format.ts";
+import type { TelegramUploadAttachment, TelegramUploadFile } from "./outbound-media.ts";
 import type { TelegramRichMessage } from "./rich.ts";
 
 const execFileAsync = promisify(execFile);
+
+export interface TelegramSendMediaOptions {
+  caption?: string;
+  topicId?: number;
+  replyToMessageId?: number;
+}
+
+export interface TelegramSendRichMessageOptions {
+  topicId?: number;
+  replyToMessageId?: number;
+  /** Binary uploads referenced from rich media blocks as `attach://<attachName>` (multipart/form-data). */
+  attachments?: readonly TelegramUploadAttachment[];
+}
+
+function toBlob(file: TelegramUploadFile): Blob {
+  return new Blob([new Uint8Array(file.data)], { type: file.contentType ?? "application/octet-stream" });
+}
+
+function appendFormFields(form: FormData, fields: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(fields)) {
+    if (value === undefined || value === null) continue;
+    form.append(key, typeof value === "object" ? JSON.stringify(value) : String(value));
+  }
+}
 
 interface TelegramApiResponse<T> {
   ok: boolean;
@@ -64,6 +89,74 @@ export async function resolveRouteBotToken(route: TelegramRoute): Promise<string
 }
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
+const UPLOAD_REQUEST_TIMEOUT_MS = 180_000;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 120_000;
+
+/** Telegram Bot API `getFile` refuses files above 20 MB; we enforce the same cap while streaming. */
+export const TELEGRAM_MAX_DOWNLOAD_BYTES = 20 * 1024 * 1024;
+
+export class TelegramFileTooLargeError extends Error {
+  readonly maxBytes: number;
+  readonly size?: number;
+
+  constructor(maxBytes: number, size?: number) {
+    super(`Telegram file exceeds ${maxBytes} bytes${size !== undefined ? ` (${size} bytes)` : ""}`);
+    this.name = "TelegramFileTooLargeError";
+    this.maxBytes = maxBytes;
+    this.size = size;
+  }
+}
+
+export interface TelegramFileInfo {
+  file_id: string;
+  file_unique_id?: string;
+  file_size?: number;
+  file_path?: string;
+}
+
+export interface TelegramDownloadedFile {
+  buffer: Buffer;
+  /** Telegram-side relative path (e.g. `photos/file_12.jpg`), useful to infer an extension. */
+  filePath: string;
+  size: number;
+}
+
+export interface DownloadFileOptions {
+  maxBytes?: number;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+/** Minimal download surface used by inbound media handling (mockable in tests). */
+export interface TelegramFileDownloader {
+  downloadFileWithMeta(fileId: string, options?: DownloadFileOptions): Promise<TelegramDownloadedFile>;
+}
+
+/**
+ * Reads a byte stream into memory, aborting as soon as more than `maxBytes` arrive so a huge
+ * (or lying) response can never exhaust daemon memory.
+ */
+export async function readStreamWithLimit(stream: ReadableStream<Uint8Array>, maxBytes: number): Promise<Buffer> {
+  const reader = stream.getReader();
+  const chunks: Buffer[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {});
+        throw new TelegramFileTooLargeError(maxBytes, total);
+      }
+      chunks.push(Buffer.from(value));
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks, total);
+}
 
 function combineSignals(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -85,13 +178,38 @@ export class TelegramApiClient {
     signal?: AbortSignal,
     timeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
   ): Promise<T> {
+    return this.request<T>(method, { headers: { "content-type": "application/json" }, body: JSON.stringify(payload) }, signal, timeoutMs);
+  }
+
+  private async callMultipart<T>(
+    method: string,
+    form: FormData,
+    signal?: AbortSignal,
+    timeoutMs: number = UPLOAD_REQUEST_TIMEOUT_MS,
+  ): Promise<T> {
+    // fetch sets the multipart boundary content-type header itself.
+    return this.request<T>(method, { body: form }, signal, timeoutMs);
+  }
+
+  private async request<T>(
+    method: string,
+    init: { headers?: Record<string, string>; body: string | FormData },
+    signal: AbortSignal | undefined,
+    timeoutMs: number,
+  ): Promise<T> {
     const response = await fetch(`${this.baseUrl}/${method}`, {
       method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify(payload),
+      ...(init.headers ? { headers: init.headers } : {}),
+      body: init.body,
       signal: combineSignals(signal, timeoutMs),
     });
-    const data = (await response.json()) as TelegramApiResponse<T>;
+    let data: TelegramApiResponse<T>;
+    try {
+      data = (await response.json()) as TelegramApiResponse<T>;
+    } catch {
+      // Non-JSON bodies (e.g. 413 Request Entity Too Large from the edge proxy on oversized uploads).
+      throw new TelegramApiError(method, response.status, response.statusText || "non-JSON response");
+    }
     if (!data.ok || data.result === undefined) {
       const code = data.error_code ?? response.status;
       const retryAfter = typeof data.parameters?.retry_after === "number" ? data.parameters.retry_after : undefined;
@@ -180,7 +298,7 @@ export class TelegramApiClient {
   async sendRichMessage(
     chatId: string,
     richMessage: TelegramRichMessage,
-    options: { topicId?: number; replyToMessageId?: number } = {},
+    options: TelegramSendRichMessageOptions = {},
   ): Promise<TelegramMessage> {
     const threadId = normalizeOutboundTopicId(options.topicId);
     const payload: Record<string, unknown> = {
@@ -196,7 +314,51 @@ export class TelegramApiClient {
           }
         : {}),
     };
-    return this.call<TelegramMessage>("sendRichMessage", payload);
+    const attachments = options.attachments ?? [];
+    if (attachments.length === 0) {
+      return this.call<TelegramMessage>("sendRichMessage", payload);
+    }
+    const form = new FormData();
+    appendFormFields(form, payload);
+    for (const attachment of attachments) {
+      form.append(attachment.attachName, toBlob(attachment), attachment.filename);
+    }
+    return this.callMultipart<TelegramMessage>("sendRichMessage", form);
+  }
+
+  /** Sends a photo from an uploaded buffer (multipart) or an HTTPS URL. */
+  sendPhoto(chatId: string, photo: TelegramUploadFile | string, options: TelegramSendMediaOptions = {}): Promise<TelegramMessage> {
+    return this.sendMedia("sendPhoto", "photo", chatId, photo, options);
+  }
+
+  /** Sends a document from an uploaded buffer (multipart) or an HTTPS URL. */
+  sendDocument(chatId: string, document: TelegramUploadFile | string, options: TelegramSendMediaOptions = {}): Promise<TelegramMessage> {
+    return this.sendMedia("sendDocument", "document", chatId, document, options);
+  }
+
+  private async sendMedia(
+    method: "sendPhoto" | "sendDocument",
+    field: "photo" | "document",
+    chatId: string,
+    media: TelegramUploadFile | string,
+    options: TelegramSendMediaOptions,
+  ): Promise<TelegramMessage> {
+    const threadId = normalizeOutboundTopicId(options.topicId);
+    const fields: Record<string, unknown> = {
+      chat_id: chatId,
+      ...(options.caption ? { caption: options.caption } : {}),
+      ...(threadId !== undefined ? { message_thread_id: threadId } : {}),
+      ...(options.replyToMessageId !== undefined
+        ? { reply_parameters: { message_id: options.replyToMessageId, allow_sending_without_reply: true } }
+        : {}),
+    };
+    if (typeof media === "string") {
+      return this.call<TelegramMessage>(method, { ...fields, [field]: media });
+    }
+    const form = new FormData();
+    appendFormFields(form, fields);
+    form.append(field, toBlob(media), media.filename);
+    return this.callMultipart<TelegramMessage>(method, form);
   }
 
   async deleteMessage(chatId: string, messageId: number): Promise<void> {
@@ -262,7 +424,7 @@ export class TelegramApiClient {
   }
 
   async downloadFileStream(fileId: string, signal?: AbortSignal): Promise<ReadableStream<Uint8Array>> {
-    const file = await this.call<{ file_id: string; file_path?: string; file_size?: number }>("getFile", { file_id: fileId }, signal);
+    const file = await this.getFileInfo(fileId, signal);
     if (!file.file_path) {
       throw new Error("Telegram getFile returned no file_path");
     }
@@ -272,5 +434,45 @@ export class TelegramApiClient {
       throw new Error(`Telegram file download failed (HTTP ${response.status})`);
     }
     return response.body;
+  }
+
+  getFileInfo(fileId: string, signal?: AbortSignal): Promise<TelegramFileInfo> {
+    return this.call<TelegramFileInfo>("getFile", { file_id: fileId }, signal);
+  }
+
+  /**
+   * Downloads a Telegram file into memory with a hard byte cap (default 20 MB), enforced on the
+   * advertised `file_size`, the HTTP `content-length`, and while streaming the body.
+   */
+  async downloadFileWithMeta(fileId: string, options: DownloadFileOptions = {}): Promise<TelegramDownloadedFile> {
+    const maxBytes = options.maxBytes ?? TELEGRAM_MAX_DOWNLOAD_BYTES;
+    let file: TelegramFileInfo;
+    try {
+      file = await this.getFileInfo(fileId, options.signal);
+    } catch (error) {
+      if (error instanceof TelegramApiError && /file is too big/i.test(error.message)) {
+        throw new TelegramFileTooLargeError(maxBytes);
+      }
+      throw error;
+    }
+    if (typeof file.file_size === "number" && file.file_size > maxBytes) {
+      throw new TelegramFileTooLargeError(maxBytes, file.file_size);
+    }
+    if (!file.file_path) {
+      throw new Error("Telegram getFile returned no file_path");
+    }
+    const url = `https://api.telegram.org/file/bot${this.token}/${file.file_path}`;
+    const response = await fetch(url, { signal: combineSignals(options.signal, options.timeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS) });
+    if (!response.ok || !response.body) {
+      await response.body?.cancel().catch(() => {});
+      throw new Error(`Telegram file download failed (HTTP ${response.status})`);
+    }
+    const contentLength = Number(response.headers.get("content-length") ?? Number.NaN);
+    if (Number.isFinite(contentLength) && contentLength > maxBytes) {
+      await response.body?.cancel().catch(() => {});
+      throw new TelegramFileTooLargeError(maxBytes, contentLength);
+    }
+    const buffer = await readStreamWithLimit(response.body, maxBytes);
+    return { buffer, filePath: file.file_path, size: buffer.byteLength };
   }
 }

@@ -1,4 +1,16 @@
 import { type ResolvedTelegramRoute, type TelegramRoute, resolveTelegramRoute } from "../../shared/telegram-bridge/settings.ts";
+import {
+  BARE_FILE_URL_RE,
+  MD_IMAGE_RE,
+  MD_LINK_RE,
+  formatFileLinkLabel,
+  hrefToLocalPath,
+  isSupportedLinkUrl,
+  mediaTargetLabel,
+  parseMediaDirective,
+  splitBareFileReferences,
+  stripAngleBrackets,
+} from "./links.ts";
 
 export interface TelegramUser {
   id: number;
@@ -23,6 +35,37 @@ export interface TelegramAudioAttachment {
   file_name?: string;
 }
 
+export interface TelegramPhotoSize {
+  file_id: string;
+  file_unique_id?: string;
+  width: number;
+  height: number;
+  file_size?: number;
+}
+
+export interface TelegramDocument {
+  file_id: string;
+  file_unique_id?: string;
+  file_name?: string;
+  mime_type?: string;
+  file_size?: number;
+}
+
+export interface TelegramVideo extends TelegramDocument {
+  duration?: number;
+  width?: number;
+  height?: number;
+}
+
+export interface TelegramSticker {
+  file_id: string;
+  file_unique_id?: string;
+  emoji?: string;
+  is_animated?: boolean;
+  is_video?: boolean;
+  file_size?: number;
+}
+
 export interface TelegramMessage {
   message_id: number;
   message_thread_id?: number;
@@ -35,9 +78,144 @@ export interface TelegramMessage {
   voice?: TelegramAudioAttachment;
   audio?: TelegramAudioAttachment;
   video_note?: TelegramAudioAttachment;
+  photo?: TelegramPhotoSize[];
+  document?: TelegramDocument;
+  video?: TelegramVideo;
+  animation?: TelegramDocument;
+  sticker?: TelegramSticker;
+  media_group_id?: string;
   forum_topic_created?: { name?: string };
   forum_topic_edited?: { name?: string };
   reply_to_message?: TelegramMessage;
+}
+
+export type InboundMediaKind = "photo" | "document" | "video" | "animation" | "sticker";
+
+/** A downloadable inbound Telegram attachment (photo, document, video, animation, static sticker). */
+export interface InboundMediaRef {
+  kind: InboundMediaKind;
+  fileId: string;
+  fileUniqueId?: string;
+  fileName?: string;
+  mimeType?: string;
+  fileSize?: number;
+  /** True when the attachment is a raster image a vision model can ingest inline. */
+  isImage: boolean;
+}
+
+/** MIME types Paseo providers accept as inline `images` blocks. */
+export const INLINE_IMAGE_MIME_TYPES: ReadonlySet<string> = new Set(["image/jpeg", "image/png", "image/webp", "image/gif"]);
+
+export function isInlineImageMimeType(mimeType?: string | null): boolean {
+  return Boolean(mimeType && INLINE_IMAGE_MIME_TYPES.has(mimeType.toLowerCase()));
+}
+
+/** Picks the highest-resolution entry of a Telegram `photo` size array. */
+export function pickLargestPhoto(sizes: readonly TelegramPhotoSize[] | undefined): TelegramPhotoSize | null {
+  if (!sizes || sizes.length === 0) return null;
+  let best: TelegramPhotoSize | null = null;
+  for (const size of sizes) {
+    if (!size?.file_id) continue;
+    if (!best) {
+      best = size;
+      continue;
+    }
+    const area = (size.width ?? 0) * (size.height ?? 0);
+    const bestArea = (best.width ?? 0) * (best.height ?? 0);
+    if (area > bestArea || (area === bestArea && (size.file_size ?? 0) > (best.file_size ?? 0))) {
+      best = size;
+    }
+  }
+  return best;
+}
+
+/**
+ * Extracts the single downloadable media attachment carried by a Telegram message, if any.
+ * Voice/audio/video notes are handled by speech transcription and are not returned here.
+ * Animated (TGS) and video (WebM) stickers are ignored: only static WebP stickers are images.
+ */
+export function extractInboundMedia(msg: TelegramMessage | undefined): InboundMediaRef | null {
+  if (!msg) return null;
+  const photo = pickLargestPhoto(msg.photo);
+  if (photo) {
+    return {
+      kind: "photo",
+      fileId: photo.file_id,
+      fileUniqueId: photo.file_unique_id,
+      mimeType: "image/jpeg",
+      fileSize: photo.file_size,
+      isImage: true,
+    };
+  }
+  // Telegram sends GIFs as `animation` plus a mirrored `document`; prefer the animation metadata.
+  if (msg.animation?.file_id) {
+    const anim = msg.animation;
+    return {
+      kind: "animation",
+      fileId: anim.file_id,
+      fileUniqueId: anim.file_unique_id,
+      fileName: anim.file_name,
+      mimeType: anim.mime_type,
+      fileSize: anim.file_size,
+      isImage: isInlineImageMimeType(anim.mime_type),
+    };
+  }
+  if (msg.document?.file_id) {
+    const doc = msg.document;
+    return {
+      kind: "document",
+      fileId: doc.file_id,
+      fileUniqueId: doc.file_unique_id,
+      fileName: doc.file_name,
+      mimeType: doc.mime_type,
+      fileSize: doc.file_size,
+      isImage: isInlineImageMimeType(doc.mime_type),
+    };
+  }
+  if (msg.video?.file_id) {
+    const video = msg.video;
+    return {
+      kind: "video",
+      fileId: video.file_id,
+      fileUniqueId: video.file_unique_id,
+      fileName: video.file_name,
+      mimeType: video.mime_type ?? "video/mp4",
+      fileSize: video.file_size,
+      isImage: false,
+    };
+  }
+  if (msg.sticker?.file_id && !msg.sticker.is_animated && !msg.sticker.is_video) {
+    const sticker = msg.sticker;
+    return {
+      kind: "sticker",
+      fileId: sticker.file_id,
+      fileUniqueId: sticker.file_unique_id,
+      mimeType: "image/webp",
+      fileSize: sticker.file_size,
+      isImage: true,
+    };
+  }
+  return null;
+}
+
+export function hasInboundMedia(msg: TelegramMessage | undefined): boolean {
+  return extractInboundMedia(msg) !== null;
+}
+
+/** Short placeholder used for non-triggering group context lines (never downloads anything). */
+export function describeInboundMediaShort(ref: InboundMediaRef): string {
+  switch (ref.kind) {
+    case "photo":
+      return "[Photo]";
+    case "sticker":
+      return "[Sticker]";
+    case "video":
+      return ref.fileName ? `[Vidéo : ${ref.fileName}]` : "[Vidéo]";
+    case "animation":
+      return "[GIF]";
+    default:
+      return ref.fileName ? `[Fichier : ${ref.fileName}]` : "[Fichier]";
+  }
 }
 
 export interface TelegramUpdate {
@@ -60,6 +238,11 @@ export function stripHtmlTags(html: string): string {
 /**
  * Lightweight, safe Markdown-to-Telegram-HTML converter.
  * Always produces well-balanced HTML suitable for `parse_mode: "HTML"`.
+ *
+ * `file://`, relative, and unsupported-scheme links (which Telegram rejects in `<a href>`) collapse
+ * into clean `<code>label:10-20</code>` labels, images render as their alt text / basename, `MEDIA:`
+ * directives render as `📎 <code>file</code>`, and bare TLD-colliding filenames (`MEMORY.md`,
+ * `bridge.ts`) are wrapped in `<code>` so Telegram does not auto-linkify them.
  */
 export function markdownToTelegramHtml(input: string): string {
   const codeBlocks: string[] = [];
@@ -70,17 +253,59 @@ export function markdownToTelegramHtml(input: string): string {
     return `\u0000CODEBLOCK_${idx}\u0000`;
   });
 
+  const stash: string[] = [];
+  const stashHtml = (html: string): string => {
+    const idx = stash.length;
+    stash.push(html);
+    return `\u0000STASH_${idx}\u0000`;
+  };
+
+  // Explicit `MEDIA: <path>` directive lines.
+  text = text.replace(/^[ \t]*MEDIA:[^\n]*$/gm, (line) => {
+    const target = parseMediaDirective(line);
+    return target ? `📎 ${stashHtml(`<code>${escapeHtml(mediaTargetLabel(target))}</code>`)}` : line;
+  });
+
   const inlineCodes: string[] = [];
+  const inlineCodeRaw: string[] = [];
   text = text.replace(/`([^`\n]+)`/g, (_m, code: string) => {
     const idx = inlineCodes.length;
     inlineCodes.push(`<code>${escapeHtml(code)}</code>`);
+    inlineCodeRaw.push(code);
     return `\u0000INLINECODE_${idx}\u0000`;
+  });
+  const toRawLabel = (label: string): string =>
+    label
+      .replace(/\u0000INLINECODE_(\d+)\u0000/g, (_m, idx: string) => inlineCodeRaw[Number(idx)] ?? "")
+      .replace(/\*\*|__|~~/g, "")
+      .trim();
+
+  // Images: ![alt](src) — media are delivered separately; keep a clean label in the text.
+  text = text.replace(MD_IMAGE_RE, (_m, alt: string, rawSrc: string) => {
+    const src = stripAngleBrackets(rawSrc);
+    const label = toRawLabel(alt) || mediaTargetLabel(src);
+    if (/^https?:\/\//i.test(src)) return stashHtml(`<a href="${escapeHtmlAttr(src)}">${escapeHtml(label)}</a>`);
+    return stashHtml(`<code>${escapeHtml(label)}</code>`);
+  });
+
+  // Links: [label](https://...) stay links; file:// / relative / unsupported schemes collapse to <code>.
+  text = text.replace(MD_LINK_RE, (_m, label: string, rawHref: string) => {
+    const href = stripAngleBrackets(rawHref);
+    if (isSupportedLinkUrl(href)) {
+      return `${stashHtml(`<a href="${escapeHtmlAttr(href)}">`)}${label}${stashHtml("</a>")}`;
+    }
+    const clean = formatFileLinkLabel(toRawLabel(label) || mediaTargetLabel(href), href);
+    return stashHtml(`<code>${escapeHtml(clean)}</code>`);
+  });
+
+  // Bare file:// URLs in prose.
+  text = text.replace(BARE_FILE_URL_RE, (_m, lead: string, url: string) => {
+    const local = hrefToLocalPath(url);
+    return local ? `${lead}${stashHtml(`<code>${escapeHtml(formatFileLinkLabel(local, url))}</code>`)}` : `${lead}${url}`;
   });
 
   text = escapeHtml(text);
 
-  // Links: [label](https://...)
-  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2">$1</a>');
   // Bold: **text**
   text = text.replace(/\*\*([^\n*]+?)\*\*/g, "<b>$1</b>");
   // Italic: *text* (avoid list bullets at start of line)
@@ -88,10 +313,44 @@ export function markdownToTelegramHtml(input: string): string {
   // Headings: # Title -> bold
   text = text.replace(/^#{1,6}\s+(.+)$/gm, "<b>$1</b>");
 
+  text = text.replace(/\u0000STASH_(\d+)\u0000/g, (_m, idx: string) => stash[Number(idx)] ?? "");
   text = text.replace(/\u0000INLINECODE_(\d+)\u0000/g, (_m, idx: string) => inlineCodes[Number(idx)] ?? "");
   text = text.replace(/\u0000CODEBLOCK_(\d+)\u0000/g, (_m, idx: string) => codeBlocks[Number(idx)] ?? "");
 
-  return text;
+  return wrapFileReferencesInHtml(text);
+}
+
+function escapeHtmlAttr(value: string): string {
+  return escapeHtml(value).replace(/"/g, "&quot;");
+}
+
+/**
+ * Safe HTML post-pass (inspired by OpenClaw's `wrapFileReferencesInHtml`): wraps bare file references
+ * with TLD-colliding extensions in `<code>` inside text nodes only, skipping content already inside
+ * `<code>`, `<pre>`, or `<a>` and never touching URLs, emails, or tag attributes.
+ */
+export function wrapFileReferencesInHtml(html: string): string {
+  const parts = html.split(/(<[^>]*>)/);
+  let protectedDepth = 0;
+  let out = "";
+  for (const part of parts) {
+    if (part.startsWith("<") && part.endsWith(">")) {
+      const tag = /^<\s*(\/)?\s*([a-zA-Z0-9-]+)/.exec(part);
+      if (tag && /^(?:code|pre|a|tg-emoji)$/i.test(tag[2])) {
+        protectedDepth = Math.max(0, protectedDepth + (tag[1] ? -1 : 1));
+      }
+      out += part;
+      continue;
+    }
+    if (protectedDepth > 0 || part.length === 0) {
+      out += part;
+      continue;
+    }
+    for (const segment of splitBareFileReferences(part)) {
+      out += segment.isFile ? `<code>${segment.text}</code>` : segment.text;
+    }
+  }
+  return out;
 }
 
 export function splitTelegramChunks(text: string, maxLen = 4000): string[] {
@@ -247,7 +506,8 @@ export function shouldTriggerRoute(
 
   const body = (msg.text ?? msg.caption ?? "").trim();
   const hasVoice = Boolean(route.transcribeVoice && (msg.voice || msg.audio || msg.video_note));
-  if (body.length === 0 && !hasVoice) return false;
+  const hasMedia = Boolean(route.receiveMedia && hasInboundMedia(msg));
+  if (body.length === 0 && !hasVoice && !hasMedia) return false;
 
   if (msg.chat.type === "private") return true;
   if (!route.requireMentionInGroup) return true;

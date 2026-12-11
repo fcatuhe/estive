@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import type { PaseoApi } from "@getpaseo/client";
+import type { PaseoAgentSendOptions, PaseoApi } from "@getpaseo/client";
 import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import type { AgentTimelineItem, AgentUsage } from "@getpaseo/protocol/agent-types";
 import {
@@ -88,7 +88,9 @@ export function extractLatestTurnReply(items: readonly AgentTimelineItem[], incl
   return acc.trim();
 }
 import {
+  describeInboundMediaShort,
   escapeHtml,
+  extractInboundMedia,
   extractTopicName,
   formatInboundPrompt,
   formatProgressPreview,
@@ -100,6 +102,7 @@ import {
   matchesRouteChat,
   normalizeChatActionTopicId,
   normalizeOutboundTopicId,
+  type InboundMediaRef,
   type RawProviderQuotaWindow,
   resolveEffectiveRouteForTopic,
   resolveTopicLabel,
@@ -111,6 +114,27 @@ import {
   type TelegramMessage,
 } from "./format.ts";
 import {
+  type CollectedInboundMedia,
+  INLINE_IMAGE_MAX_TOTAL_BYTES,
+  MEDIA_GROUP_MAX_ITEMS,
+  MEDIA_GROUP_QUIET_MS,
+  MediaGroupBuffer,
+  buildInboundMediaPayload,
+  downloadInboundMedia,
+  formatInboundMediaWarning,
+  selectInboundMediaSources,
+} from "./inbound-media.ts";
+import { hasPotentialOutboundMedia } from "./links.ts";
+import {
+  type OutboundMediaItem,
+  OutboundMediaCollector,
+  type TelegramUploadAttachment,
+  type TelegramUploadFile,
+  collectRichAttachNames,
+  collectRichMediaRefs,
+  pruneRichMediaBlocks,
+} from "./outbound-media.ts";
+import {
   convertMarkdownTablesToCodeBlocks,
   hasMarkdownTable,
   markdownToTelegramRichBlocks,
@@ -119,7 +143,13 @@ import {
   type TelegramRichMessage,
 } from "./rich.ts";
 import { type PaseoDictationClient, transcribeAudioViaPaseo } from "./speech.ts";
-import { TelegramApiClient, TelegramApiError, resolveRouteBotToken } from "./telegram-api.ts";
+import {
+  TelegramApiClient,
+  TelegramApiError,
+  type TelegramSendMediaOptions,
+  type TelegramSendRichMessageOptions,
+  resolveRouteBotToken,
+} from "./telegram-api.ts";
 
 export interface TelegramReplyDeliveryClient {
   sendMessage(
@@ -128,19 +158,98 @@ export interface TelegramReplyDeliveryClient {
     options?: { topicId?: number; replyToMessageId?: number; html?: boolean; rawHtml?: boolean },
   ): Promise<TelegramMessage>;
   editMessageText(chatId: string, messageId: number, text: string, options?: { html?: boolean }): Promise<void>;
-  sendRichMessage(
-    chatId: string,
-    richMessage: TelegramRichMessage,
-    options?: { topicId?: number; replyToMessageId?: number },
-  ): Promise<TelegramMessage>;
+  sendRichMessage(chatId: string, richMessage: TelegramRichMessage, options?: TelegramSendRichMessageOptions): Promise<TelegramMessage>;
   deleteMessage(chatId: string, messageId: number): Promise<void>;
+  sendPhoto?(chatId: string, photo: TelegramUploadFile | string, options?: TelegramSendMediaOptions): Promise<TelegramMessage>;
+  sendDocument?(chatId: string, document: TelegramUploadFile | string, options?: TelegramSendMediaOptions): Promise<TelegramMessage>;
+}
+
+const PHOTO_FALLBACK_TO_DOCUMENT_RE =
+  /\((?:400|413)\)|PHOTO_|IMAGE_|dimension|too (?:big|large)|file size|wrong (?:file|type)|failed to get http url content/i;
+
+/**
+ * Sends one rich message, loading (and re-validating) the local uploads it references. Media blocks
+ * whose file can no longer be read are pruned instead of failing the whole message.
+ */
+async function sendRichWithAttachments(
+  client: TelegramReplyDeliveryClient,
+  chatId: string,
+  message: TelegramRichMessage,
+  media: OutboundMediaCollector,
+  options: { topicId?: number; replyToMessageId?: number },
+): Promise<void> {
+  const names = collectRichAttachNames(message.blocks);
+  let outgoing = message;
+  let attachments: TelegramUploadAttachment[] = [];
+  if (names.length > 0) {
+    const loaded = await media.loadAttachments(names);
+    attachments = loaded.attachments;
+    if (loaded.failed.size > 0) {
+      outgoing = { ...message, blocks: pruneRichMediaBlocks(message.blocks, (name) => !loaded.failed.has(name)) };
+    }
+  }
+  if (outgoing.blocks.length === 0) return;
+  await client.sendRichMessage(chatId, outgoing, {
+    ...(options.topicId !== undefined ? { topicId: options.topicId } : {}),
+    ...(options.replyToMessageId !== undefined ? { replyToMessageId: options.replyToMessageId } : {}),
+    ...(attachments.length > 0 ? { attachments } : {}),
+  });
+}
+
+/**
+ * Fallback media delivery when `sendRichMessage` is unavailable: photos via `sendPhoto` (retrying as
+ * `sendDocument` on size/dimension/format errors), animations and documents via `sendDocument`.
+ * Never throws; failures are logged and skipped.
+ */
+async function sendMediaFallback(
+  client: TelegramReplyDeliveryClient,
+  chatId: string,
+  media: OutboundMediaCollector,
+  items: readonly OutboundMediaItem[],
+  topicId: number | undefined,
+): Promise<void> {
+  for (const item of items) {
+    try {
+      const payload = await media.loadPayload(item);
+      if (!payload) continue;
+      const options: TelegramSendMediaOptions = {
+        ...(item.caption ? { caption: item.caption } : {}),
+        ...(topicId !== undefined ? { topicId } : {}),
+      };
+      if (item.kind === "photo" && client.sendPhoto) {
+        try {
+          await client.sendPhoto(chatId, payload, options);
+          continue;
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          console.error("[telegram-bridge] sendPhoto failed:", msg);
+          if (!PHOTO_FALLBACK_TO_DOCUMENT_RE.test(msg)) continue;
+        }
+      }
+      if (client.sendDocument) {
+        await client.sendDocument(chatId, payload, options);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      console.error(`[telegram-bridge] media fallback failed for ${item.filename}:`, msg);
+    }
+  }
+}
+
+function mediaItemsForBlocks(media: OutboundMediaCollector, blocks: TelegramRichMessage["blocks"]): OutboundMediaItem[] {
+  return collectRichMediaRefs(blocks)
+    .map((ref) => media.itemForMediaRef(ref))
+    .filter((item): item is OutboundMediaItem => item !== undefined);
 }
 
 /**
  * Delivers a finalized assistant reply to Telegram.
- * Uses Bot API 10.3 `sendRichMessage` when the reply contains a Markdown table (deleting any
- * plain-text streaming draft once the rich message lands), and falls back cleanly to standard
- * HTML `sendMessage`/`editMessageText` if `sendRichMessage` fails or no table is present.
+ * Uses Bot API 10.3–10.5 `sendRichMessage` when the reply contains a Markdown table or resolvable
+ * media (Markdown images, `file://` links to images / deliverables, `MEDIA:` directives — local files
+ * are uploaded as multipart `attach://` only when they live inside `workspaceCwd`), deleting any
+ * plain-text streaming draft once the rich message lands. Falls back cleanly to standard HTML
+ * `sendMessage`/`editMessageText` (plus `sendPhoto` / `sendDocument` for media) if `sendRichMessage`
+ * fails, or uses HTML directly when no table or media is present.
  */
 export async function deliverTelegramReply(params: {
   client: TelegramReplyDeliveryClient;
@@ -150,22 +259,28 @@ export async function deliverTelegramReply(params: {
   replyToMessageId?: number;
   draftMessageId: number | null;
   allowRich?: boolean;
+  /** Route workspace: the only directory local media may be read from. */
+  workspaceCwd?: string | null;
+  homeDir?: string;
 }): Promise<void> {
-  const { client, chatId, text, topicId, replyToMessageId, draftMessageId, allowRich = true } = params;
+  const { client, chatId, text, topicId, replyToMessageId, draftMessageId, allowRich = true, workspaceCwd, homeDir } = params;
   if (!text) return;
 
   let htmlFallbackText = text;
-  if (allowRich && hasMarkdownTable(text)) {
-    const richMessages = splitTelegramRichMessages(markdownToTelegramRichBlocks(text));
+  let fallbackMedia: OutboundMediaItem[] = [];
+  if (allowRich && (hasMarkdownTable(text) || hasPotentialOutboundMedia(text))) {
+    const media = new OutboundMediaCollector({ workspaceCwd, ...(homeDir ? { homeDir } : {}) });
+    const blocks = markdownToTelegramRichBlocks(text, { resolveMedia: (ref) => media.resolve(ref) });
+    const richMessages = hasMarkdownTable(text) || media.items.length > 0 ? splitTelegramRichMessages(blocks) : [];
     if (richMessages.length > 0) {
       try {
-        await client.sendRichMessage(chatId, richMessages[0], { topicId, replyToMessageId });
+        await sendRichWithAttachments(client, chatId, richMessages[0], media, { topicId, replyToMessageId });
         if (draftMessageId !== null) {
           await client.deleteMessage(chatId, draftMessageId).catch(() => {});
         }
         for (let i = 1; i < richMessages.length; i++) {
           try {
-            await client.sendRichMessage(chatId, richMessages[i], { topicId });
+            await sendRichWithAttachments(client, chatId, richMessages[i], media, { topicId });
           } catch (chunkError) {
             const msg = chunkError instanceof Error ? chunkError.message : String(chunkError);
             console.error("[telegram-bridge] sendRichMessage continuation chunk failed, falling back to plain text:", msg);
@@ -173,6 +288,7 @@ export async function deliverTelegramReply(params: {
             for (const fallbackChunk of fallbackChunks) {
               await client.sendMessage(chatId, fallbackChunk, { topicId, html: false });
             }
+            await sendMediaFallback(client, chatId, media, mediaItemsForBlocks(media, richMessages[i].blocks), topicId);
           }
         }
         return;
@@ -180,11 +296,27 @@ export async function deliverTelegramReply(params: {
         const msg = error instanceof Error ? error.message : String(error);
         console.error("[telegram-bridge] sendRichMessage failed, falling back to HTML sendMessage:", msg);
         htmlFallbackText = convertMarkdownTablesToCodeBlocks(text);
+        fallbackMedia = [...media.items];
       }
+    }
+    if (fallbackMedia.length > 0) {
+      await sendHtmlChunks(client, chatId, htmlFallbackText, { topicId, replyToMessageId, draftMessageId });
+      await sendMediaFallback(client, chatId, media, fallbackMedia, topicId);
+      return;
     }
   }
 
-  const chunks = splitTelegramChunks(htmlFallbackText, 4000);
+  await sendHtmlChunks(client, chatId, htmlFallbackText, { topicId, replyToMessageId, draftMessageId });
+}
+
+async function sendHtmlChunks(
+  client: TelegramReplyDeliveryClient,
+  chatId: string,
+  text: string,
+  options: { topicId?: number; replyToMessageId?: number; draftMessageId: number | null },
+): Promise<void> {
+  const { topicId, replyToMessageId, draftMessageId } = options;
+  const chunks = splitTelegramChunks(text, 4000);
   for (let i = 0; i < chunks.length; i++) {
     const chunk = chunks[i];
     if (i === 0 && draftMessageId !== null) {
@@ -231,15 +363,40 @@ export function computePollRetryDelayMs(attempt: number, retryAfterSeconds?: num
 export const TELEGRAM_ROUTE_METADATA_KEY = "telegram-bridge.route";
 export const AGENT_CHIME_MUTE_METADATA_KEY = "agent-chime.mute";
 
+/** Inline images and file attachments forwarded with a turn's `agent.send`. */
+export type TurnSendExtras = Pick<PaseoAgentSendOptions, "images" | "attachments">;
+
 interface QueuedPrompt {
   prompt: string;
   replyToMessageId?: number;
+  extras?: TurnSendExtras;
+}
+
+/** Telegram Bot API surface used by the bridge (a `TelegramApiClient` in production). */
+export type TelegramBridgeClient = TelegramReplyDeliveryClient &
+  Pick<TelegramApiClient, "getMe" | "getUpdates" | "sendChatAction" | "syncBotCommands" | "downloadFileStream" | "downloadFileWithMeta">;
+
+export interface TelegramBridgeManagerOptions {
+  /** Factory for per-token Telegram clients (tests inject fakes). */
+  createClient?: (token: string) => TelegramBridgeClient;
+  /** Quiet window before an album (`media_group_id`) is flushed as one turn. */
+  mediaGroupQuietMs?: number;
+  mediaGroupMaxItems?: number;
+  /** Max total raw bytes of images sent inline per turn. */
+  inlineImageMaxTotalBytes?: number;
+  now?: () => Date;
+}
+
+interface MediaGroupItem {
+  rt: RouteRuntime;
+  msg: TelegramMessage;
+  triggered: boolean;
 }
 
 interface RouteRuntime {
   route: ResolvedTelegramRoute;
   token: string;
-  client: TelegramApiClient;
+  client: TelegramBridgeClient;
   botId: number | null;
   botUsername: string | null;
   isForum: boolean;
@@ -253,6 +410,8 @@ interface RouteRuntime {
   queuedPrompts: QueuedPrompt[];
   activeReply: ActiveTurnReply | null;
   idleCloseTimer: ReturnType<typeof setTimeout> | null;
+  /** Serializes dispatches per route so async album flushes never race inline messages. */
+  dispatchChain: Promise<void>;
 }
 
 interface ActiveTurnReply {
@@ -296,10 +455,28 @@ export class TelegramBridgeManager {
     }
   >();
   private readonly botLoops: Promise<void>[] = [];
+  private readonly options: TelegramBridgeManagerOptions;
+  private readonly mediaGroups: MediaGroupBuffer<MediaGroupItem>;
+  private readonly inflightMediaTasks = new Set<Promise<void>>();
 
-  constructor(getPaseo: () => Promise<PaseoApi>, getDaemonActions?: () => Promise<TelegramDaemonActions>) {
+  constructor(
+    getPaseo: () => Promise<PaseoApi>,
+    getDaemonActions?: () => Promise<TelegramDaemonActions>,
+    options: TelegramBridgeManagerOptions = {},
+  ) {
     this.getPaseo = getPaseo;
     this.getDaemonActions = getDaemonActions;
+    this.options = options;
+    this.mediaGroups = new MediaGroupBuffer<MediaGroupItem>({
+      quietMs: options.mediaGroupQuietMs ?? MEDIA_GROUP_QUIET_MS,
+      maxItems: options.mediaGroupMaxItems ?? MEDIA_GROUP_MAX_ITEMS,
+      onFlush: (_key, items) => this.handleMediaGroupFlush(items),
+    });
+  }
+
+  /** Number of albums currently buffered (waiting for their quiet window). */
+  getPendingMediaGroupCount(): number {
+    return this.mediaGroups.size;
   }
 
   getStatus(enabled: boolean) {
@@ -320,14 +497,16 @@ export class TelegramBridgeManager {
 
   async stop(): Promise<void> {
     this.abortController.abort();
+    this.mediaGroups.clear();
     for (const rt of [...this.runtimes.values(), ...this.topicRuntimes.values()]) {
       rt.queuedPrompts.length = 0;
       this.clearIdleCloseTimer(rt);
       this.cleanupActiveReply(rt);
       rt.polling = false;
     }
-    await Promise.allSettled(this.botLoops);
+    await Promise.allSettled([...this.botLoops, ...this.inflightMediaTasks]);
     this.botLoops.length = 0;
+    this.mediaGroups.clear();
     // Run cleanup a second time after botLoops settle so any in-flight handleIncomingMessage
     // that created an activeReply right before abort cannot leak timers or subscriptions.
     for (const rt of [...this.runtimes.values(), ...this.topicRuntimes.values()]) {
@@ -373,12 +552,13 @@ export class TelegramBridgeManager {
           queuedPrompts: [],
           activeReply: null,
           idleCloseTimer: null,
+          dispatchChain: Promise.resolve(),
         };
         this.runtimes.set(route.id, placeholder);
         continue;
       }
 
-      const client = new TelegramApiClient(token);
+      const client = this.options.createClient?.(token) ?? new TelegramApiClient(token);
       const runtime: RouteRuntime = {
         route,
         token,
@@ -396,6 +576,7 @@ export class TelegramBridgeManager {
         queuedPrompts: [],
         activeReply: null,
         idleCloseTimer: null,
+        dispatchChain: Promise.resolve(),
       };
       this.runtimes.set(route.id, runtime);
       const group = byToken.get(token) ?? [];
@@ -427,7 +608,7 @@ export class TelegramBridgeManager {
     });
   }
 
-  private async runBotLoop(token: string, client: TelegramApiClient, routes: RouteRuntime[], signal: AbortSignal): Promise<void> {
+  private async runBotLoop(token: string, client: TelegramBridgeClient, routes: RouteRuntime[], signal: AbortSignal): Promise<void> {
     let initAttempts = 0;
     while (!signal.aborted) {
       try {
@@ -543,6 +724,7 @@ export class TelegramBridgeManager {
       queuedPrompts: [],
       activeReply: null,
       idleCloseTimer: null,
+      dispatchChain: Promise.resolve(),
     };
     this.topicRuntimes.set(effectiveRoute.id, child);
     if (this.topicRuntimes.size > MAX_TOPIC_CACHE_SIZE) {
@@ -600,17 +782,20 @@ export class TelegramBridgeManager {
 
       const rawText = (msg.text ?? msg.caption ?? "").trim();
       const canTranscribeAudio = Boolean(audioAttachment && rt.route.transcribeVoice && this.getDaemonActions);
-      if (!rawText && !canTranscribeAudio) continue;
+      const mediaRef = rt.route.receiveMedia ? extractInboundMedia(msg) : null;
+      if (!rawText && !canTranscribeAudio && !mediaRef) continue;
 
       const triggered = shouldTriggerRoute(rt.route, msg, rt.botUsername, rt.botId);
+
+      // Album items arrive as separate updates; Telegram usually carries the caption (and thus the
+      // mention) on one item only. Buffer every allowed item and decide/download at flush time.
+      if (mediaRef && msg.media_group_id) {
+        this.mediaGroups.add(`${rt.route.id}\u0000${msg.media_group_id}`, { rt, msg, triggered });
+        continue;
+      }
+
       if (!triggered) {
-        if (rt.route.groupContextWindow > 0 && msg.chat.type !== "private" && rawText) {
-          const entry = rt.route.allowedUserIds.length === 1 ? rawText : `${formatSenderName(msg.from)}: ${rawText}`;
-          rt.recentGroupMessages.push(entry);
-          if (rt.recentGroupMessages.length > rt.route.groupContextWindow) {
-            rt.recentGroupMessages.shift();
-          }
-        }
+        this.pushGroupContext(rt, msg, rawText, mediaRef);
         continue;
       }
 
@@ -668,7 +853,7 @@ export class TelegramBridgeManager {
         }
       }
 
-      await this.dispatchTriggeredMessage(rt, msg, effectiveText);
+      await this.runSerial(rt, () => this.dispatchTriggeredMessage(rt, msg, effectiveText));
     }
 
     if (!matchedAny) {
@@ -692,7 +877,96 @@ export class TelegramBridgeManager {
     }
   }
 
-  private async dispatchTriggeredMessage(rt: RouteRuntime, msg: TelegramMessage, rawText: string): Promise<void> {
+  private pushGroupContext(rt: RouteRuntime, msg: TelegramMessage, rawText: string, mediaRef: InboundMediaRef | null): void {
+    if (rt.route.groupContextWindow <= 0 || msg.chat.type === "private") return;
+    const content = [mediaRef ? describeInboundMediaShort(mediaRef) : "", rawText].filter(Boolean).join(" ");
+    if (!content) return;
+    const entry = rt.route.allowedUserIds.length === 1 ? content : `${formatSenderName(msg.from)}: ${content}`;
+    rt.recentGroupMessages.push(entry);
+    if (rt.recentGroupMessages.length > rt.route.groupContextWindow) {
+      rt.recentGroupMessages.shift();
+    }
+  }
+
+  private runSerial(rt: RouteRuntime, task: () => Promise<void>): Promise<void> {
+    const run = rt.dispatchChain.then(task);
+    rt.dispatchChain = run.catch(() => {});
+    return run;
+  }
+
+  private handleMediaGroupFlush(items: MediaGroupItem[]): void {
+    if (this.abortController.signal.aborted || items.length === 0) return;
+    const task: Promise<void> = this.processMediaGroup(items)
+      .catch((error) => {
+        const rt = items[items.length - 1]?.rt;
+        if (rt) rt.lastError = `Album handling failed: ${error instanceof Error ? error.message : String(error)}`;
+      })
+      .finally(() => {
+        this.inflightMediaTasks.delete(task);
+      });
+    this.inflightMediaTasks.add(task);
+  }
+
+  private async processMediaGroup(items: MediaGroupItem[]): Promise<void> {
+    const rt = items[items.length - 1].rt;
+    const ordered = [...items].sort((a, b) => a.msg.message_id - b.msg.message_id);
+    if (!ordered.some((item) => item.triggered)) {
+      for (const item of ordered) {
+        this.pushGroupContext(rt, item.msg, (item.msg.caption ?? "").trim(), extractInboundMedia(item.msg));
+      }
+      return;
+    }
+    const captions = [...new Set(ordered.map((item) => (item.msg.caption ?? "").trim()).filter(Boolean))];
+    const primary = ordered.find((item) => (item.msg.caption ?? "").trim().length > 0) ?? ordered[0];
+    await this.runSerial(rt, () =>
+      this.dispatchTriggeredMessage(
+        rt,
+        primary.msg,
+        captions.join("\n\n"),
+        ordered.map((item) => item.msg),
+      ),
+    );
+  }
+
+  /**
+   * Downloads the turn's media (or the replied-to message's media) into the workspace inbox and
+   * warns the Telegram user about oversized/failed files. Returns null when there is no media.
+   */
+  private async collectTurnMedia(
+    rt: RouteRuntime,
+    primary: TelegramMessage,
+    messages: readonly TelegramMessage[],
+    replyToMessageId: number | undefined,
+  ): Promise<CollectedInboundMedia | null> {
+    const sources = selectInboundMediaSources(rt.route, messages, primary);
+    if (sources.length === 0) return null;
+    void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
+    const collected = await downloadInboundMedia({
+      sources,
+      downloader: rt.client,
+      workspaceCwd: rt.route.workspaceCwd,
+      now: this.options.now?.() ?? new Date(),
+      signal: this.abortController.signal,
+    });
+    if (this.abortController.signal.aborted) return null;
+    for (const failure of collected.failures) {
+      await rt.client
+        .sendMessage(rt.route.chatId, formatInboundMediaWarning(failure), {
+          topicId: rt.route.topicId,
+          replyToMessageId,
+        })
+        .catch(() => {});
+    }
+    return collected;
+  }
+
+  private async dispatchTriggeredMessage(
+    rt: RouteRuntime,
+    msg: TelegramMessage,
+    rawText: string,
+    mediaMessages: readonly TelegramMessage[] = [msg],
+  ): Promise<void> {
+    if (this.abortController.signal.aborted) return;
     const cleaned = stripBotMention(rawText, rt.botUsername);
     const command = cleaned.split(/\s+/)[0]?.toLowerCase().split("@")[0];
     const replyToMessageId = this.computeReplyToMessageId(rt.route, msg);
@@ -757,6 +1031,28 @@ export class TelegramBridgeManager {
       return;
     }
 
+    let extras: TurnSendExtras | undefined;
+    let mediaBlock = "";
+    const media = await this.collectTurnMedia(rt, msg, mediaMessages, replyToMessageId);
+    if (this.abortController.signal.aborted) return;
+    if (media) {
+      const payload = buildInboundMediaPayload(media, {
+        inlineImageMaxTotalBytes: this.options.inlineImageMaxTotalBytes ?? INLINE_IMAGE_MAX_TOTAL_BYTES,
+      });
+      mediaBlock = payload.promptBlock;
+      if (payload.images.length > 0 || payload.attachments.length > 0) {
+        extras = {
+          ...(payload.images.length > 0 ? { images: payload.images } : {}),
+          ...(payload.attachments.length > 0 ? { attachments: payload.attachments } : {}),
+        };
+      }
+      // Every file failed and there is no text: the user already got a warning, skip the turn.
+      if (media.files.length === 0 && !(cleaned || rawText)) return;
+    }
+
+    const text = [cleaned || rawText, mediaBlock].filter(Boolean).join("\n\n");
+    if (!text) return;
+
     const buffered = msg.chat.type !== "private" && rt.recentGroupMessages.length > 0 ? [...rt.recentGroupMessages] : [];
     if (buffered.length > 0) {
       rt.recentGroupMessages.length = 0;
@@ -765,7 +1061,7 @@ export class TelegramBridgeManager {
       isPrivate: msg.chat.type === "private",
       singleAllowedUser: rt.route.allowedUserIds.length === 1,
       senderName: formatSenderName(msg.from),
-      text: cleaned || rawText,
+      text,
       recentGroupMessages: buffered,
     });
 
@@ -776,7 +1072,7 @@ export class TelegramBridgeManager {
       let agentId = await this.resolveOrFindAgentId(rt, true, { skipRefreshIfRecent: true });
       if (!agentId) throw new Error("Failed to resolve or create Paseo agent");
       try {
-        await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId);
+        await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId, undefined, extras);
       } catch (firstError) {
         if (!hadCachedAgent || this.abortController.signal.aborted) throw firstError;
         // Cached agent may have been archived externally: re-resolve/create once and retry.
@@ -784,7 +1080,7 @@ export class TelegramBridgeManager {
         rt.agentVerifiedAt = 0;
         agentId = await this.resolveOrFindAgentId(rt, true);
         if (!agentId) throw firstError;
-        await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId);
+        await this.startTurnAndStream(rt, agentId, prompt, replyToMessageId, undefined, extras);
       }
       rt.lastError = null;
     } catch (error) {
@@ -899,6 +1195,7 @@ export class TelegramBridgeManager {
     prompt: string,
     replyToMessageId?: number,
     sendBehavior?: "steer" | "queue" | "interrupt",
+    extras?: TurnSendExtras,
   ): Promise<void> {
     if (this.abortController.signal.aborted) return;
     const paseo = await this.getPaseo();
@@ -907,12 +1204,12 @@ export class TelegramBridgeManager {
     // Handle a message arriving while a turn is already active on this route.
     if (rt.activeReply && !rt.activeReply.finished) {
       if (rt.route.activeTurnBehavior === "queue") {
-        rt.queuedPrompts.push({ prompt, replyToMessageId });
+        rt.queuedPrompts.push({ prompt, replyToMessageId, ...(extras ? { extras } : {}) });
         return;
       }
       if (rt.route.activeTurnBehavior === "steer") {
         rt.activeReply.steerCount += 1;
-        await agent.send(prompt, { activeTurnBehavior: "steer" });
+        await agent.send(prompt, { activeTurnBehavior: "steer", ...extras });
         return;
       }
       // "interrupt": tear down the interrupted turn's reply tracking and stream the new turn cleanly.
@@ -1007,7 +1304,7 @@ export class TelegramBridgeManager {
         this.cleanupActiveReply(rt);
         return;
       }
-      await agent.send(prompt, { activeTurnBehavior: sendBehavior ?? rt.route.activeTurnBehavior });
+      await agent.send(prompt, { activeTurnBehavior: sendBehavior ?? rt.route.activeTurnBehavior, ...extras });
     } catch (error) {
       this.cleanupActiveReply(rt);
       throw error;
@@ -1148,6 +1445,7 @@ export class TelegramBridgeManager {
         replyToMessageId: state.replyToMessageId,
         draftMessageId: state.draftMessageId,
         allowRich: !errorText,
+        workspaceCwd: rt.route.workspaceCwd,
       });
     }
 
@@ -1155,7 +1453,7 @@ export class TelegramBridgeManager {
     if (!this.abortController.signal.aborted && rt.queuedPrompts.length > 0) {
       const next = rt.queuedPrompts.shift();
       if (next) {
-        void this.startTurnAndStream(rt, state.agentId, next.prompt, next.replyToMessageId).catch((error) => {
+        void this.startTurnAndStream(rt, state.agentId, next.prompt, next.replyToMessageId, undefined, next.extras).catch((error) => {
           rt.lastError = error instanceof Error ? error.message : String(error);
         });
         return;

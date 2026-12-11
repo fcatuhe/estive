@@ -620,7 +620,9 @@ describe("telegram-bridge", () => {
         { type: "strikethrough", text: "old" },
         " ",
         { type: "url", text: "doc", url: "https://example.com" },
-        " et local.",
+        " et ",
+        { type: "code", text: "local" },
+        ".",
       ]);
     }
 
