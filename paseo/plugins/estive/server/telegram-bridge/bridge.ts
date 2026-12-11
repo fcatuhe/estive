@@ -588,10 +588,11 @@ export class TelegramBridgeManager {
         const topicKey = outboundTopicId !== undefined ? String(outboundTopicId) : "general";
         const override =
           parentRt.route.topicOverrides[topicKey] ?? (topicKey === "general" ? parentRt.route.topicOverrides["1"] : undefined);
-        const knownName = override?.topicName ?? this.topicNames.get(topicCacheKey);
-        const effectiveRoute = resolveEffectiveRouteForTopic(parentRt.route, msg, knownName);
+        const cachedName = this.topicNames.get(topicCacheKey);
+        const effectiveRoute = resolveEffectiveRouteForTopic(parentRt.route, msg, cachedName);
         if (!effectiveRoute) continue;
-        rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum, resolveTopicLabel(msg, knownName));
+        const topicLabel = override?.topicName ?? resolveTopicLabel(msg, cachedName);
+        rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum, topicLabel);
       }
 
       // Drop messages from unauthorized senders BEFORE buffering group context to prevent prompt injection.

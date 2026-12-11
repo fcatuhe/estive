@@ -790,10 +790,24 @@ describe("telegram-bridge", () => {
       workspaceCwd: "/home/azade/airial/huttix",
       profileId: "huttix",
       topicOverrides: {
+        "2": { topicName: "HutMail" },
         "1610": { topicName: "HutNews" },
         "9999": { topicName: "Carré", requireMentionInGroup: true },
       },
     });
+
+    // Explicit topicName override must win over stale Telegram forum_topic_created.name after a rename
+    const msgRenamedTopic: TelegramMessage = {
+      message_id: 2,
+      chat: { id: -1003794126079, type: "supergroup", is_forum: true },
+      from: { id: 7721714219, username: "fcatuhe" },
+      message_thread_id: 2,
+      is_topic_message: true,
+      reply_to_message: { message_id: 2, forum_topic_created: { name: "Huttix" } },
+      text: "Quel est le topic ?",
+    };
+    const renamedRoute = resolveEffectiveRouteForTopic({ ...route, agentTitle: "Huttix 🦫" }, msgRenamedTopic);
+    assert.equal(renamedRoute?.agentTitle, "Huttix 🦫 · HutMail");
 
     const msgQuietUnmentioned: TelegramMessage = {
       message_id: 1,
