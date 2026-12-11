@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createConnection, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { join, posix } from "node:path";
+import { basename, join, posix } from "node:path";
 import type { ResolvedAirialRule, ResolvedSshHost } from "../../shared/agent-airial/settings.ts";
 import { canonicalizePath } from "./airial.ts";
 
@@ -62,6 +62,19 @@ function assertSafeSshToken(label: string, value: string): void {
   if (/[\r\n\t\s#"'`\\]/.test(value) || value.length === 0) {
     throw new Error(`agent-airial: invalid SSH ${label} "${value}"`);
   }
+}
+
+function derivePubFilename(keyPath: string, usedNames: Map<string, string>): string {
+  const rawBase = basename(keyPath).replace(/\.pub$/, "");
+  const safeBase = rawBase.replace(/[^a-zA-Z0-9._-]/g, "_") || "key";
+  let candidate = `${safeBase}.pub`;
+  let suffix = 2;
+  while (usedNames.has(candidate) && usedNames.get(candidate) !== keyPath) {
+    candidate = `${safeBase}-${suffix}.pub`;
+    suffix += 1;
+  }
+  usedNames.set(candidate, keyPath);
+  return candidate;
 }
 
 function extractPublicKey(privateKeyPath: string): string {
@@ -479,17 +492,20 @@ export class SshAgentManager {
       }
 
       const addedKeys = new Set<string>();
+      const usedPubNames = new Map<string, string>();
       const pubFilenames: string[] = [];
 
-      hosts.forEach((h, idx) => {
+      hosts.forEach((h) => {
         const keyPath = canonicalizePath(h.key, this.homeDir);
         if (!existsSync(keyPath)) {
           throw new Error(`agent-airial: SSH key "${h.key}" (resolved "${keyPath}") not found for rule "${ruleId}"`);
         }
 
-        const pubText = extractPublicKey(keyPath);
-        const pubFile = `key-${idx}.pub`;
-        writeFileSync(join(pubDir, pubFile), pubText, { mode: 0o644 });
+        const pubFile = derivePubFilename(keyPath, usedPubNames);
+        if (!addedKeys.has(keyPath)) {
+          const pubText = extractPublicKey(keyPath);
+          writeFileSync(join(pubDir, pubFile), pubText, { mode: 0o644 });
+        }
         pubFilenames.push(pubFile);
 
         if (!addedKeys.has(keyPath)) {

@@ -744,7 +744,7 @@ print(json.dumps({
       assert.match(stdout, /huttix-blind-test/);
       assert.match(stdout, /hostname github\.com;/);
       assert.match(stdout, /user git;/);
-      assert.match(stdout, /identityfile .*key-0\.pub;/);
+      assert.match(stdout, /identityfile .*test_blind_ed25519\.pub;/);
       assert.match(stdout, /identitiesonly yes;/);
 
       // Reconcile evicts the agent when the rule is removed
