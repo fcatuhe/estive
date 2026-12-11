@@ -238,11 +238,13 @@ describe("telegram-bridge model shortcuts", () => {
     timeline: AgentTimelineItem[];
   }
 
-  function createHarness(options: {
-    initialAgent?: HarnessAgent | null;
-    modelShortcuts?: Record<string, string | { provider: string; model?: string; thinkingOptionId?: string; modeId?: string }>;
-    failProviderSwitch?: boolean;
-  } = {}) {
+  function createHarness(
+    options: {
+      initialAgent?: HarnessAgent | null;
+      modelShortcuts?: Record<string, string | { provider: string; model?: string; thinkingOptionId?: string; modeId?: string }>;
+      failProviderSwitch?: boolean;
+    } = {},
+  ) {
     let activeAgent: HarnessAgent | null = options.initialAgent ?? null;
     const syncedCommands: Array<ReadonlyArray<{ command: string; description: string }>> = [];
     const sentMessages: Array<{ text: string; rawHtml?: boolean }> = [];

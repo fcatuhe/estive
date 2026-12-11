@@ -751,16 +751,7 @@ export interface StatusMessageInput {
   now?: number;
 }
 
-export const KNOWN_THINKING_LEVELS: ReadonlySet<string> = new Set([
-  "off",
-  "minimal",
-  "low",
-  "medium",
-  "high",
-  "xhigh",
-  "max",
-  "ultra",
-]);
+export const KNOWN_THINKING_LEVELS: ReadonlySet<string> = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
 export interface ParsedModelShortcutInvocation {
   shortcut: ResolvedTelegramModelShortcut;
@@ -831,19 +822,13 @@ export function parseModelShortcutCommand(
   };
 }
 
-export function formatModelTargetHtml(target: {
-  provider: string;
-  model?: string | null;
-  thinkingOptionId?: string | null;
-}): string {
+export function formatModelTargetHtml(target: { provider: string; model?: string | null; thinkingOptionId?: string | null }): string {
   const modelPart = target.model ? `${target.provider} / ${target.model}` : target.provider;
   const thinkingPart = target.thinkingOptionId ? ` (${target.thinkingOptionId})` : "";
   return `<code>${escapeHtml(modelPart)}</code>${escapeHtml(thinkingPart)}`;
 }
 
-export function buildBotCommands(
-  shortcuts: readonly ResolvedTelegramModelShortcut[],
-): Array<{ command: string; description: string }> {
+export function buildBotCommands(shortcuts: readonly ResolvedTelegramModelShortcut[]): Array<{ command: string; description: string }> {
   const builtIns = [
     { command: "status", description: "Voir l'état de la session" },
     { command: "new", description: "Démarrer une nouvelle session" },
