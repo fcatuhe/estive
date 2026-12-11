@@ -1227,11 +1227,11 @@ export class TelegramBridgeManager {
       const agentId = await this.resolveOrFindAgentId(rt, false);
       if (!agentId) {
         rt.pendingModelSwitch = target;
-        await rt.client.sendMessage(
-          rt.route.chatId,
-          `🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`,
-          { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
-        );
+        await rt.client.sendMessage(rt.route.chatId, `🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`, {
+          topicId: rt.route.topicId,
+          replyToMessageId,
+          rawHtml: true,
+        });
         return;
       }
 
@@ -1244,11 +1244,11 @@ export class TelegramBridgeManager {
         rt.agentId = null;
         rt.agentVerifiedAt = 0;
         rt.pendingModelSwitch = target;
-        await rt.client.sendMessage(
-          rt.route.chatId,
-          `🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`,
-          { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
-        );
+        await rt.client.sendMessage(rt.route.chatId, `🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`, {
+          topicId: rt.route.topicId,
+          replyToMessageId,
+          rawHtml: true,
+        });
         return;
       }
 

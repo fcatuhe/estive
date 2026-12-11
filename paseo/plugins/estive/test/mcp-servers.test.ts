@@ -15,7 +15,12 @@ import {
 import { McpOAuthManager, isValidCimdClientIdUrl, parseCallbackInput } from "../server/mcp-servers/oauth.ts";
 import { McpAuthProxy, PROXY_AUTH_HEADER } from "../server/mcp-servers/proxy.ts";
 import { FileMcpTokenStore } from "../server/mcp-servers/token-store.ts";
-import { DEFAULT_CIMD_CLIENT_ID, DEFAULT_CIMD_REDIRECT_URI, mcpServersSettingsSchema } from "../shared/mcp-servers/settings.ts";
+import {
+  DEFAULT_CIMD_CLIENT_ID,
+  DEFAULT_CIMD_REDIRECT_URI,
+  DEFAULT_MCP_PROVIDERS,
+  mcpServersSettingsSchema,
+} from "../shared/mcp-servers/settings.ts";
 
 function sha256Base64Url(input: string): string {
   return createHash("sha256").update(input).digest("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, "");
@@ -24,6 +29,8 @@ function sha256Base64Url(input: string): string {
 test("mcpServersSettingsSchema defaults to Estive GitHub Pages CIMD metadata and rejects reserved names", () => {
   const parsed = mcpServersSettingsSchema.parse({});
   assert.equal(parsed.enabled, true);
+  assert.deepEqual(parsed.defaultProviders, ["antigravity", "claude", "codex", "pi"]);
+  assert.deepEqual([...DEFAULT_MCP_PROVIDERS], ["antigravity", "claude", "codex", "pi"]);
   assert.equal(parsed.oauth.clientIdUrl, DEFAULT_CIMD_CLIENT_ID);
   assert.equal(parsed.oauth.redirectUri, DEFAULT_CIMD_REDIRECT_URI);
   assert.deepEqual(parsed.servers, {});
@@ -45,7 +52,7 @@ test("mcpServersSettingsSchema defaults to Estive GitHub Pages CIMD metadata and
           "bad name": { type: "http", url: "https://example.com/mcp" },
         },
       }),
-    /whitespace/,
+    /letters, digits/,
   );
 });
 
@@ -461,6 +468,10 @@ test("buildInjectedMcpServers scopes servers across providers, skips unauthentic
         args: ["--flag"],
         env: { API_KEY: { env: "DEMO_API_KEY" } },
       },
+      legacysse: {
+        type: "sse",
+        url: "https://legacy.example.com/sse",
+      },
     },
   });
 
@@ -470,12 +481,12 @@ test("buildInjectedMcpServers scopes servers across providers, skips unauthentic
   };
 
   try {
-    // Skips providers without MCP support (both explicit capabilities=false and Paseo 0.20 defaultProviders).
+    // Skips providers without MCP support (explicit capabilities=false or unlisted provider when capabilities absent).
     assert.equal(
       await buildInjectedMcpServers({
         settings,
         request: {
-          provider: "pi",
+          provider: "other",
           cwd: "/work/proj",
           background: false,
           purpose: "interactive",
@@ -492,7 +503,7 @@ test("buildInjectedMcpServers scopes servers across providers, skips unauthentic
       await buildInjectedMcpServers({
         settings,
         request: {
-          provider: "pi",
+          provider: "other",
           cwd: "/work/proj",
           background: false,
           purpose: "interactive",
@@ -503,6 +514,22 @@ test("buildInjectedMcpServers scopes servers across providers, skips unauthentic
       }),
       null,
     );
+
+    // Pi receives Streamable HTTP and stdio servers (exposed via codemode) and skips SSE.
+    const piResult = await buildInjectedMcpServers({
+      settings,
+      request: {
+        provider: "pi",
+        cwd: "/work/proj",
+        background: false,
+        purpose: "interactive",
+        mcpServers: {},
+      },
+      oauth,
+      ensureProxy: async () => fakeProxy,
+      resolveSecret: (v) => resolveMcpSecretValue(v, "/home/test", { DEMO_API_KEY: "secret-123" }),
+    });
+    assert.deepEqual(Object.keys(piResult ?? {}).sort(), ["linear", "localtool", "publicdocs"]);
 
     assert.equal(
       await buildInjectedMcpServers({
@@ -557,6 +584,10 @@ test("buildInjectedMcpServers scopes servers across providers, skips unauthentic
         command: "my-mcp",
         args: ["--flag"],
         env: { API_KEY: "secret-123" },
+      },
+      legacysse: {
+        type: "sse",
+        url: "https://legacy.example.com/sse",
       },
     });
 

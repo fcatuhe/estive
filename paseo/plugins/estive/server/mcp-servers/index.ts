@@ -219,6 +219,11 @@ export async function buildInjectedMcpServers(options: BuildInjectedMcpServersOp
     const usesOAuth = entry.auth?.type === "oauth";
     const hasHeaders = Object.keys(entry.headers).length > 0;
 
+    if (request.provider === "pi" && entry.type === "sse") {
+      // Pi's built-in MCP only supports Streamable HTTP and stdio; skip SSE so Pi sessions open cleanly.
+      continue;
+    }
+
     if (usesOAuth && !oauth.hasUsableAuth(name)) {
       // Skip unauthenticated OAuth servers so opening agents never fails with 401 before login.
       continue;

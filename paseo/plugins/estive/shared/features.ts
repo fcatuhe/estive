@@ -77,7 +77,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "mcpServers",
     group: "general",
     label: "Shared MCP servers",
-    hint: "Inject shared MCP servers across Antigravity, Claude, and Codex with one CIMD OAuth login and blind token refresh proxy",
+    hint: "Inject shared MCP servers across Antigravity, Claude, Codex, and Pi (codemode) with one CIMD OAuth login and blind token refresh proxy",
   },
   {
     key: "pageScroll",
