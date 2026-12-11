@@ -105,6 +105,7 @@ import {
   type InboundMediaRef,
   type RawProviderQuotaWindow,
   resolveEffectiveRouteForTopic,
+  resolveEffectiveRouteForTopicId,
   resolveTopicLabel,
   selectQuotaWindows,
   shouldTriggerRoute,
@@ -142,6 +143,7 @@ import {
   splitTelegramRichMessages,
   type TelegramRichMessage,
 } from "./rich.ts";
+import { type PendingReplyStore, type PendingTurnReply } from "./pending-store.ts";
 import { type PaseoDictationClient, transcribeAudioViaPaseo } from "./speech.ts";
 import {
   TelegramApiClient,
@@ -384,6 +386,8 @@ export interface TelegramBridgeManagerOptions {
   mediaGroupMaxItems?: number;
   /** Max total raw bytes of images sent inline per turn. */
   inlineImageMaxTotalBytes?: number;
+  /** Optional persistent store for recovering in-flight replies across plugin reloads/restarts. */
+  pendingStore?: PendingReplyStore;
   now?: () => Date;
 }
 
@@ -394,6 +398,8 @@ interface MediaGroupItem {
 }
 
 interface RouteRuntime {
+  /** Base route ID from settings (`routes[].id`; equals `route.id` for non-topic routes). */
+  parentRouteId: string;
   route: ResolvedTelegramRoute;
   token: string;
   client: TelegramBridgeClient;
@@ -430,6 +436,7 @@ interface ActiveTurnReply {
   flushTimer: ReturnType<typeof setTimeout> | null;
   flushInFlight: Promise<void> | null;
   unsubscribeTimeline: () => void;
+  startedAt: number;
   finished: boolean;
 }
 
@@ -456,8 +463,10 @@ export class TelegramBridgeManager {
   >();
   private readonly botLoops: Promise<void>[] = [];
   private readonly options: TelegramBridgeManagerOptions;
+  private readonly pendingStore?: PendingReplyStore;
   private readonly mediaGroups: MediaGroupBuffer<MediaGroupItem>;
   private readonly inflightMediaTasks = new Set<Promise<void>>();
+  private readonly recoveryTasks = new Set<Promise<void>>();
 
   constructor(
     getPaseo: () => Promise<PaseoApi>,
@@ -467,6 +476,7 @@ export class TelegramBridgeManager {
     this.getPaseo = getPaseo;
     this.getDaemonActions = getDaemonActions;
     this.options = options;
+    this.pendingStore = options.pendingStore;
     this.mediaGroups = new MediaGroupBuffer<MediaGroupItem>({
       quietMs: options.mediaGroupQuietMs ?? MEDIA_GROUP_QUIET_MS,
       maxItems: options.mediaGroupMaxItems ?? MEDIA_GROUP_MAX_ITEMS,
@@ -504,7 +514,7 @@ export class TelegramBridgeManager {
       this.cleanupActiveReply(rt);
       rt.polling = false;
     }
-    await Promise.allSettled([...this.botLoops, ...this.inflightMediaTasks]);
+    await Promise.allSettled([...this.botLoops, ...this.inflightMediaTasks, ...this.recoveryTasks]);
     this.botLoops.length = 0;
     this.mediaGroups.clear();
     // Run cleanup a second time after botLoops settle so any in-flight handleIncomingMessage
@@ -518,6 +528,7 @@ export class TelegramBridgeManager {
     this.runtimes.clear();
     this.topicRuntimes.clear();
     this.topicNames.clear();
+    await this.pendingStore?.flush();
   }
 
   async applySettings(rawSettings: TelegramSettings): Promise<void> {
@@ -536,6 +547,7 @@ export class TelegramBridgeManager {
       const token = await resolveRouteBotToken(route);
       if (!token) {
         const placeholder: RouteRuntime = {
+          parentRouteId: route.id,
           route,
           token: "",
           client: new TelegramApiClient("missing"),
@@ -560,6 +572,7 @@ export class TelegramBridgeManager {
 
       const client = this.options.createClient?.(token) ?? new TelegramApiClient(token);
       const runtime: RouteRuntime = {
+        parentRouteId: route.id,
         route,
         token,
         client,
@@ -583,6 +596,11 @@ export class TelegramBridgeManager {
       group.push(runtime);
       byToken.set(token, group);
     }
+
+    // Load any in-flight replies persisted before a reload/restart and enqueue their recovery
+    // ahead of incoming Telegram updates on each route's serial dispatch chain.
+    await this.schedulePendingRecovery(signal);
+    if (signal.aborted) return;
 
     for (const [token, group] of byToken.entries()) {
       const client = group[0].client;
@@ -708,6 +726,7 @@ export class TelegramBridgeManager {
       return existing;
     }
     const child: RouteRuntime = {
+      parentRouteId: parentRt.parentRouteId,
       route: effectiveRoute,
       token: parentRt.token,
       client: parentRt.client,
@@ -995,7 +1014,8 @@ export class TelegramBridgeManager {
             rt.lastError = `cancelAgent failed: ${error instanceof Error ? error.message : String(error)}`;
           }
         }
-        this.cleanupActiveReply(rt);
+        this.cleanupActiveReply(rt, { clearPending: true });
+        this.clearPendingReply(rt.route.id);
         await rt.client.sendMessage(rt.route.chatId, cancelled ? "⏹ Réponse arrêtée." : "⚠️ Impossible d’arrêter l’agent côté Paseo.", {
           topicId: rt.route.topicId,
           replyToMessageId,
@@ -1023,7 +1043,8 @@ export class TelegramBridgeManager {
       rt.lastUsage = null;
       rt.queuedPrompts.length = 0;
       this.clearIdleCloseTimer(rt);
-      this.cleanupActiveReply(rt);
+      this.cleanupActiveReply(rt, { clearPending: true });
+      this.clearPendingReply(rt.route.id);
       await rt.client.sendMessage(rt.route.chatId, "✨ Nouvelle session démarrée.", {
         topicId: rt.route.topicId,
         replyToMessageId,
@@ -1210,14 +1231,42 @@ export class TelegramBridgeManager {
       if (rt.route.activeTurnBehavior === "steer") {
         rt.activeReply.steerCount += 1;
         await agent.send(prompt, { activeTurnBehavior: "steer", ...extras });
+        this.persistPendingReply(rt, rt.activeReply);
         return;
       }
       // "interrupt": tear down the interrupted turn's reply tracking and stream the new turn cleanly.
-      this.cleanupActiveReply(rt);
+      this.cleanupActiveReply(rt, { clearPending: true });
       sendBehavior = "interrupt";
     }
 
     if (this.abortController.signal.aborted) return;
+
+    const { replyState, ready } = this.attachTurnReply(rt, agent, agentId, { replyToMessageId });
+    try {
+      await ready;
+      if (replyState.finished || this.abortController.signal.aborted) {
+        this.cleanupActiveReply(rt);
+        return;
+      }
+      await agent.send(prompt, { activeTurnBehavior: sendBehavior ?? rt.route.activeTurnBehavior, ...extras });
+      this.persistPendingReply(rt, replyState);
+    } catch (error) {
+      this.cleanupActiveReply(rt, { clearPending: true });
+      throw error;
+    }
+  }
+
+  private attachTurnReply(
+    rt: RouteRuntime,
+    agent: ReturnType<PaseoApi["agents"]["ref"]>,
+    agentId: string,
+    options: {
+      replyToMessageId?: number;
+      draftMessageId?: number | null;
+      steerCount?: number;
+      startedAt?: number;
+    } = {},
+  ): { replyState: ActiveTurnReply; ready: Promise<void> } {
     this.cleanupActiveReply(rt);
 
     const typingTopicId = this.getChatActionTopicId(rt);
@@ -1226,13 +1275,13 @@ export class TelegramBridgeManager {
 
     const replyState: ActiveTurnReply = {
       agentId,
-      replyToMessageId,
-      draftMessageId: null,
+      replyToMessageId: options.replyToMessageId,
+      draftMessageId: options.draftMessageId ?? null,
       partialText: "",
       hadToolBreak: false,
       activeTool: null,
       thinkingShown: false,
-      steerCount: 0,
+      steerCount: options.steerCount ?? 0,
       lastEditAt: 0,
       lastRenderedText: "",
       typingTimer: setInterval(() => {
@@ -1244,6 +1293,7 @@ export class TelegramBridgeManager {
       flushTimer: null,
       flushInFlight: null,
       unsubscribeTimeline: () => {},
+      startedAt: options.startedAt ?? (this.options.now?.() ?? new Date()).getTime(),
       finished: false,
     };
     void rt.client.sendChatAction(rt.route.chatId, "typing", typingTopicId).catch(() => {});
@@ -1298,17 +1348,167 @@ export class TelegramBridgeManager {
     });
 
     replyState.unsubscribeTimeline = subscription;
+    return { replyState, ready: subscription.ready };
+  }
+
+  private persistPendingReply(rt: RouteRuntime, state: ActiveTurnReply): void {
+    if (!this.pendingStore || state.finished) return;
+    const entry: PendingTurnReply = {
+      routeId: rt.parentRouteId,
+      effectiveRouteId: rt.route.id,
+      agentId: state.agentId,
+      chatId: rt.route.chatId,
+      ...(rt.route.topicId !== undefined ? { topicId: rt.route.topicId } : {}),
+      isForum: rt.isForum,
+      topicLabel: rt.topicLabel,
+      ...(state.replyToMessageId !== undefined ? { replyToMessageId: state.replyToMessageId } : {}),
+      draftMessageId: state.draftMessageId,
+      steerCount: state.steerCount,
+      startedAt: state.startedAt,
+    };
+    void this.pendingStore.upsert(entry);
+  }
+
+  private clearPendingReply(effectiveRouteId: string): void {
+    if (!this.pendingStore) return;
+    void this.pendingStore.remove(effectiveRouteId);
+  }
+
+  private async schedulePendingRecovery(signal: AbortSignal): Promise<void> {
+    if (!this.pendingStore) return;
+    const nowMs = (this.options.now?.() ?? new Date()).getTime();
+    const pending = await this.pendingStore.load(nowMs);
+    if (pending.length === 0 || signal.aborted) return;
+
+    for (const entry of pending) {
+      const parentRt = this.runtimes.get(entry.routeId);
+      if (!parentRt || !parentRt.token) {
+        this.clearPendingReply(entry.effectiveRouteId);
+        continue;
+      }
+
+      let rt: RouteRuntime = parentRt;
+      if (entry.effectiveRouteId !== entry.routeId) {
+        const effectiveRoute = resolveEffectiveRouteForTopicId(parentRt.route, entry.topicId, entry.topicLabel);
+        if (!effectiveRoute) {
+          this.clearPendingReply(entry.effectiveRouteId);
+          continue;
+        }
+        rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, entry.isForum, entry.topicLabel);
+      }
+
+      const task: Promise<void> = this.runSerial(rt, () => this.recoverPendingReply(rt, entry, signal))
+        .catch((error) => {
+          if (signal.aborted) return;
+          const message = error instanceof Error ? error.message : String(error);
+          rt.lastError = `Pending reply recovery failed: ${message}`;
+          console.error(`[telegram-bridge] pending reply recovery failed for ${entry.agentId}:`, message);
+        })
+        .finally(() => {
+          this.recoveryTasks.delete(task);
+        });
+      this.recoveryTasks.add(task);
+    }
+  }
+
+  private async recoverPendingReply(rt: RouteRuntime, entry: PendingTurnReply, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return;
+    const paseo = await this.getPaseo();
+    if (signal.aborted) return;
+
+    const agentRef = paseo.agents.ref(entry.agentId);
+    let snapshot: NonNullable<Awaited<ReturnType<typeof agentRef.refresh>>>["agent"] | null = null;
     try {
-      await subscription.ready;
-      if (replyState.finished || this.abortController.signal.aborted) {
+      const refreshed = await agentRef.refresh();
+      snapshot = refreshed?.agent ?? null;
+    } catch (error) {
+      if (signal.aborted) return;
+      const message = error instanceof Error ? error.message : String(error);
+      if (/not found|unknown agent|archived/i.test(message)) {
+        this.clearPendingReply(entry.effectiveRouteId);
+        return;
+      }
+      throw error;
+    }
+
+    if (signal.aborted) return;
+    if (!snapshot || snapshot.archivedAt) {
+      this.clearPendingReply(entry.effectiveRouteId);
+      return;
+    }
+
+    rt.agentId = entry.agentId;
+    rt.agentVerifiedAt = Date.now();
+
+    if (snapshot.status === "running" || snapshot.status === "initializing") {
+      const { replyState, ready } = this.attachTurnReply(rt, agentRef, entry.agentId, {
+        replyToMessageId: entry.replyToMessageId,
+        draftMessageId: entry.draftMessageId,
+        steerCount: entry.steerCount,
+        startedAt: entry.startedAt,
+      });
+      try {
+        await ready;
+      } catch (error) {
+        this.cleanupActiveReply(rt);
+        throw error;
+      }
+      if (signal.aborted) {
         this.cleanupActiveReply(rt);
         return;
       }
-      await agent.send(prompt, { activeTurnBehavior: sendBehavior ?? rt.route.activeTurnBehavior, ...extras });
-    } catch (error) {
-      this.cleanupActiveReply(rt);
-      throw error;
+      if (replyState.finished) return;
+
+      // Close the race window where the turn finished while the timeline subscription was attaching.
+      const after = await agentRef.refresh().catch(() => null);
+      if (
+        !replyState.finished &&
+        !signal.aborted &&
+        after?.agent &&
+        after.agent.status !== "running" &&
+        after.agent.status !== "initializing"
+      ) {
+        await this.finalizeReply(
+          rt,
+          replyState,
+          null,
+          after.agent.status === "error" ? "⚠️ L’agent a rencontré une erreur pendant le traitement." : undefined,
+        );
+      }
+      return;
     }
+
+    // Turn already ended while the bridge was offline: refetch the authoritative reply and deliver it.
+    const tl = await agentRef.timeline.refetch({ limit: 30 });
+    if (signal.aborted) return;
+    const extracted = extractLatestTurnReply(
+      tl.entries.map((itemEntry) => itemEntry.item),
+      entry.steerCount,
+    );
+    const finalBody = extracted || (snapshot.status === "error" ? "⚠️ L’agent a rencontré une erreur pendant le traitement." : "");
+    try {
+      if (finalBody) {
+        await deliverTelegramReply({
+          client: rt.client,
+          chatId: rt.route.chatId,
+          text: finalBody,
+          topicId: rt.route.topicId,
+          replyToMessageId: entry.replyToMessageId,
+          draftMessageId: entry.draftMessageId,
+          allowRich: Boolean(extracted),
+          workspaceCwd: rt.route.workspaceCwd,
+        });
+      }
+      this.clearPendingReply(entry.effectiveRouteId);
+    } catch (error) {
+      if (signal.aborted) return;
+      const message = error instanceof Error ? error.message : String(error);
+      rt.lastError = message;
+      console.error("[telegram-bridge] recovered reply delivery failed:", message);
+      this.clearPendingReply(entry.effectiveRouteId);
+      return;
+    }
+    this.scheduleIdleClose(rt);
   }
 
   private applyTimelineItem(state: ActiveTurnReply, item: AgentTimelineItem, onLongThinking: () => void): boolean {
@@ -1373,6 +1573,7 @@ export class TelegramBridgeManager {
             html: false,
           });
           state.draftMessageId = sent.message_id;
+          this.persistPendingReply(rt, state);
           if (!state.finished && (state.partialText.length === 0 || state.activeTool !== null)) {
             void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
           }
@@ -1395,7 +1596,12 @@ export class TelegramBridgeManager {
     await run;
   }
 
-  private async finalizeReply(rt: RouteRuntime, state: ActiveTurnReply, errorText: string | null): Promise<void> {
+  private async finalizeReply(
+    rt: RouteRuntime,
+    state: ActiveTurnReply,
+    errorText: string | null,
+    fallbackErrorText?: string,
+  ): Promise<void> {
     if (state.finished) return;
     state.finished = true;
     clearInterval(state.typingTimer);
@@ -1435,18 +1641,31 @@ export class TelegramBridgeManager {
       }
     }
 
-    const finalBody = errorText ?? authoritativeText;
-    if (finalBody) {
-      await deliverTelegramReply({
-        client: rt.client,
-        chatId: rt.route.chatId,
-        text: finalBody,
-        topicId: rt.route.topicId,
-        replyToMessageId: state.replyToMessageId,
-        draftMessageId: state.draftMessageId,
-        allowRich: !errorText,
-        workspaceCwd: rt.route.workspaceCwd,
-      });
+    const finalBody = errorText ?? (authoritativeText || fallbackErrorText || "");
+    try {
+      if (finalBody) {
+        await deliverTelegramReply({
+          client: rt.client,
+          chatId: rt.route.chatId,
+          text: finalBody,
+          topicId: rt.route.topicId,
+          replyToMessageId: state.replyToMessageId,
+          draftMessageId: state.draftMessageId,
+          allowRich: !errorText && Boolean(authoritativeText),
+          workspaceCwd: rt.route.workspaceCwd,
+        });
+      }
+      this.clearPendingReply(rt.route.id);
+    } catch (error) {
+      if (this.abortController.signal.aborted) {
+        // Shutting down mid-delivery: preserve the pending entry so the next startup delivers it.
+        return;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      rt.lastError = message;
+      console.error("[telegram-bridge] reply delivery failed:", message);
+      this.clearPendingReply(rt.route.id);
+      return;
     }
 
     // Drain any prompt queued while this turn was running, or schedule idle hibernation.
@@ -1576,7 +1795,7 @@ export class TelegramBridgeManager {
     });
   }
 
-  private cleanupActiveReply(rt: RouteRuntime): void {
+  private cleanupActiveReply(rt: RouteRuntime, options: { clearPending?: boolean } = {}): void {
     const active = rt.activeReply;
     if (!active) return;
     active.finished = true;
@@ -1585,5 +1804,8 @@ export class TelegramBridgeManager {
     if (active.flushTimer) clearTimeout(active.flushTimer);
     active.unsubscribeTimeline();
     rt.activeReply = null;
+    if (options.clearPending) {
+      this.clearPendingReply(rt.route.id);
+    }
   }
 }

@@ -8,6 +8,7 @@ import {
   telegramStatusRpc,
 } from "../../shared/telegram-bridge/settings.ts";
 import { TelegramBridgeManager } from "./bridge.ts";
+import { FilePendingReplyStore, defaultPendingRepliesPath } from "./pending-store.ts";
 import { type LocalDaemonConnection, connectLocalPaseo } from "../local-paseo.ts";
 
 export interface TelegramBridgeServerHandle {
@@ -76,7 +77,9 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
     return conn.daemonClient;
   };
 
-  const manager = new TelegramBridgeManager(getPaseo, getDaemonActions);
+  const manager = new TelegramBridgeManager(getPaseo, getDaemonActions, {
+    pendingStore: new FilePendingReplyStore(defaultPendingRepliesPath()),
+  });
 
   server.handle(telegramStatusRpc, async () => {
     return manager.getStatus(featureEnabled && cachedSettings.enabled);
