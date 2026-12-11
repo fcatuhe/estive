@@ -36,13 +36,16 @@ const DETAIL_INDENT = ICON_SIZE + ICON_GAP;
 const METRIC_GAP = 8;
 const MIN_METER_WIDTH = 16;
 const VALUE_GAP = 4;
+const COMPACT_GAP = 2;
 const METER_HEIGHT = 6;
 const MIN_FILL_WIDTH = 2;
 const SPARKLINE_HEIGHT = 22;
 const PCT_TEMPLATE = "100%";
-const RTT_TEMPLATE = "999ms";
+const DISK_TEMPLATE = "99%";
+const RTT_TEMPLATE = "99ms";
 const ESTIMATED_PCT_SLOT = FONT_SIZE * 2.4;
-const ESTIMATED_RTT_SLOT = FONT_SIZE * 3.1;
+const ESTIMATED_DISK_SLOT = FONT_SIZE * 1.9;
+const ESTIMATED_RTT_SLOT = FONT_SIZE * 2.5;
 const STEAL_WARN_PCT = 5;
 const IOWAIT_WARN_PCT = 10;
 
@@ -73,19 +76,14 @@ interface Metric {
 
 interface SlotWidths {
   pct: number;
+  disk: number;
   rtt: number;
 }
 
 interface LineLayout {
   shown: readonly Metric[];
-  meteredKeys: ReadonlySet<MetricKey>;
+  meters: boolean;
 }
-
-const METER_TIERS: readonly ReadonlySet<MetricKey>[] = [
-  new Set(["cpu", "memory", "disk"]),
-  new Set(["cpu", "memory"]),
-  new Set(),
-];
 
 // On a narrow sidebar, drop slow-moving disk first, then RTT; CPU and RAM always stay.
 const DROP_ORDER: readonly MetricKey[] = ["disk", "rtt"];
@@ -143,18 +141,24 @@ function metricsOf(stats: HostStats, rttMs: number): Metric[] {
   ];
   if (disks.length > 0) {
     const { percent } = sumDisks(disks);
-    metrics.push({ key: "disk", icon: "HardDrive", text: formatPercent(percent), percent, severity: percentSeverity(percent) });
+    metrics.push({ key: "disk", icon: "HardDrive", text: formatPercent(percent), severity: percentSeverity(percent) });
   }
   metrics.push({ key: "rtt", icon: "Wifi", text: formatRtt(rttMs), severity: rttSeverity(rttMs) });
   return metrics;
 }
 
-function lineWidth(metrics: readonly Metric[], slots: SlotWidths, meteredKeys: ReadonlySet<MetricKey>): number {
+function slotWidthOf(metric: Metric, slots: SlotWidths, metered: boolean): number {
+  if (metric.key === "rtt") return slots.rtt;
+  if (metric.key === "disk") return slots.disk;
+  return metered ? slots.pct : slots.disk;
+}
+
+function lineWidth(metrics: readonly Metric[], slots: SlotWidths, meters: boolean): number {
   let width = Math.max(metrics.length - 1, 0) * METRIC_GAP;
   for (const metric of metrics) {
-    const slot = metric.key === "rtt" ? slots.rtt : slots.pct;
-    const metered = metric.percent !== undefined && meteredKeys.has(metric.key);
-    width += ICON_SIZE + VALUE_GAP + slot + (metered ? ICON_GAP + MIN_METER_WIDTH : 0);
+    const metered = meters && metric.percent !== undefined;
+    const slot = slotWidthOf(metric, slots, metered);
+    width += ICON_SIZE + slot + (metered ? ICON_GAP + MIN_METER_WIDTH + VALUE_GAP : COMPACT_GAP);
   }
   return width;
 }
@@ -163,13 +167,13 @@ function chooseLayout(available: number | null, metrics: readonly Metric[], slot
   let shown = metrics;
   if (available !== null) {
     for (const drop of [...DROP_ORDER, null]) {
-      for (const meteredKeys of METER_TIERS) {
-        if (lineWidth(shown, slots, meteredKeys) <= available) return { shown, meteredKeys };
+      for (const meters of [true, false]) {
+        if (lineWidth(shown, slots, meters) <= available) return { shown, meters };
       }
       if (drop) shown = shown.filter((m) => m.key !== drop);
     }
   }
-  return { shown, meteredKeys: METER_TIERS[2]! };
+  return { shown, meters: false };
 }
 
 function triggerStyle(palette: UsagePalette) {
@@ -196,7 +200,7 @@ function layoutWidth(event: LayoutChangeEvent): number {
 
 function MetricLine({ palette, layout, slots }: { palette: UsagePalette; layout: LineLayout; slots: SlotWidths }) {
   return layout.shown.map((metric, index) => {
-    const meteredPercent = layout.meteredKeys.has(metric.key) ? metric.percent : undefined;
+    const meteredPercent = layout.meters ? metric.percent : undefined;
     const metered = meteredPercent !== undefined;
     return (
       <View
@@ -229,9 +233,9 @@ function MetricLine({ palette, layout, slots }: { palette: UsagePalette; layout:
             color: severityColor(palette, metric.severity, palette.foreground),
             fontSize: FONT_SIZE,
             fontVariant: ["tabular-nums"],
-            width: metric.key === "rtt" ? slots.rtt : slots.pct,
-            marginLeft: VALUE_GAP,
-            textAlign: "right",
+            ...(metered
+              ? { width: slots.pct, marginLeft: VALUE_GAP, textAlign: "right" as const }
+              : { flexShrink: 0, marginLeft: COMPACT_GAP }),
           }}
         >
           {metric.text}
@@ -258,9 +262,11 @@ export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) 
   const { data, isError } = useHostMonitorStats();
   const [available, setAvailable] = useState<number | null>(null);
   const [pctSlot, setPctSlot] = useState<number | null>(null);
+  const [diskSlot, setDiskSlot] = useState<number | null>(null);
   const [rttSlot, setRttSlot] = useState<number | null>(null);
   const onAvailable = useCallback((e: LayoutChangeEvent) => setAvailable(layoutWidth(e)), []);
   const onPctTemplate = useCallback((e: LayoutChangeEvent) => setPctSlot(Math.ceil(layoutWidth(e))), []);
+  const onDiskTemplate = useCallback((e: LayoutChangeEvent) => setDiskSlot(Math.ceil(layoutWidth(e))), []);
   const onRttTemplate = useCallback((e: LayoutChangeEvent) => setRttSlot(Math.ceil(layoutWidth(e))), []);
 
   if (isError) {
@@ -287,6 +293,7 @@ export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) 
   const metrics = metricsOf(data.stats, data.rttMs);
   const slots: SlotWidths = {
     pct: pctSlot ?? ESTIMATED_PCT_SLOT,
+    disk: diskSlot ?? ESTIMATED_DISK_SLOT,
     rtt: rttSlot ?? ESTIMATED_RTT_SLOT,
   };
   const layout = chooseLayout(available, metrics, slots);
@@ -312,6 +319,9 @@ export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) 
       >
         <Text onLayout={onPctTemplate} style={TEMPLATE_STYLE}>
           {PCT_TEMPLATE}
+        </Text>
+        <Text onLayout={onDiskTemplate} style={TEMPLATE_STYLE}>
+          {DISK_TEMPLATE}
         </Text>
         <Text onLayout={onRttTemplate} style={TEMPLATE_STYLE}>
           {RTT_TEMPLATE}
