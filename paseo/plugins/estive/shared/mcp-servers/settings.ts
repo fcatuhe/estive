@@ -5,7 +5,7 @@ export const DEFAULT_CIMD_CLIENT_ID = "https://fcatuhe.github.io/estive/oauth/cl
 export const DEFAULT_CIMD_REDIRECT_URI = "https://fcatuhe.github.io/estive/oauth/callback.html";
 export const DEFAULT_LOOPBACK_REDIRECT_URI = "http://127.0.0.1:47891/oauth/callback";
 export const DEFAULT_OAUTH_CLIENT_NAME = "Estive MCP Client";
-export const DEFAULT_MCP_PROVIDERS = ["antigravity", "claude", "codex", "opencode", "copilot"] as const;
+export const DEFAULT_MCP_PROVIDERS = ["antigravity", "claude", "codex", "pi"] as const;
 
 const secretServiceMatcherSchema = z.record(z.string().min(1), z.string()).refine((entry) => Object.keys(entry).length > 0, {
   message: "secretService matcher must specify at least one attribute",
@@ -90,11 +90,11 @@ const serverMapSchema = z.record(z.string().min(1), mcpServerEntrySchema).superR
         message: 'Server name "paseo" is reserved by Paseo.',
       });
     }
-    if (/\s/.test(name)) {
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) {
       ctx.addIssue({
         code: "custom",
         path: [name],
-        message: `Server name "${name}" must not contain whitespace.`,
+        message: `Server name "${name}" may only contain letters, digits, "_", and "-".`,
       });
     }
   }
