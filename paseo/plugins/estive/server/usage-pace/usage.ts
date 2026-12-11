@@ -3,7 +3,7 @@ import { promisify } from "node:util";
 import type { RpcInput, RpcOutput } from "@getpaseo/plugin";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import { type listUsage, type readReport, type UsageEntry, usageEntries, usageEntry } from "../../shared/usage-pace/usage.ts";
-import { type LocalDaemonConnection, connectLocalPaseo } from "../telegram-bridge/local-paseo.ts";
+import { type LocalDaemonConnection, connectLocalPaseo } from "../local-paseo.ts";
 import { CliError, cliHostArgs, inspectArgs, parseCliError, remoteCliError } from "./host-target.ts";
 
 const run = promisify(execFile);

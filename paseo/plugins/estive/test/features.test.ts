@@ -8,12 +8,13 @@ import {
   estiveFeaturesSchema,
 } from "../shared/features.ts";
 
-test("General features default to enabled while Workstation and VPS opt-in features default to disabled", () => {
+test("General defaults match expectations while opt-in features default to disabled", () => {
   assert.deepEqual(estiveFeaturesSchema.parse({}), {
     omarchyTheme: false,
     tokenRate: true,
     usagePace: true,
     agentChime: true,
+    modelFallback: false,
     pageScroll: false,
     hostMonitor: false,
     agentSandbox: false,
@@ -64,7 +65,7 @@ test("every Estive feature belongs to one of the General, Workstation, or VPS se
       ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => item.key),
     ]),
     [
-      ["general", ["tokenRate", "usagePace", "agentChime"]],
+      ["general", ["tokenRate", "usagePace", "agentChime", "modelFallback"]],
       ["workstation", ["pageScroll", "omarchyTheme"]],
       ["vps", ["hostMonitor", "agentSandbox", "telegramBridge"]],
     ],

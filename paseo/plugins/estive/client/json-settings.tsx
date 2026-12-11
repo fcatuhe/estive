@@ -10,6 +10,7 @@ export interface JsonSettingsScreenProps<Schema extends ZodType> {
   schema: Schema;
   statusSectionTitle: string;
   statusContent: ReactNode;
+  statusActions?: ReactNode;
   warningMessage?: string | null;
   jsonHint: string;
   onSaved?: () => void;
@@ -21,6 +22,7 @@ export function JsonSettingsScreen<Schema extends ZodType>({
   schema,
   statusSectionTitle,
   statusContent,
+  statusActions,
   warningMessage,
   jsonHint,
   onSaved,
@@ -96,6 +98,7 @@ export function JsonSettingsScreen<Schema extends ZodType>({
       <SettingsSection title={statusSectionTitle}>
         <SettingsCard>
           <View style={{ padding: 14, gap: 6 }}>{statusContent}</View>
+          {statusActions}
         </SettingsCard>
       </SettingsSection>
 

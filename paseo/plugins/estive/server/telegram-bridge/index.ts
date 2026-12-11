@@ -8,7 +8,7 @@ import {
   telegramStatusRpc,
 } from "../../shared/telegram-bridge/settings.ts";
 import { TelegramBridgeManager } from "./bridge.ts";
-import { type LocalDaemonConnection, connectLocalPaseo } from "./local-paseo.ts";
+import { type LocalDaemonConnection, connectLocalPaseo } from "../local-paseo.ts";
 
 export interface TelegramBridgeServerHandle {
   start: () => () => void;
@@ -49,7 +49,7 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
   const ensureLocalConnection = async (): Promise<LocalDaemonConnection> => {
     if (localConn) return localConn;
     if (!connectingLocal) {
-      connectingLocal = connectLocalPaseo().then((conn) => {
+      connectingLocal = connectLocalPaseo({ clientId: "paseo-plugin-estive-telegram" }).then((conn) => {
         if (!featureEnabled) {
           void conn.close().catch(() => {});
           throw new Error("telegram-bridge disabled while connecting");

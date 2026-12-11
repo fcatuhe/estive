@@ -6,6 +6,7 @@ export const estiveFeaturesSchema = z.object({
   tokenRate: z.boolean().default(true),
   usagePace: z.boolean().default(true),
   agentChime: z.boolean().default(true),
+  modelFallback: z.boolean().default(false),
   pageScroll: z.boolean().default(false),
   hostMonitor: z.boolean().default(false),
   agentSandbox: z.boolean().default(false),
@@ -64,6 +65,12 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "general",
     label: "Agent chime",
     hint: "Short chimes when a foreground agent on this host finishes a turn or requests permission",
+  },
+  {
+    key: "modelFallback",
+    group: "general",
+    label: "Model fallback",
+    hint: "Automatically switch model or provider in-session on quota or capacity failures and preempt exhausted targets on new agents (configured under Settings → Fallback)",
   },
   {
     key: "pageScroll",

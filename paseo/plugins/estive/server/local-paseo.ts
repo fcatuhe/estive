@@ -12,7 +12,7 @@ export interface LocalDaemonConnection {
   close(): Promise<void>;
 }
 
-function readLocalListenTarget(paseoHome: string): string {
+export function readLocalListenTarget(paseoHome: string): string {
   const configPath = join(paseoHome, "config.json");
   if (existsSync(configPath)) {
     try {
@@ -26,7 +26,7 @@ function readLocalListenTarget(paseoHome: string): string {
   return "127.0.0.1:6767";
 }
 
-function readLocalCredential(paseoHome: string): string | undefined {
+export function readLocalCredential(paseoHome: string): string | undefined {
   const credPath = join(paseoHome, "local-credential");
   if (!existsSync(credPath)) return undefined;
   try {
@@ -37,12 +37,17 @@ function readLocalCredential(paseoHome: string): string | undefined {
   }
 }
 
-export async function connectLocalPaseo(
-  paseoHome: string = process.env.PASEO_HOME ?? join(homedir(), ".paseo"),
-): Promise<LocalDaemonConnection> {
+export interface ConnectLocalPaseoOptions {
+  paseoHome?: string;
+  clientId?: string;
+}
+
+export async function connectLocalPaseo(paseoHomeOrOptions: string | ConnectLocalPaseoOptions = {}): Promise<LocalDaemonConnection> {
+  const opts: ConnectLocalPaseoOptions = typeof paseoHomeOrOptions === "string" ? { paseoHome: paseoHomeOrOptions } : paseoHomeOrOptions;
+  const paseoHome = opts.paseoHome ?? process.env.PASEO_HOME ?? join(homedir(), ".paseo");
   const target = readLocalListenTarget(paseoHome);
   const daemonClient = createHostClient(target, {
-    clientId: "paseo-plugin-estive-telegram",
+    clientId: opts.clientId ?? "paseo-plugin-estive",
     localCredential: () => readLocalCredential(paseoHome),
   });
   await daemonClient.connect();
