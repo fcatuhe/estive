@@ -6,6 +6,7 @@ import type { UsageDisplayAs, UsageSummaryLines } from "../../shared/usage-pace/
 import type { UsageEntry } from "../../shared/usage-pace/usage.ts";
 import { UsageSourceIcon } from "./chrome.tsx";
 import { useUsageDisplay } from "./display.ts";
+import { formatPct } from "./format.ts";
 import { useSidebarUsageHost } from "./hosts.ts";
 import { UsageMeter } from "./meter.tsx";
 import {
@@ -28,6 +29,9 @@ import { UsageModal } from "./usage-modal.tsx";
 const SUMMARY_LINE_HEIGHT = 16;
 const SUMMARY_ROW_GAP = 4;
 const SOURCE_ICON_SIZE = 14;
+const SUFFIX_GAP = 3;
+/** Reference width for two-digit percentages so 1-digit and 2-digit rows keep aligned bars. */
+const PCT_TEMPLATE = formatPct(99);
 /** The plain Usage row's height, so switching between it and one summary line does not jump. */
 const MIN_TRIGGER_HEIGHT = 28;
 const NO_SOURCES: readonly PinnedUsageSource[] = [];
@@ -130,6 +134,11 @@ function UsageSummaryButton({
   }, [complete, rememberLines, shown]);
   const lines = usageSummaryRowLines({ shown, reserved: reservedLines, complete });
   const hasValues = shown > 0;
+  const [pctSlot, setPctSlot] = useState<number | null>(null);
+  const handlePctTemplateLayout = useCallback((event: LayoutChangeEvent) => {
+    const width = Math.ceil(layoutWidth(event));
+    if (width > 0) setPctSlot(width);
+  }, []);
 
   const triggerStyle = ({ hovered }: PressableStateCallbackType & { hovered?: boolean }) => [
     styles.trigger,
@@ -148,12 +157,23 @@ function UsageSummaryButton({
       {hasValues ? (
         <View style={styles.rows}>
           {sources.map((source) => (
-            <PinnedUsageRow key={source.key} source={source} displayAs={displayAs} />
+            <PinnedUsageRow key={source.key} source={source} displayAs={displayAs} pctSlot={pctSlot} />
           ))}
         </View>
       ) : (
         <UsageSummarySkeleton lines={lines} />
       )}
+      <View
+        style={styles.measure}
+        pointerEvents="none"
+        accessibilityElementsHidden
+        importantForAccessibility="no-hide-descendants"
+        aria-hidden
+      >
+        <Text style={styles.pctTemplate} onLayout={handlePctTemplateLayout}>
+          {PCT_TEMPLATE}
+        </Text>
+      </View>
     </Pressable>
   );
 }
@@ -162,26 +182,41 @@ function UsageSummaryButton({
  * One account's line. Off-screen copies measure its full labels, bare period shorthands, and
  * values alone; the richest layout that fits is shown, under a skeleton until measured.
  */
-function PinnedUsageRow({ source, displayAs }: { source: PinnedUsageSource; displayAs: UsageDisplayAs }) {
-  const measureKey = pinnedUsageMeasureKey([source]);
+function PinnedUsageRow({
+  source,
+  displayAs,
+  pctSlot,
+}: {
+  source: PinnedUsageSource;
+  displayAs: UsageDisplayAs;
+  pctSlot: number | null;
+}) {
+  const baseMeasureKey = pinnedUsageMeasureKey([source]);
+  const measureKey = pctSlot === null ? null : `${baseMeasureKey}\u0002${pctSlot}`;
   const [available, setAvailable] = useState<number | null>(null);
   const [labelsWidth, setLabelsWidth] = useState<MeasuredWidth | null>(null);
   const [compactWidth, setCompactWidth] = useState<MeasuredWidth | null>(null);
   const [valuesWidth, setValuesWidth] = useState<MeasuredWidth | null>(null);
   const handleAvailableLayout = useCallback((event: LayoutChangeEvent) => setAvailable(layoutWidth(event)), []);
   const handleLabelsLayout = useCallback(
-    (event: LayoutChangeEvent) => setLabelsWidth({ key: measureKey, width: layoutWidth(event) }),
+    (event: LayoutChangeEvent) => {
+      if (measureKey !== null) setLabelsWidth({ key: measureKey, width: layoutWidth(event) });
+    },
     [measureKey],
   );
   const handleCompactLayout = useCallback(
-    (event: LayoutChangeEvent) => setCompactWidth({ key: measureKey, width: layoutWidth(event) }),
+    (event: LayoutChangeEvent) => {
+      if (measureKey !== null) setCompactWidth({ key: measureKey, width: layoutWidth(event) });
+    },
     [measureKey],
   );
   const handleValuesLayout = useCallback(
-    (event: LayoutChangeEvent) => setValuesWidth({ key: measureKey, width: layoutWidth(event) }),
+    (event: LayoutChangeEvent) => {
+      if (measureKey !== null) setValuesWidth({ key: measureKey, width: layoutWidth(event) });
+    },
     [measureKey],
   );
-  const current = (width: MeasuredWidth | null) => (width?.key === measureKey ? width.width : null);
+  const current = (width: MeasuredWidth | null) => (measureKey !== null && width?.key === measureKey ? width.width : null);
   const layout = choosePinnedUsageLayout({
     available,
     labelsWidth: current(labelsWidth),
@@ -193,31 +228,33 @@ function PinnedUsageRow({ source, displayAs }: { source: PinnedUsageSource; disp
   return (
     <View style={styles.row}>
       <View style={[styles.line, layout ? null : styles.unmeasured]} onLayout={handleAvailableLayout}>
-        <PinnedUsageLine source={source} layout={layout ?? "labels"} displayAs={displayAs} />
+        <PinnedUsageLine source={source} layout={layout ?? "labels"} displayAs={displayAs} pctSlot={pctSlot} />
       </View>
       {layout ? null : (
         <View style={styles.rowSkeleton} pointerEvents="none" aria-hidden>
           <UsageSummarySkeletonLine />
         </View>
       )}
-      <View
-        key={measureKey}
-        style={styles.measure}
-        pointerEvents="none"
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        aria-hidden
-      >
-        <View style={styles.measured} onLayout={handleLabelsLayout}>
-          <PinnedUsageLine source={source} layout="labels" displayAs={displayAs} />
+      {measureKey === null ? null : (
+        <View
+          key={measureKey}
+          style={styles.measure}
+          pointerEvents="none"
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          aria-hidden
+        >
+          <View style={styles.measured} onLayout={handleLabelsLayout}>
+            <PinnedUsageLine source={source} layout="labels" displayAs={displayAs} pctSlot={pctSlot} />
+          </View>
+          <View style={styles.measured} onLayout={handleCompactLayout}>
+            <PinnedUsageLine source={source} layout="compact" displayAs={displayAs} pctSlot={pctSlot} />
+          </View>
+          <View style={styles.measured} onLayout={handleValuesLayout}>
+            <PinnedUsageLine source={source} layout="values" displayAs={displayAs} pctSlot={pctSlot} />
+          </View>
         </View>
-        <View style={styles.measured} onLayout={handleCompactLayout}>
-          <PinnedUsageLine source={source} layout="compact" displayAs={displayAs} />
-        </View>
-        <View style={styles.measured} onLayout={handleValuesLayout}>
-          <PinnedUsageLine source={source} layout="values" displayAs={displayAs} />
-        </View>
-      </View>
+      )}
     </View>
   );
 }
@@ -255,12 +292,15 @@ function PinnedUsageLine({
   source,
   layout,
   displayAs,
+  pctSlot,
 }: {
   source: PinnedUsageSource;
   layout: PinnedUsageLayout;
   displayAs: UsageDisplayAs;
+  pctSlot: number | null;
 }) {
   const { colors } = useSurface();
+  const pctSlotStyle = pctSlot === null ? null : { minWidth: pctSlot, textAlign: "right" as const };
   return (
     <>
       <View style={styles.source}>
@@ -278,10 +318,26 @@ function PinnedUsageLine({
                 <UsageMeter percent={meter.percent} tone={meter.tone} pace={meter.pace} displayAs={displayAs} quiet />
               </View>
             ) : null}
-            <Text style={[styles.value, { color: colors.foreground }, meter ? null : leadStyle]} numberOfLines={1}>
-              {value.valueText}
-              {suffix === "" ? null : <Text style={{ color: colors.foregroundMuted }}>{` ${suffix}`}</Text>}
-            </Text>
+            {value.meter ? (
+              <>
+                <Text
+                  style={[styles.value, { color: colors.foreground }, meter ? null : leadStyle, pctSlotStyle]}
+                  numberOfLines={1}
+                >
+                  {value.valueText}
+                </Text>
+                {suffix === "" ? null : (
+                  <Text style={[styles.value, styles.suffix, { color: colors.foregroundMuted }]} numberOfLines={1}>
+                    {suffix}
+                  </Text>
+                )}
+              </>
+            ) : (
+              <Text style={[styles.value, { color: colors.foreground }, leadStyle]} numberOfLines={1}>
+                {value.valueText}
+                {suffix === "" ? null : <Text style={{ color: colors.foregroundMuted }}>{` ${suffix}`}</Text>}
+              </Text>
+            )}
           </Fragment>
         );
       })}
@@ -309,9 +365,16 @@ const styles = {
   skeletonValue: { width: 24, height: 10, borderRadius: 4 },
   measure: { position: "absolute" as const, top: 0, left: 0, width: 10_000, opacity: 0 },
   measured: { alignSelf: "flex-start" as const, flexDirection: "row" as const, alignItems: "center" as const },
+  pctTemplate: {
+    alignSelf: "flex-start" as const,
+    fontSize: 12,
+    lineHeight: SUMMARY_LINE_HEIGHT,
+    fontVariant: ["tabular-nums" as const],
+  },
   source: { flexDirection: "row" as const, alignItems: "center" as const, gap: 4 },
   iconGap: { marginLeft: 6 },
   valueGap: { marginLeft: 8 },
+  suffix: { marginLeft: SUFFIX_GAP },
   meterSlot: { flexGrow: 1, flexShrink: 1, flexBasis: 0, minWidth: MIN_METER_WIDTH, marginRight: METER_GAP },
   value: { flexShrink: 0, fontSize: 12, lineHeight: SUMMARY_LINE_HEIGHT, fontVariant: ["tabular-nums" as const] },
 };
