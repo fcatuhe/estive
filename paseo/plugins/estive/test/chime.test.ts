@@ -259,7 +259,7 @@ test("workspace pin checker deduplicates concurrent lookups without caching sett
   assert.equal(calls, 3);
 });
 
-test("chime settings default to chiming for all workspaces", () => {
-  assert.deepEqual(chimeSettingsSchema.parse({}), { pinnedWorkspacesOnly: false });
-  assert.deepEqual(DEFAULT_CHIME_SETTINGS, { pinnedWorkspacesOnly: false });
+test("chime settings default to pinned workspaces only", () => {
+  assert.deepEqual(chimeSettingsSchema.parse({}), { pinnedWorkspacesOnly: true });
+  assert.deepEqual(DEFAULT_CHIME_SETTINGS, { pinnedWorkspacesOnly: true });
 });

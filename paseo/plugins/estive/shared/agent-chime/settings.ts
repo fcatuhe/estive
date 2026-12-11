@@ -2,7 +2,7 @@ import { defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const chimeSettingsSchema = z.object({
-  pinnedWorkspacesOnly: z.boolean().default(false),
+  pinnedWorkspacesOnly: z.boolean().default(true),
 });
 
 export type ChimeSettings = z.infer<typeof chimeSettingsSchema>;
