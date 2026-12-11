@@ -1,0 +1,9 @@
+{
+  "client_id": "https://fcatuhe.github.io/estive/oauth/client.json",
+  "client_name": "Estive MCP Client",
+  "client_uri": "https://github.com/fcatuhe/estive",
+  "redirect_uris": ["https://fcatuhe.github.io/estive/oauth/callback.html", "http://127.0.0.1:47891/oauth/callback"],
+  "grant_types": ["authorization_code", "refresh_token"],
+  "response_types": ["code"],
+  "token_endpoint_auth_method": "none"
+}

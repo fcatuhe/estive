@@ -17,11 +17,7 @@ import {
 } from "../../shared/agent-airial/settings.ts";
 import { canonicalizePath } from "./airial.ts";
 
-const SYSTEM_CA_CANDIDATES = [
-  "/etc/ssl/certs/ca-certificates.crt",
-  "/etc/pki/tls/certs/ca-bundle.crt",
-  "/etc/ssl/ca-bundle.pem",
-] as const;
+const SYSTEM_CA_CANDIDATES = ["/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt", "/etc/ssl/ca-bundle.pem"] as const;
 
 export interface HttpProxyRuntime {
   port: number;

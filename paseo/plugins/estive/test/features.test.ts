@@ -15,6 +15,7 @@ test("General defaults match expectations while opt-in features default to disab
     usagePace: true,
     agentChime: true,
     modelFallback: false,
+    mcpServers: false,
     pageScroll: false,
     hostMonitor: false,
     agentAirial: false,
@@ -65,7 +66,7 @@ test("every Estive feature belongs to one of the General, Workstation, or VPS se
       ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => item.key),
     ]),
     [
-      ["general", ["tokenRate", "usagePace", "agentChime", "modelFallback"]],
+      ["general", ["tokenRate", "usagePace", "agentChime", "modelFallback", "mcpServers"]],
       ["workstation", ["pageScroll", "omarchyTheme"]],
       ["vps", ["hostMonitor", "agentAirial", "telegramBridge"]],
     ],
