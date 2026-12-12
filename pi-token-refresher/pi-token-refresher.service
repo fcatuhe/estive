@@ -3,5 +3,5 @@ Description=Refresh pi's OAuth logins and MCP tokens before they expire
 
 [Service]
 Type=oneshot
-ExecStart=%h/.local/share/mise/shims/node %h/fcode/estive/pi-token-refresher/refresh.ts
+ExecStart=%h/.local/share/mise/shims/node %h/repos/estive/pi-token-refresher/refresh.ts
 Environment="PATH=%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin"

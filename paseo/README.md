@@ -31,7 +31,7 @@ One ware only covers a bug that an upstream pull request fixes. Remove it once a
 Turn on plugins once, in Settings, Plugins. Then install each plugin from the pi package, so `pi update` brings its new versions:
 
 ```bash
-paseo plugin install ~/fcode/estive/paseo/plugins/estive
+paseo plugin install ~/repos/estive/paseo/plugins/estive
 ```
 
 Paseo runs the plugin from that folder. After pulling updates, run `paseo plugin reload estive` to load the new version.

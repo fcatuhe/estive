@@ -53,14 +53,14 @@ test("a hyphenated branch, or a slash anywhere but a new branch name, passes", (
     "git branch -r | grep origin/",
     "git branch --show-current | tr / -",
     "git switch feat/existing",
-    "herdr worktree create --cwd ~/fcode/app --branch feat-x",
+    "herdr worktree create --cwd ~/repos/app --branch feat-x",
   ]) {
     assert.equal(refusal(command), undefined, command);
   }
 });
 
 test("git worktree add is refused in favour of create_workspace, so Paseo lists and archives the worktree", () => {
-  for (const command of ["git worktree add ../app-x -b feat-x", "git -C ~/fcode/app worktree add /tmp/x main"]) {
+  for (const command of ["git worktree add ../app-x -b feat-x", "git -C ~/repos/app worktree add /tmp/x main"]) {
     assert.match(refusal(command)?.reason ?? "", /create_workspace/, command);
   }
   assert.equal(refusal("git worktree list && git worktree remove ../app-x"), undefined);
