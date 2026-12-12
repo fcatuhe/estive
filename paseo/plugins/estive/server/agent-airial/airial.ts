@@ -177,6 +177,7 @@ export interface BuildWrapOptions {
   secretProxySocketDir?: string | null;
   sshRuntime?: SshRuntimeMount | null;
   httpProxy?: HttpProxyRuntime | null;
+  extraEnv?: Readonly<Record<string, string>>;
   extraLoopbackTcpPorts?: readonly number[];
   hostEnv?: Readonly<Record<string, string | undefined>>;
   hostUid?: number;
@@ -196,6 +197,7 @@ export function buildBwrapWrap({
   secretProxySocketDir = null,
   sshRuntime = null,
   httpProxy = null,
+  extraEnv = {},
   extraLoopbackTcpPorts = [],
   hostEnv = process.env,
   hostUid,
@@ -357,8 +359,9 @@ export function buildBwrapWrap({
     args.push("--setenv", "XDG_RUNTIME_DIR", xdgRuntimeDir);
   }
 
-  // Apply explicit per-rule environment variables before airial-managed proxy overrides.
-  for (const [key, value] of Object.entries(rule.extraEnv)) {
+  // Apply explicit per-rule environment variables (and any direct Bitwarden env vars) before proxy overrides.
+  const mergedExtraEnv: Record<string, string> = { ...extraEnv, ...rule.extraEnv };
+  for (const [key, value] of Object.entries(mergedExtraEnv)) {
     if (key === "PATH") continue;
     args.push("--setenv", key, value);
   }

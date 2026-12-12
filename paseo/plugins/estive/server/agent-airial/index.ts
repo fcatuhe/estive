@@ -3,6 +3,10 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   type ResolvedAirialRule,
   type ResolvedAirialSettings,
+  airialBitwardenCatalogRpc,
+  airialBitwardenLockRpc,
+  airialBitwardenSyncRpc,
+  airialBitwardenUnlockRpc,
   airialSettings,
   airialSettingsSchema,
   airialStatusRpc,
@@ -19,6 +23,7 @@ import {
   resolveAirialRoot,
   resolveAirialRuntimeDir,
 } from "./airial.ts";
+import { BitwardenVaultManager } from "./bitwarden.ts";
 import { HttpAuthProxyManager, type HttpProxyRuntime } from "./http-proxy.ts";
 import { SecretProxyManager } from "./secret-proxy.ts";
 import { SshAgentManager, type SshRuntimeMount } from "./ssh-agent.ts";
@@ -43,6 +48,7 @@ export function registerAgentAirialServer(
   const secretProxies = new SecretProxyManager();
   const sshAgents = new SshAgentManager();
   const httpProxies = new HttpAuthProxyManager();
+  const bitwarden = new BitwardenVaultManager();
   let cachedSettings: ResolvedAirialSettings = resolveAirialSettings(airialSettingsSchema.parse({}));
   let settingsStatus: "loading" | "ready" | "invalid" | "error" = "loading";
   let settingsError: string | null = null;
@@ -121,6 +127,7 @@ export function registerAgentAirialServer(
     if (expectedGen !== generation) return;
     if (state.status === "ready") {
       cachedSettings = resolveAirialSettings(state.values);
+      bitwarden.configure(cachedSettings.bitwarden);
       settingsStatus = "ready";
       settingsError = null;
       if (featureEnabled) {
@@ -187,6 +194,7 @@ export function registerAgentAirialServer(
     secretProxySocketDir: string | null;
     sshRuntime: SshRuntimeMount;
     httpProxy: HttpProxyRuntime | null;
+    bitwardenDirectEnv: Record<string, string>;
   }> => {
     cancelReapTimer(rule.id);
     const realHome = canonicalizePath(homedir());
@@ -197,14 +205,46 @@ export function registerAgentAirialServer(
     const sshMountDir = resolveAirialRuntimeDir(xdgRuntimeDir, airialHome, "ssh");
     const httpCertDir = resolveAirialRuntimeDir(xdgRuntimeDir, airialHome, "certs");
 
+    const bwSecrets = await bitwarden.resolveRuleSecrets(rule.id, rule.bitwarden);
+    const effectiveSsh = [...rule.ssh, ...bwSecrets.sshHosts];
+    const hasHttpTargets = rule.http.length > 0 || bwSecrets.httpTargets.length > 0;
+
     const [secretProxySocketDir, sshRuntime, httpProxy] = await Promise.all([
       rule.secretServiceAllowlist.length > 0 ? secretProxies.ensureProxy(rule.id, rule.secretServiceAllowlist) : Promise.resolve(null),
-      sshAgents.ensureMount(rule.id, rule.ssh, airialHome, sshMountDir),
-      !rule.unshareNet && rule.http.length > 0 ? httpProxies.ensureProxy(rule.id, rule.http, httpCertDir) : Promise.resolve(null),
+      sshAgents.ensureMount(rule.id, effectiveSsh, airialHome, sshMountDir),
+      !rule.unshareNet && hasHttpTargets
+        ? httpProxies.ensureProxy(rule.id, rule.http, httpCertDir, bwSecrets.httpTargets, bwSecrets.placeholderEnvVars)
+        : Promise.resolve(null),
     ]);
 
-    return { secretProxySocketDir, sshRuntime, httpProxy };
+    return { secretProxySocketDir, sshRuntime, httpProxy, bitwardenDirectEnv: bwSecrets.directEnvVars };
   };
+
+  const ensureBitwardenConfigLoaded = async () => {
+    await featuresReady;
+    const state = await settingsHandle.read();
+    applySettingsState(state, generation);
+  };
+
+  server.handle(airialBitwardenCatalogRpc, async ({ refresh }) => {
+    await ensureBitwardenConfigLoaded();
+    return bitwarden.getCatalog({ refresh });
+  });
+
+  server.handle(airialBitwardenSyncRpc, async () => {
+    await ensureBitwardenConfigLoaded();
+    return bitwarden.sync();
+  });
+
+  server.handle(airialBitwardenUnlockRpc, async ({ password }) => {
+    await ensureBitwardenConfigLoaded();
+    return bitwarden.unlock(password);
+  });
+
+  server.handle(airialBitwardenLockRpc, async () => {
+    await ensureBitwardenConfigLoaded();
+    return bitwarden.lock();
+  });
 
   server.handle(airialStatusRpc, async () => {
     await featuresReady;
@@ -262,7 +302,7 @@ export function registerAgentAirialServer(
     }
 
     const pastaPath = resolvePastaPath(current, rule);
-    const { secretProxySocketDir, sshRuntime, httpProxy } = await prepareRuleResources(rule, request.cwd);
+    const { secretProxySocketDir, sshRuntime, httpProxy, bitwardenDirectEnv } = await prepareRuleResources(rule, request.cwd);
     const filteredMcpServers = filterAirialMcpServers(request.mcpServers, {
       allowedMcpServers: rule.allowedMcpServers,
       allowPaseoMcp: rule.allowPaseoMcp,
@@ -280,6 +320,7 @@ export function registerAgentAirialServer(
       secretProxySocketDir,
       sshRuntime,
       httpProxy,
+      extraEnv: bitwardenDirectEnv,
       extraLoopbackTcpPorts,
     });
 
@@ -314,7 +355,7 @@ export function registerAgentAirialServer(
     }
 
     const pastaPath = resolvePastaPath(current, rule);
-    const { secretProxySocketDir, sshRuntime, httpProxy } = await prepareRuleResources(rule, request.cwd);
+    const { secretProxySocketDir, sshRuntime, httpProxy, bitwardenDirectEnv } = await prepareRuleResources(rule, request.cwd);
     return {
       ...request,
       wrap: buildBwrapWrap({
@@ -328,6 +369,7 @@ export function registerAgentAirialServer(
         secretProxySocketDir,
         sshRuntime,
         httpProxy,
+        extraEnv: bitwardenDirectEnv,
       }),
     };
   });
@@ -346,7 +388,7 @@ export function registerAgentAirialServer(
     }
 
     const pastaPath = resolvePastaPath(current, rule);
-    const { secretProxySocketDir, sshRuntime, httpProxy } = await prepareRuleResources(rule, request.cwd);
+    const { secretProxySocketDir, sshRuntime, httpProxy, bitwardenDirectEnv } = await prepareRuleResources(rule, request.cwd);
     return {
       ...request,
       wrap: buildBwrapWrap({
@@ -357,6 +399,7 @@ export function registerAgentAirialServer(
         secretProxySocketDir,
         sshRuntime,
         httpProxy,
+        extraEnv: bitwardenDirectEnv,
       }),
     };
   });
@@ -383,6 +426,7 @@ export function registerAgentAirialServer(
         activeAgentsByRule.clear();
         agentRuleById.clear();
         stopAllResources();
+        bitwarden.dispose();
       };
     },
 
@@ -400,6 +444,7 @@ export function registerAgentAirialServer(
       stopTerminalCreate();
       stopCommandRun();
       stopAllResources();
+      bitwarden.dispose();
     },
   };
 }

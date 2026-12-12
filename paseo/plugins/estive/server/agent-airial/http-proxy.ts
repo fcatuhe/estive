@@ -11,7 +11,6 @@ import {
   AIRIAL_PLACEHOLDER_TOKEN,
   type HttpAuthRule,
   type ResolvedAirialRule,
-  type ResolvedHttpTarget,
   type SecretSource,
   resolveHttpAuthRules,
 } from "../../shared/agent-airial/settings.ts";
@@ -29,7 +28,23 @@ export interface HttpProxyRuntime {
   placeholderEnvVars: Record<string, string>;
 }
 
-interface CompiledTarget extends ResolvedHttpTarget {
+export interface PreResolvedHttpTarget {
+  hosts: string[];
+  header: string;
+  prefix: string;
+  authScheme: "header" | "basic";
+  basicUser: string;
+  allowedPathPrefixes: string[];
+  secretValue: string;
+}
+
+interface CompiledTarget {
+  hosts: string[];
+  header: string;
+  prefix: string;
+  authScheme: "header" | "basic";
+  basicUser: string;
+  allowedPathPrefixes: string[];
   secretValue: string;
   hostsSet: Set<string>;
 }
@@ -322,8 +337,16 @@ function applyAuthHeaders(
   return headers;
 }
 
-function computeSignature(ruleId: string, httpRules: readonly HttpAuthRule[]): string {
-  return createHash("sha256").update(JSON.stringify({ ruleId, httpRules })).digest("hex").slice(0, 16);
+function computeSignature(
+  ruleId: string,
+  httpRules: readonly HttpAuthRule[],
+  extraTargets: readonly PreResolvedHttpTarget[] = [],
+  extraPlaceholderEnvVars: Readonly<Record<string, string>> = {},
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify({ ruleId, httpRules, extraTargets, extraPlaceholderEnvVars }))
+    .digest("hex")
+    .slice(0, 16);
 }
 
 export class HttpAuthProxyManager {
@@ -347,12 +370,18 @@ export class HttpAuthProxyManager {
     return this.proxies.size;
   }
 
-  async ensureProxy(ruleId: string, httpRules: readonly HttpAuthRule[], airialCertDir: string): Promise<HttpProxyRuntime> {
-    if (httpRules.length === 0) {
+  async ensureProxy(
+    ruleId: string,
+    httpRules: readonly HttpAuthRule[],
+    airialCertDir: string,
+    extraTargets: readonly PreResolvedHttpTarget[] = [],
+    extraPlaceholderEnvVars: Readonly<Record<string, string>> = {},
+  ): Promise<HttpProxyRuntime> {
+    if (httpRules.length === 0 && extraTargets.length === 0) {
       throw new Error(`agent-airial: ensureProxy called with empty http rules for "${ruleId}"`);
     }
 
-    const signature = computeSignature(ruleId, httpRules);
+    const signature = computeSignature(ruleId, httpRules, extraTargets, extraPlaceholderEnvVars);
     const startKey = `${ruleId}:${signature}`;
 
     const existing = this.proxies.get(ruleId);
@@ -383,7 +412,7 @@ export class HttpAuthProxyManager {
       cancelled: false,
       promise: Promise.resolve(null as unknown as RunningHttpProxy),
     };
-    entry.promise = this.startProxy(ruleId, signature, httpRules, entry).finally(() => {
+    entry.promise = this.startProxy(ruleId, signature, httpRules, extraTargets, extraPlaceholderEnvVars, entry).finally(() => {
       if (this.starting.get(startKey) === entry) {
         this.starting.delete(startKey);
       }
@@ -409,14 +438,31 @@ export class HttpAuthProxyManager {
     ruleId: string,
     signature: string,
     httpRules: readonly HttpAuthRule[],
+    extraTargets: readonly PreResolvedHttpTarget[],
+    extraPlaceholderEnvVars: Readonly<Record<string, string>>,
     entry: PendingHttpProxyStart,
   ): Promise<RunningHttpProxy> {
     const resolved = resolveHttpAuthRules(httpRules);
-    const compiledTargets: CompiledTarget[] = resolved.targets.map((target) => ({
-      ...target,
-      secretValue: resolveSecretSource(target.secret, this.homeDir, this.hostEnv),
-      hostsSet: new Set(target.hosts.map((h) => h.toLowerCase())),
-    }));
+    const compiledTargets: CompiledTarget[] = [
+      ...resolved.targets.map((target) => ({
+        hosts: target.hosts,
+        header: target.header,
+        prefix: target.prefix,
+        authScheme: target.authScheme,
+        basicUser: target.basicUser,
+        allowedPathPrefixes: target.allowedPathPrefixes,
+        secretValue: resolveSecretSource(target.secret, this.homeDir, this.hostEnv),
+        hostsSet: new Set(target.hosts.map((h) => h.toLowerCase())),
+      })),
+      ...extraTargets.map((target) => ({
+        ...target,
+        hostsSet: new Set(target.hosts.map((h) => h.toLowerCase())),
+      })),
+    ];
+    const mergedPlaceholderEnvVars: Record<string, string> = {
+      ...extraPlaceholderEnvVars,
+      ...resolved.placeholderEnvVars,
+    };
 
     const interceptedHosts = new Set<string>();
     for (const target of compiledTargets) {
@@ -626,7 +672,7 @@ export class HttpAuthProxyManager {
         port: addr.port,
         server,
         sockets,
-        placeholderEnvVars: resolved.placeholderEnvVars,
+        placeholderEnvVars: mergedPlaceholderEnvVars,
       };
       this.proxies.set(ruleId, running);
       return running;
@@ -659,22 +705,33 @@ export class HttpAuthProxyManager {
   }
 
   reconcile(rules: readonly ResolvedAirialRule[]): void {
-    const activeSignatures = new Map<string, string>();
+    const activeRuleIds = new Set<string>();
+    const staticSignatures = new Map<string, string>();
     for (const rule of rules) {
-      if (rule.enabled && rule.http.length > 0) {
-        activeSignatures.set(rule.id, computeSignature(rule.id, rule.http));
+      if (!rule.enabled || rule.unshareNet) continue;
+      const hasBitwarden = rule.bitwarden.folderIds.length > 0 || rule.bitwarden.itemIds.length > 0;
+      if (rule.http.length > 0 || hasBitwarden) {
+        activeRuleIds.add(rule.id);
+        if (!hasBitwarden) {
+          staticSignatures.set(rule.id, computeSignature(rule.id, rule.http));
+        }
       }
     }
 
     for (const [key, pending] of this.starting.entries()) {
-      if (activeSignatures.get(pending.ruleId) !== pending.signature) {
+      if (!activeRuleIds.has(pending.ruleId)) {
         pending.cancelled = true;
         this.starting.delete(key);
       }
     }
 
     for (const [ruleId, running] of [...this.proxies.entries()]) {
-      if (activeSignatures.get(ruleId) !== running.signature) {
+      if (!activeRuleIds.has(ruleId)) {
+        this.stopRule(ruleId);
+        continue;
+      }
+      const staticSig = staticSignatures.get(ruleId);
+      if (staticSig !== undefined && staticSig !== running.signature) {
         this.stopRule(ruleId);
       }
     }
