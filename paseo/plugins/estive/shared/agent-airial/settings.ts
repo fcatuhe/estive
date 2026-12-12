@@ -74,7 +74,16 @@ export const airialBitwardenConfigSchema = z.object({
   passwordCommand: bitwardenPasswordCommandSchema.optional(),
 });
 
+export const airialBitwardenSshKeySchema = z.object({
+  itemId: z.string().min(1),
+  host: z.string().min(1).optional(),
+  hostName: z.string().min(1).optional(),
+  user: z.string().min(1).optional(),
+  port: z.number().int().min(1).max(65535).optional(),
+});
+
 export const airialBitwardenSelectionSchema = z.object({
+  sshKeys: z.array(airialBitwardenSshKeySchema).optional(),
   folderIds: z.array(z.string().min(1)).optional(),
   itemIds: z.array(z.string().min(1)).optional(),
 });
@@ -108,6 +117,7 @@ export const airialSettingsSchema = z.object({
 });
 
 export type AirialBitwardenConfig = z.infer<typeof airialBitwardenConfigSchema>;
+export type AirialBitwardenSshKey = z.infer<typeof airialBitwardenSshKeySchema>;
 export type AirialBitwardenSelection = z.infer<typeof airialBitwardenSelectionSchema>;
 
 export type BindMountInput = z.infer<typeof bindMountSchema>;
@@ -156,7 +166,16 @@ export interface ResolvedHttpAuth {
   placeholderEnvVars: Record<string, string>;
 }
 
+export interface ResolvedAirialBitwardenSshKey {
+  itemId: string;
+  host?: string;
+  hostName?: string;
+  user?: string;
+  port?: number;
+}
+
 export interface ResolvedAirialBitwardenSelection {
+  sshKeys: ResolvedAirialBitwardenSshKey[];
   folderIds: string[];
   itemIds: string[];
 }
@@ -273,6 +292,23 @@ export function resolveAirialRule(rule: AirialRule): ResolvedAirialRule {
     },
     providerAuthBinds: (rule.providerAuthBinds ?? []).map(resolveBindMount),
     bitwarden: {
+      sshKeys: (() => {
+        const seen = new Set<string>();
+        const out: ResolvedAirialBitwardenSshKey[] = [];
+        for (const entry of rule.bitwarden?.sshKeys ?? []) {
+          const itemId = entry.itemId.trim();
+          if (!itemId || seen.has(itemId)) continue;
+          seen.add(itemId);
+          out.push({
+            itemId,
+            ...(entry.host?.trim() ? { host: entry.host.trim() } : {}),
+            ...(entry.hostName?.trim() ? { hostName: entry.hostName.trim() } : {}),
+            ...(entry.user?.trim() ? { user: entry.user.trim() } : {}),
+            ...(entry.port ? { port: entry.port } : {}),
+          });
+        }
+        return out;
+      })(),
       folderIds: [...new Set((rule.bitwarden?.folderIds ?? []).map((id) => id.trim()).filter(Boolean))],
       itemIds: [...new Set((rule.bitwarden?.itemIds ?? []).map((id) => id.trim()).filter(Boolean))],
     },
@@ -355,6 +391,10 @@ export const bitwardenCatalogItemSchema = z.object({
   mode: z.enum(["ssh", "github", "http", "env", "unmapped"]),
   blind: z.boolean(),
   summary: z.string(),
+  sshHost: z.string().optional(),
+  sshHostName: z.string().optional(),
+  sshUser: z.string().optional(),
+  sshPort: z.number().int().optional(),
 });
 
 export const bitwardenCatalogOutputSchema = z.object({

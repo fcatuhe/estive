@@ -157,21 +157,38 @@ describe("agent-airial Bitwarden integration", () => {
     ];
 
     // Huttix selects folder f-huttix + individual shared-api (plus duplicate huttix-gh):
-    // must get huttix-gh (once), huttix-ssh, shared-api, and NEVER azade-only.
-    const huttix = resolveAirialBitwardenSecrets(
-      { folderIds: ["f-huttix"], itemIds: ["huttix-gh", "shared-api"] },
+    // folder selection must include non-SSH secrets (huttix-gh once, shared-api), NEVER azade-only,
+    // and must NOT implicitly include SSH keys (huttix-ssh) unless explicitly selected in sshKeys.
+    const huttixNoSsh = resolveAirialBitwardenSecrets(
+      { sshKeys: [], folderIds: ["f-huttix"], itemIds: ["huttix-gh", "shared-api"] },
       items,
     );
-    assert.deepEqual(huttix.matchedItemIds, ["huttix-gh", "huttix-ssh", "shared-api"]);
-    assert.equal(huttix.sshHosts.length, 1);
-    assert.equal(huttix.httpTargets.length, 3); // 2 GitHub + 1 Weather
+    assert.deepEqual(huttixNoSsh.matchedItemIds, ["huttix-gh", "shared-api"]);
+    assert.equal(huttixNoSsh.sshHosts.length, 0);
+    assert.equal(huttixNoSsh.httpTargets.length, 3); // 2 GitHub + 1 Weather
     assert.equal(
-      huttix.httpTargets.some((t) => t.secretValue === "sk-azade"),
+      huttixNoSsh.httpTargets.some((t) => t.secretValue === "sk-azade"),
       false,
     );
 
+    // Explicitly selecting huttix-ssh via sshKeys applies Airial-level host/hostName/user/port overrides.
+    const huttixWithSsh = resolveAirialBitwardenSecrets(
+      {
+        sshKeys: [{ itemId: "huttix-ssh", host: "vps-alibi", hostName: "141.94.246.168", user: "debian", port: 2222 }],
+        folderIds: ["f-huttix"],
+        itemIds: ["shared-api"],
+      },
+      items,
+    );
+    assert.deepEqual(huttixWithSsh.matchedItemIds, ["huttix-ssh", "huttix-gh", "shared-api"]);
+    assert.equal(huttixWithSsh.sshHosts.length, 1);
+    assert.equal(huttixWithSsh.sshHosts[0]?.host, "vps-alibi");
+    assert.equal(huttixWithSsh.sshHosts[0]?.hostName, "141.94.246.168");
+    assert.equal(huttixWithSsh.sshHosts[0]?.user, "debian");
+    assert.equal(huttixWithSsh.sshHosts[0]?.port, 2222);
+
     // Empty selection resolves nothing.
-    const empty = resolveAirialBitwardenSecrets({ folderIds: [], itemIds: [] }, items);
+    const empty = resolveAirialBitwardenSecrets({ sshKeys: [], folderIds: [], itemIds: [] }, items);
     assert.deepEqual(empty.matchedItemIds, []);
   });
 
@@ -219,11 +236,15 @@ describe("agent-airial Bitwarden integration", () => {
     assert.equal(locked.unlocked, false);
     assert.equal(locked.sessionSource, "none");
     await assert.rejects(
-      () => manager.resolveRuleSecrets("airial-huttix", { folderIds: ["f-huttix"], itemIds: [] }),
+      () => manager.resolveRuleSecrets("airial-huttix", { sshKeys: [], folderIds: ["f-huttix"], itemIds: [] }),
+      /Bitwarden is locked/,
+    );
+    await assert.rejects(
+      () => manager.resolveRuleSecrets("airial-huttix", { sshKeys: [{ itemId: "item-ssh" }], folderIds: [], itemIds: [] }),
       /Bitwarden is locked/,
     );
     // Rule with no Bitwarden selection does not require unlock.
-    const noBw = await manager.resolveRuleSecrets("airial-plain", { folderIds: [], itemIds: [] });
+    const noBw = await manager.resolveRuleSecrets("airial-plain", { sshKeys: [], folderIds: [], itemIds: [] });
     assert.deepEqual(noBw.matchedItemIds, []);
 
     // Unlock in memory via stdin (never passed on argv).
@@ -242,7 +263,7 @@ describe("agent-airial Bitwarden integration", () => {
     assert.equal(serialized.includes("ram-session-token-123"), false);
 
     // Resolving rule secrets succeeds using cached vault.
-    const resolved = await manager.resolveRuleSecrets("airial-huttix", { folderIds: ["f-huttix"], itemIds: [] });
+    const resolved = await manager.resolveRuleSecrets("airial-huttix", { sshKeys: [], folderIds: ["f-huttix"], itemIds: [] });
     assert.equal(resolved.httpTargets[0]?.secretValue, "SUPER_SECRET_PASSWORD_DO_NOT_LEAK");
 
     // Sync runs `bw sync` and reloads.
@@ -262,13 +283,21 @@ describe("agent-airial Bitwarden integration", () => {
           {
             id: "airial-huttix",
             match: { cwdPrefixes: ["~/airial/huttix"] },
-            bitwarden: { folderIds: ["f-huttix", "f-huttix"], itemIds: ["item-1"] },
+            bitwarden: {
+              sshKeys: [{ itemId: "item-ssh", host: "github.com", user: "git" }, { itemId: "item-ssh" }],
+              folderIds: ["f-huttix", "f-huttix"],
+              itemIds: ["item-1"],
+            },
           },
         ],
       }),
     );
     assert.equal(parsed.bitwarden.bwPath, "/usr/local/bin/bw");
-    assert.deepEqual(parsed.rules[0].bitwarden, { folderIds: ["f-huttix"], itemIds: ["item-1"] });
+    assert.deepEqual(parsed.rules[0].bitwarden, {
+      sshKeys: [{ itemId: "item-ssh", host: "github.com", user: "git" }],
+      folderIds: ["f-huttix"],
+      itemIds: ["item-1"],
+    });
   });
 
   it("loads an in-memory Bitwarden SSH key into an isolated ssh-agent via stdin without writing the private key to disk", {
@@ -410,7 +439,7 @@ describe("agent-airial Bitwarden integration", () => {
       passwordCommand: ["security", "find-generic-password", "-w", "-s", "bw-master"],
     });
 
-    const resolved = await mgrFromConfig.resolveRuleSecrets("airial-azade", { folderIds: ["f-azade"], itemIds: [] });
+    const resolved = await mgrFromConfig.resolveRuleSecrets("airial-azade", { sshKeys: [], folderIds: ["f-azade"], itemIds: [] });
     assert.deepEqual(argvSeen, [["security", "find-generic-password", "-w", "-s", "bw-master"]]);
     assert.equal(resolved.httpTargets[0]?.secretValue, "pat_secret_value");
   });

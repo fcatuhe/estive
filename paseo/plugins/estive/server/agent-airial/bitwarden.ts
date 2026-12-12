@@ -314,6 +314,7 @@ export function resolveAirialBitwardenSecrets(
   selection: ResolvedAirialBitwardenSelection,
   items: readonly BwItem[],
 ): ResolvedAirialBitwardenSecrets {
+  const sshKeyConfigs = selection.sshKeys ?? [];
   const folderSet = new Set(selection.folderIds);
   const itemSet = new Set(selection.itemIds);
   const sshHosts: ResolvedSshHost[] = [];
@@ -322,20 +323,49 @@ export function resolveAirialBitwardenSecrets(
   const directEnvVars: Record<string, string> = {};
   const matchedItemIds: string[] = [];
 
-  if (folderSet.size === 0 && itemSet.size === 0) {
+  if (sshKeyConfigs.length === 0 && folderSet.size === 0 && itemSet.size === 0) {
     return { sshHosts, httpTargets, placeholderEnvVars, directEnvVars, matchedItemIds };
   }
 
+  const itemById = new Map<string, BwItem>();
+  for (const item of items) {
+    if (!itemById.has(item.id)) itemById.set(item.id, item);
+  }
+
   const seen = new Set<string>();
+
+  // 1. Dedicated Bitwarden SSH keys (with optional Airial-level host/hostName/user/port overrides).
+  for (const sshConfig of sshKeyConfigs) {
+    if (seen.has(sshConfig.itemId)) continue;
+    const item = itemById.get(sshConfig.itemId);
+    if (!item) continue;
+    const classified = classifyBitwardenItem(item);
+    if (!classified.sshHost) continue;
+    seen.add(item.id);
+    matchedItemIds.push(item.id);
+    sshHosts.push({
+      ...classified.sshHost,
+      ...(sshConfig.host ? { host: sshConfig.host } : {}),
+      ...(sshConfig.hostName ? { hostName: sshConfig.hostName } : {}),
+      ...(sshConfig.user ? { user: sshConfig.user } : {}),
+      ...(sshConfig.port ? { port: sshConfig.port } : {}),
+    });
+  }
+
+  // 2. Folder and individual Bitwarden secret selections.
+  // Folder selections intentionally exclude SSH keys so SSH access stays explicitly managed in `bitwarden.sshKeys`.
   for (const item of items) {
     if (seen.has(item.id)) continue;
     const inFolder = Boolean(item.folderId && folderSet.has(item.folderId));
     const inItems = itemSet.has(item.id);
     if (!inFolder && !inItems) continue;
+
+    const classified = classifyBitwardenItem(item);
+    if (classified.mode === "ssh" && !inItems) continue;
+
     seen.add(item.id);
     matchedItemIds.push(item.id);
 
-    const classified = classifyBitwardenItem(item);
     if (classified.sshHost) sshHosts.push(classified.sshHost);
     if (classified.httpTargets) httpTargets.push(...classified.httpTargets);
     if (classified.placeholderEnvVars) Object.assign(placeholderEnvVars, classified.placeholderEnvVars);
@@ -655,10 +685,10 @@ export class BitwardenVaultManager {
 
     const items: BitwardenCatalogItem[] = vault.items.map((item) => {
       const folderId = item.folderId ?? null;
-      if (folderId && folderItemCounts.has(folderId)) {
+      const classified = classifyBitwardenItem(item);
+      if (folderId && folderItemCounts.has(folderId) && classified.mode !== "ssh") {
         folderItemCounts.set(folderId, (folderItemCounts.get(folderId) ?? 0) + 1);
       }
-      const classified = classifyBitwardenItem(item);
       return {
         id: item.id,
         name: item.name,
@@ -668,6 +698,10 @@ export class BitwardenVaultManager {
         mode: classified.mode,
         blind: classified.blind,
         summary: classified.summary,
+        ...(classified.sshHost?.host ? { sshHost: classified.sshHost.host } : {}),
+        ...(classified.sshHost?.hostName ? { sshHostName: classified.sshHost.hostName } : {}),
+        ...(classified.sshHost?.user ? { sshUser: classified.sshHost.user } : {}),
+        ...(classified.sshHost?.port ? { sshPort: classified.sshHost.port } : {}),
       };
     });
 
@@ -849,7 +883,7 @@ export class BitwardenVaultManager {
    * Fails closed if the rule selects folders or items while Bitwarden is unavailable or locked.
    */
   async resolveRuleSecrets(ruleId: string, selection: ResolvedAirialBitwardenSelection): Promise<ResolvedAirialBitwardenSecrets> {
-    if (selection.folderIds.length === 0 && selection.itemIds.length === 0) {
+    if ((selection.sshKeys?.length ?? 0) === 0 && selection.folderIds.length === 0 && selection.itemIds.length === 0) {
       return { sshHosts: [], httpTargets: [], placeholderEnvVars: {}, directEnvVars: {}, matchedItemIds: [] };
     }
     const { bwPath, vault } = await this.loadVault(false);

@@ -4,6 +4,7 @@ import { useMutation, useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
+  type AirialBitwardenSshKey,
   type AirialRule,
   type AirialSettings,
   type BindMountInput,
@@ -12,7 +13,6 @@ import {
   type HttpGitHubPreset,
   KNOWN_AIRIAL_PROVIDERS,
   type SecretSource,
-  type SshHostInput,
   airialBitwardenCatalogRpc,
   airialBitwardenLockRpc,
   airialBitwardenSyncRpc,
@@ -99,10 +99,25 @@ function cleanRuleForSave(rule: AirialRule): AirialRule {
   if (rule.label?.trim()) out.label = rule.label.trim();
   if (rule.enabled === false) out.enabled = false;
   if (rule.providerAuthBinds && rule.providerAuthBinds.length > 0) out.providerAuthBinds = rule.providerAuthBinds;
+  const bwSshKeys: AirialBitwardenSshKey[] = [];
+  const seenSshIds = new Set<string>();
+  for (const entry of rule.bitwarden?.sshKeys ?? []) {
+    const itemId = entry.itemId.trim();
+    if (!itemId || seenSshIds.has(itemId)) continue;
+    seenSshIds.add(itemId);
+    bwSshKeys.push({
+      itemId,
+      ...(entry.host?.trim() ? { host: entry.host.trim() } : {}),
+      ...(entry.hostName?.trim() ? { hostName: entry.hostName.trim() } : {}),
+      ...(entry.user?.trim() ? { user: entry.user.trim() } : {}),
+      ...(entry.port ? { port: entry.port } : {}),
+    });
+  }
   const bwFolders = [...new Set((rule.bitwarden?.folderIds ?? []).map((id) => id.trim()).filter(Boolean))];
   const bwItems = [...new Set((rule.bitwarden?.itemIds ?? []).map((id) => id.trim()).filter(Boolean))];
-  if (bwFolders.length > 0 || bwItems.length > 0) {
+  if (bwSshKeys.length > 0 || bwFolders.length > 0 || bwItems.length > 0) {
     out.bitwarden = {
+      ...(bwSshKeys.length > 0 ? { sshKeys: bwSshKeys } : {}),
       ...(bwFolders.length > 0 ? { folderIds: bwFolders } : {}),
       ...(bwItems.length > 0 ? { itemIds: bwItems } : {}),
     };
@@ -188,7 +203,7 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
   const [bwPassword, setBwPassword] = useState("");
   const [bwSearchByRule, setBwSearchByRule] = useState<Record<string, string>>({});
   const [expandedLocalByRule, setExpandedLocalByRule] = useState<Record<string, boolean>>({});
-  const [expandedItemsByRule, setExpandedItemsByRule] = useState<Record<string, boolean>>({});
+  const [expandedFoldersByKey, setExpandedFoldersByKey] = useState<Record<string, boolean>>({});
 
   const syncBwMutation = useMutation({
     mutationFn: () => syncBw({}),
@@ -324,8 +339,11 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
 
   const bwFolders = bwData?.folders ?? [];
   const bwItems = bwData?.items ?? [];
+  const bwSshItems = bwItems.filter((item) => item.mode === "ssh");
+  const bwSecretItems = bwItems.filter((item) => item.mode !== "ssh");
   const bwFolderById = new Map(bwFolders.map((f) => [f.id, f]));
-  const bwItemById = new Map(bwItems.map((i) => [i.id, i]));
+  const bwSshItemById = new Map(bwSshItems.map((i) => [i.id, i]));
+  const bwSecretItemById = new Map(bwSecretItems.map((i) => [i.id, i]));
 
   return (
     <View style={{ padding: pad, gap: 16 }}>
@@ -352,7 +370,7 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                 : !bwData.bwAvailable
                   ? `CLI not found (${bwData.bwPath}). Install bw on the host to pick folders and secrets per airial.`
                   : bwData.unlocked
-                    ? `Unlocked (${bwData.sessionSource}) · ${bwData.folders.length} folders · ${bwData.items.length} items${bwData.syncedAt ? ` · synced ${bwData.syncedAt.slice(11, 19)}Z` : ""}`
+                    ? `Unlocked (${bwData.sessionSource}) · ${bwSshItems.length} SSH key${bwSshItems.length === 1 ? "" : "s"} · ${bwSecretItems.length} secret${bwSecretItems.length === 1 ? "" : "s"} · ${bwFolders.length} folder${bwFolders.length === 1 ? "" : "s"}${bwData.syncedAt ? ` · synced ${bwData.syncedAt.slice(11, 19)}Z` : ""}`
                     : "Locked — unlock below (RAM only), configure BW_PASSWORD_CMD / bitwarden.passwordCommand, or set BW_SESSION"
             }
           />
@@ -413,45 +431,77 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
       {/* Per-Airial rules */}
       {draft.rules.map((rule, ruleIdx) => {
         const ruleKey = `${rule.id}-${ruleIdx}`;
-        const sshHosts = rule.ssh ?? [];
+        const legacyLocalSshCount = (rule.ssh ?? []).length;
         const httpRules = rule.http ?? [];
         const extraMounts = getExtraNonProviderBinds(rule.providerAuthBinds);
         const allowedMcpSet = new Set(rule.allowedMcpServers ?? []);
         const visibleMcpNames = [...new Set([...configuredMcpNames, ...allowedMcpSet])];
 
+        const selectedSshKeys = rule.bitwarden?.sshKeys ?? [];
+        const selectedSshById = new Map(selectedSshKeys.map((entry) => [entry.itemId, entry]));
         const selectedFolderSet = new Set(rule.bitwarden?.folderIds ?? []);
         const selectedItemSet = new Set(rule.bitwarden?.itemIds ?? []);
-        const effectiveBwItemCount = bwData?.unlocked
-          ? bwItems.filter((item) => (item.folderId && selectedFolderSet.has(item.folderId)) || selectedItemSet.has(item.id)).length
+        const effectiveBwSecretCount = bwData?.unlocked
+          ? bwSecretItems.filter((item) => (item.folderId && selectedFolderSet.has(item.folderId)) || selectedItemSet.has(item.id)).length
           : selectedFolderSet.size + selectedItemSet.size;
+        const totalSshCount = selectedSshKeys.length + legacyLocalSshCount;
 
         const enabledModelCount = KNOWN_AIRIAL_PROVIDERS.filter((p) => hasKnownProviderBind(rule.providerAuthBinds, p.authBind)).length;
         const summaryParts: string[] = [
           `${enabledModelCount} model${enabledModelCount === 1 ? "" : "s"}`,
           `${allowedMcpSet.size} MCP`,
+          `${totalSshCount} SSH`,
           bwData?.unlocked
-            ? `${effectiveBwItemCount} Bitwarden secret${effectiveBwItemCount === 1 ? "" : "s"}`
+            ? `${effectiveBwSecretCount} Bitwarden secret${effectiveBwSecretCount === 1 ? "" : "s"}`
             : `${selectedFolderSet.size} BW folder${selectedFolderSet.size === 1 ? "" : "s"} · ${selectedItemSet.size} item${selectedItemSet.size === 1 ? "" : "s"}`,
-          ...(sshHosts.length > 0 ? [`${sshHosts.length} local SSH`] : []),
           ...(httpRules.length > 0 ? [`${httpRules.length} local HTTP`] : []),
           ...(extraMounts.length > 0 ? [`${extraMounts.length} mount${extraMounts.length === 1 ? "" : "s"}`] : []),
           rule.unshareNet ? "offline" : rule.isolateLoopback === false ? "loopback open" : "loopback isolated",
         ];
 
         const searchQuery = (bwSearchByRule[ruleKey] ?? "").trim().toLowerCase();
-        const showIndividualItems = Boolean(expandedItemsByRule[ruleKey]) || selectedItemSet.size > 0 || searchQuery.length > 0;
-        const filteredBwItems = bwItems.filter((item) => {
+        const itemMatchesQuery = (item: (typeof bwSecretItems)[number]) => {
           if (!searchQuery) return true;
           return (
             item.name.toLowerCase().includes(searchQuery) ||
             (item.folderName ?? "").toLowerCase().includes(searchQuery) ||
             item.summary.toLowerCase().includes(searchQuery)
           );
-        });
+        };
+        const folderGroups = bwFolders
+          .map((folder) => {
+            const allItems = bwSecretItems.filter((item) => item.folderId === folder.id);
+            const folderMatches = !searchQuery || folder.name.toLowerCase().includes(searchQuery);
+            const matchingItems = folderMatches ? allItems : allItems.filter(itemMatchesQuery);
+            return {
+              id: folder.id,
+              name: folder.name,
+              allItems,
+              matchingItems,
+              visible: !searchQuery || folderMatches || matchingItems.length > 0,
+            };
+          })
+          .filter((group) => group.visible);
+        const unfolderedAllItems = bwSecretItems.filter((item) => !item.folderId);
+        const unfolderedMatchingItems = unfolderedAllItems.filter(itemMatchesQuery);
+
+        const staleSshKeys = selectedSshKeys.filter((entry) => !bwSshItemById.has(entry.itemId));
         const staleFolderIds = [...selectedFolderSet].filter((id) => !bwFolderById.has(id));
-        const staleItemIds = [...selectedItemSet].filter((id) => !bwItemById.has(id));
-        const localCount = sshHosts.length + httpRules.length + extraMounts.length;
+        const staleItemIds = [...selectedItemSet].filter((id) => !bwSecretItemById.has(id) && !bwSshItemById.has(id));
+        const localCount = httpRules.length + extraMounts.length;
         const showLocalSection = Boolean(expandedLocalByRule[ruleKey]);
+
+        const updateBwSshKey = (itemId: string, patch: Partial<Omit<AirialBitwardenSshKey, "itemId">>) => {
+          updateRule(ruleIdx, (r) => ({
+            ...r,
+            bitwarden: {
+              ...r.bitwarden,
+              sshKeys: (r.bitwarden?.sshKeys ?? []).map((entry) =>
+                entry.itemId === itemId ? { ...entry, ...patch } : entry,
+              ),
+            },
+          }));
+        };
 
         return (
           <SettingsSection key={ruleKey} title={rule.label?.trim() || rule.id || `Rule #${ruleIdx + 1}`}>
@@ -562,10 +612,149 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                 })
               )}
 
-              {/* 3. Bitwarden folders & individual secrets */}
+              {/* 3. SSH keys (exclusively from Bitwarden) */}
               <SettingsRow
-                label="Bitwarden secrets (via blind proxy)"
-                hint="Share whole Bitwarden folders or individual secrets with this airial"
+                label="SSH keys (Bitwarden — blind ssh-agent)"
+                hint="Private keys stay in Bitwarden and are loaded into an isolated read-only ssh-agent in RAM"
+              />
+              {!bwData?.unlocked ? (
+                <View style={{ paddingHorizontal: 14, paddingBottom: 10, gap: 4 }}>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    {bwData?.bwAvailable
+                      ? "Unlock Bitwarden above to pick SSH keys."
+                      : "Install bw CLI on the host to pick SSH keys from Bitwarden."}
+                  </Text>
+                  {selectedSshKeys.length > 0 ? (
+                    <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                      Saved SSH keys: {selectedSshKeys.length}.
+                    </Text>
+                  ) : null}
+                </View>
+              ) : bwSshItems.length === 0 && staleSshKeys.length === 0 ? (
+                <View style={{ paddingHorizontal: 14, paddingBottom: 10 }}>
+                  <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                    No SSH Key items found in Bitwarden.
+                  </Text>
+                </View>
+              ) : (
+                <>
+                  {bwSshItems.map((item) => {
+                    const selectedEntry = selectedSshById.get(item.id);
+                    const isChecked = Boolean(selectedEntry);
+                    const effectiveHost = selectedEntry?.host || item.sshHost || item.name;
+                    const effectiveHostName = selectedEntry?.hostName || item.sshHostName;
+                    const effectiveUser = selectedEntry?.user || item.sshUser;
+                    const effectivePort = selectedEntry?.port || item.sshPort;
+                    const targetDesc = `${effectiveUser ? `${effectiveUser}@` : ""}${effectiveHost}${effectiveHostName && effectiveHostName !== effectiveHost ? ` → ${effectiveHostName}` : ""}${effectivePort ? `:${effectivePort}` : ""}`;
+                    const hintParts = [
+                      `🔑 ${targetDesc}`,
+                      ...(item.folderName ? [`📁 ${item.folderName}`] : []),
+                    ];
+                    return (
+                      <View key={`bw-ssh-${item.id}`}>
+                        <SettingsSwitch
+                          label={item.name}
+                          hint={hintParts.join(" · ")}
+                          value={isChecked}
+                          onValueChange={(checked) =>
+                            updateRule(ruleIdx, (r) => {
+                              const current = r.bitwarden?.sshKeys ?? [];
+                              const nextSshKeys = checked
+                                ? current.some((e) => e.itemId === item.id)
+                                  ? current
+                                  : [...current, { itemId: item.id }]
+                                : current.filter((e) => e.itemId !== item.id);
+                              const nextItemIds = (r.bitwarden?.itemIds ?? []).filter((id) => id !== item.id);
+                              return {
+                                ...r,
+                                bitwarden: {
+                                  ...r.bitwarden,
+                                  sshKeys: nextSshKeys,
+                                  itemIds: nextItemIds,
+                                },
+                              };
+                            })
+                          }
+                        />
+                        {selectedEntry ? (
+                          <View
+                            style={{
+                              marginHorizontal: 14,
+                              marginBottom: 10,
+                              padding: 10,
+                              gap: 8,
+                              borderRadius: 8,
+                              borderWidth: 1,
+                              borderColor: theme.colors.border,
+                              backgroundColor: theme.colors.surface2,
+                            }}
+                          >
+                            <TextInput
+                              value={selectedEntry.host ?? ""}
+                              onChangeText={(text) => updateBwSshKey(item.id, { host: text || undefined })}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              placeholder={`Host alias or IP (default: ${item.sshHost || item.name})`}
+                              style={inputStyle}
+                            />
+                            <TextInput
+                              value={selectedEntry.hostName ?? ""}
+                              onChangeText={(text) => updateBwSshKey(item.id, { hostName: text || undefined })}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              placeholder={`HostName (optional${item.sshHostName ? `, default: ${item.sshHostName}` : ", e.g. github.com"})`}
+                              style={inputStyle}
+                            />
+                            <TextInput
+                              value={selectedEntry.user ?? ""}
+                              onChangeText={(text) => updateBwSshKey(item.id, { user: text || undefined })}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              placeholder={`User (optional${item.sshUser ? `, default: ${item.sshUser}` : ", e.g. git or debian"})`}
+                              style={inputStyle}
+                            />
+                            <TextInput
+                              value={selectedEntry.port ? String(selectedEntry.port) : ""}
+                              onChangeText={(text) => {
+                                const parsedPort = Number.parseInt(text.trim(), 10);
+                                updateBwSshKey(item.id, {
+                                  port: Number.isInteger(parsedPort) && parsedPort >= 1 && parsedPort <= 65535 ? parsedPort : undefined,
+                                });
+                              }}
+                              autoCapitalize="none"
+                              autoCorrect={false}
+                              placeholder={`Port (optional${item.sshPort ? `, default: ${item.sshPort}` : ", default: 22"})`}
+                              style={inputStyle}
+                            />
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+                  {staleSshKeys.map((entry) => (
+                    <SettingsSwitch
+                      key={`bw-ssh-stale-${entry.itemId}`}
+                      label={`🔑 ${entry.host || entry.itemId}`}
+                      hint="SSH key not found in Bitwarden (turn off to remove)"
+                      value={true}
+                      onValueChange={() =>
+                        updateRule(ruleIdx, (r) => ({
+                          ...r,
+                          bitwarden: {
+                            ...r.bitwarden,
+                            sshKeys: (r.bitwarden?.sshKeys ?? []).filter((e) => e.itemId !== entry.itemId),
+                          },
+                        }))
+                      }
+                    />
+                  ))}
+                </>
+              )}
+
+              {/* 4. Bitwarden secrets grouped by folder */}
+              <SettingsRow
+                label="Bitwarden secrets (by folder — blind proxy)"
+                hint="Toggle an entire folder or expand a folder to pick individual secrets (SSH keys are managed separately above)"
               />
               {!bwData?.unlocked ? (
                 <View style={{ paddingHorizontal: 14, paddingBottom: 10, gap: 4 }}>
@@ -581,24 +770,106 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                   ) : null}
                 </View>
               ) : (
-                <>
-                  {/* Bitwarden Folders */}
-                  {bwFolders.map((folder) => (
-                    <SettingsSwitch
-                      key={`bw-folder-${folder.id}`}
-                      label={`📁 ${folder.name}`}
-                      hint={`Folder · ${folder.itemCount} item${folder.itemCount === 1 ? "" : "s"}`}
-                      value={selectedFolderSet.has(folder.id)}
-                      onValueChange={(checked) =>
-                        updateRule(ruleIdx, (r) => {
-                          const next = new Set(r.bitwarden?.folderIds ?? []);
-                          if (checked) next.add(folder.id);
-                          else next.delete(folder.id);
-                          return { ...r, bitwarden: { ...r.bitwarden, folderIds: [...next] } };
-                        })
-                      }
-                    />
-                  ))}
+                <View style={{ paddingBottom: 6 }}>
+                  {bwSecretItems.length > 5 ? (
+                    <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
+                      <TextInput
+                        value={bwSearchByRule[ruleKey] ?? ""}
+                        onChangeText={(text) => setBwSearchByRule((prev) => ({ ...prev, [ruleKey]: text }))}
+                        autoCapitalize="none"
+                        autoCorrect={false}
+                        placeholder="Filter Bitwarden folders and secrets…"
+                        style={inputStyle}
+                      />
+                    </View>
+                  ) : null}
+
+                  {/* Named Bitwarden folders (whole-folder switch + expandable item list) */}
+                  {folderGroups.map((group) => {
+                    const folderSelected = selectedFolderSet.has(group.id);
+                    const individuallySelectedCount = group.allItems.filter((item) => selectedItemSet.has(item.id)).length;
+                    const expandKey = `${ruleKey}:folder:${group.id}`;
+                    const isExpanded =
+                      expandedFoldersByKey[expandKey] ??
+                      (searchQuery.length > 0 || (!folderSelected && individuallySelectedCount > 0));
+                    const folderHint = folderSelected
+                      ? `Entire folder shared · ${group.allItems.length} secret${group.allItems.length === 1 ? "" : "s"}`
+                      : individuallySelectedCount > 0
+                        ? `${individuallySelectedCount}/${group.allItems.length} selected individually`
+                        : `${group.allItems.length} secret${group.allItems.length === 1 ? "" : "s"}`;
+
+                    return (
+                      <View
+                        key={`bw-folder-group-${group.id}`}
+                        style={{
+                          marginHorizontal: 14,
+                          marginBottom: 8,
+                          borderRadius: 8,
+                          borderWidth: 1,
+                          borderColor: theme.colors.border,
+                          backgroundColor: theme.colors.surface2,
+                        }}
+                      >
+                        <SettingsSwitch
+                          label={`📁 ${group.name}`}
+                          hint={folderHint}
+                          value={folderSelected}
+                          onValueChange={(checked) =>
+                            updateRule(ruleIdx, (r) => {
+                              const next = new Set(r.bitwarden?.folderIds ?? []);
+                              if (checked) next.add(group.id);
+                              else next.delete(group.id);
+                              return { ...r, bitwarden: { ...r.bitwarden, folderIds: [...next] } };
+                            })
+                          }
+                        />
+                        {group.allItems.length > 0 ? (
+                          <Pressable
+                            onPress={() =>
+                              setExpandedFoldersByKey((prev) => ({ ...prev, [expandKey]: !isExpanded }))
+                            }
+                            style={{ paddingHorizontal: 14, paddingBottom: 8 }}
+                          >
+                            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                              {isExpanded
+                                ? `▾ Hide ${group.matchingItems.length} secret${group.matchingItems.length === 1 ? "" : "s"}`
+                                : `▸ Show ${group.matchingItems.length} secret${group.matchingItems.length === 1 ? "" : "s"}`}
+                            </Text>
+                          </Pressable>
+                        ) : null}
+                        {isExpanded ? (
+                          <View style={{ paddingLeft: 10, paddingBottom: 4 }}>
+                            {group.matchingItems.map((item) => {
+                              const isChecked = folderSelected || selectedItemSet.has(item.id);
+                              const badge = item.mode === "unmapped" ? "—" : item.blind ? "🕶️" : "⚠️";
+                              const hint = folderSelected
+                                ? `${badge} ${item.summary} · included via 📁 ${group.name}`
+                                : `${badge} ${item.summary}`;
+                              return (
+                                <SettingsSwitch
+                                  key={`bw-item-${item.id}`}
+                                  label={item.name}
+                                  hint={hint}
+                                  value={isChecked}
+                                  disabled={folderSelected}
+                                  onValueChange={(checked) =>
+                                    updateRule(ruleIdx, (r) => {
+                                      const next = new Set(r.bitwarden?.itemIds ?? []);
+                                      if (checked) next.add(item.id);
+                                      else next.delete(item.id);
+                                      return { ...r, bitwarden: { ...r.bitwarden, itemIds: [...next] } };
+                                    })
+                                  }
+                                />
+                              );
+                            })}
+                          </View>
+                        ) : null}
+                      </View>
+                    );
+                  })}
+
+                  {/* Stale folders */}
                   {staleFolderIds.map((folderId) => (
                     <SettingsSwitch
                       key={`bw-folder-stale-${folderId}`}
@@ -617,86 +888,100 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                     />
                   ))}
 
-                  {/* Individual Bitwarden Items */}
-                  <SettingsAction
-                    label="Individual Bitwarden secrets"
-                    hint={`${selectedItemSet.size} individually selected · ${bwItems.length} total in vault`}
-                    actionLabel={showIndividualItems ? "Hide items" : "Choose items"}
-                    onPress={() =>
-                      setExpandedItemsByRule((prev) => ({ ...prev, [ruleKey]: !showIndividualItems }))
-                    }
-                  />
-                  {showIndividualItems ? (
-                    <View style={{ paddingBottom: 6 }}>
-                      {bwItems.length > 6 ? (
-                        <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
-                          <TextInput
-                            value={bwSearchByRule[ruleKey] ?? ""}
-                            onChangeText={(text) => setBwSearchByRule((prev) => ({ ...prev, [ruleKey]: text }))}
-                            autoCapitalize="none"
-                            autoCorrect={false}
-                            placeholder="Filter Bitwarden items by name, folder, or target…"
-                            style={inputStyle}
-                          />
+                  {/* Unfoldered items (No Folder) */}
+                  {unfolderedMatchingItems.length > 0 ? (
+                    (() => {
+                      const expandKey = `${ruleKey}:folder:__none__`;
+                      const selectedInNone = unfolderedAllItems.filter((item) => selectedItemSet.has(item.id)).length;
+                      const isExpanded =
+                        expandedFoldersByKey[expandKey] ??
+                        (bwFolders.length === 0 || searchQuery.length > 0 || selectedInNone > 0);
+                      return (
+                        <View
+                          style={{
+                            marginHorizontal: 14,
+                            marginBottom: 8,
+                            borderRadius: 8,
+                            borderWidth: 1,
+                            borderColor: theme.colors.border,
+                            backgroundColor: theme.colors.surface2,
+                          }}
+                        >
+                          <Pressable
+                            onPress={() =>
+                              setExpandedFoldersByKey((prev) => ({ ...prev, [expandKey]: !isExpanded }))
+                            }
+                            style={{ paddingHorizontal: 14, paddingVertical: 10 }}
+                          >
+                            <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
+                              {isExpanded ? "▾" : "▸"} 📂 No Folder ({unfolderedMatchingItems.length})
+                            </Text>
+                            <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                              {selectedInNone > 0
+                                ? `${selectedInNone}/${unfolderedAllItems.length} selected · move items into Bitwarden folders to share whole folders`
+                                : "Move items into Bitwarden folders to share whole folders at once"}
+                            </Text>
+                          </Pressable>
+                          {isExpanded ? (
+                            <View style={{ paddingLeft: 10, paddingBottom: 4 }}>
+                              {unfolderedMatchingItems.map((item) => {
+                                const isChecked = selectedItemSet.has(item.id);
+                                const badge = item.mode === "unmapped" ? "—" : item.blind ? "🕶️" : "⚠️";
+                                return (
+                                  <SettingsSwitch
+                                    key={`bw-item-${item.id}`}
+                                    label={item.name}
+                                    hint={`${badge} ${item.summary}`}
+                                    value={isChecked}
+                                    onValueChange={(checked) =>
+                                      updateRule(ruleIdx, (r) => {
+                                        const next = new Set(r.bitwarden?.itemIds ?? []);
+                                        if (checked) next.add(item.id);
+                                        else next.delete(item.id);
+                                        return { ...r, bitwarden: { ...r.bitwarden, itemIds: [...next] } };
+                                      })
+                                    }
+                                  />
+                                );
+                              })}
+                            </View>
+                          ) : null}
                         </View>
-                      ) : null}
-                      {filteredBwItems.length === 0 ? (
-                        <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
-                          <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
-                            No Bitwarden items match "{bwSearchByRule[ruleKey] ?? ""}".
-                          </Text>
-                        </View>
-                      ) : (
-                        filteredBwItems.map((item) => {
-                          const inheritedFromFolder = Boolean(item.folderId && selectedFolderSet.has(item.folderId));
-                          const isChecked = inheritedFromFolder || selectedItemSet.has(item.id);
-                          const badge = item.mode === "unmapped" ? "—" : item.blind ? "🕶️" : "⚠️";
-                          const folderPrefix = item.folderName ? `${item.folderName} / ` : "";
-                          const hint = inheritedFromFolder
-                            ? `${badge} ${item.summary} · included via 📁 ${item.folderName ?? "folder"}`
-                            : `${badge} ${item.summary}`;
-                          return (
-                            <SettingsSwitch
-                              key={`bw-item-${item.id}`}
-                              label={`${folderPrefix}${item.name}`}
-                              hint={hint}
-                              value={isChecked}
-                              disabled={inheritedFromFolder}
-                              onValueChange={(checked) =>
-                                updateRule(ruleIdx, (r) => {
-                                  const next = new Set(r.bitwarden?.itemIds ?? []);
-                                  if (checked) next.add(item.id);
-                                  else next.delete(item.id);
-                                  return { ...r, bitwarden: { ...r.bitwarden, itemIds: [...next] } };
-                                })
-                              }
-                            />
-                          );
-                        })
-                      )}
-                      {staleItemIds.map((itemId) => (
-                        <SettingsSwitch
-                          key={`bw-item-stale-${itemId}`}
-                          label={itemId}
-                          hint="Item not found in Bitwarden (turn off to remove)"
-                          value={true}
-                          onValueChange={() =>
-                            updateRule(ruleIdx, (r) => ({
-                              ...r,
-                              bitwarden: {
-                                ...r.bitwarden,
-                                itemIds: (r.bitwarden?.itemIds ?? []).filter((id) => id !== itemId),
-                              },
-                            }))
-                          }
-                        />
-                      ))}
+                      );
+                    })()
+                  ) : null}
+
+                  {folderGroups.length === 0 && unfolderedMatchingItems.length === 0 ? (
+                    <View style={{ paddingHorizontal: 14, paddingBottom: 8 }}>
+                      <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
+                        {searchQuery
+                          ? `No Bitwarden folders or secrets match "${bwSearchByRule[ruleKey] ?? ""}".`
+                          : "No non-SSH secrets in Bitwarden."}
+                      </Text>
                     </View>
                   ) : null}
-                </>
+
+                  {staleItemIds.map((itemId) => (
+                    <SettingsSwitch
+                      key={`bw-item-stale-${itemId}`}
+                      label={itemId}
+                      hint="Item not found in Bitwarden (turn off to remove)"
+                      value={true}
+                      onValueChange={() =>
+                        updateRule(ruleIdx, (r) => ({
+                          ...r,
+                          bitwarden: {
+                            ...r.bitwarden,
+                            itemIds: (r.bitwarden?.itemIds ?? []).filter((id) => id !== itemId),
+                          },
+                        }))
+                      }
+                    />
+                  ))}
+                </View>
               )}
 
-              {/* 4. Network isolation */}
+              {/* 5. Network isolation */}
               <SettingsSwitch
                 label="Isolate host loopback (pasta)"
                 hint="Blocks host 127.0.0.1 listeners; tunnels only this rule's HTTP/MCP blind proxies"
@@ -710,13 +995,13 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                 onValueChange={(value) => updateRule(ruleIdx, (r) => ({ ...r, unshareNet: value }))}
               />
 
-              {/* 5. Collapsible local SSH / HTTP / file mounts (non-Bitwarden) */}
+              {/* 6. Collapsible local HTTP & file mounts (non-Bitwarden) */}
               <SettingsAction
-                label="Local SSH, HTTP & mounted files (non-Bitwarden)"
+                label="Local HTTP & mounted files (non-Bitwarden)"
                 hint={
                   localCount === 0
-                    ? "None configured — prefer Bitwarden above when possible"
-                    : `${sshHosts.length} local SSH · ${httpRules.length} local HTTP · ${extraMounts.length} extra mount(s)`
+                    ? "None configured — SSH & secrets are managed via Bitwarden above"
+                    : `${httpRules.length} local HTTP · ${extraMounts.length} extra mount(s)`
                 }
                 actionLabel={showLocalSection ? "Hide" : "Manage"}
                 onPress={() =>
@@ -726,110 +1011,6 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
 
               {showLocalSection ? (
                 <>
-                  {/* Blind SSH hosts */}
-                  <SettingsRow
-                    label="Local blind SSH hosts"
-                    hint="Host private keys loaded into an isolated read-only ssh-agent"
-                  />
-                  {sshHosts.map((hostEntry, sshIdx) => (
-                    <View
-                      key={`ssh-${sshIdx}`}
-                      style={{
-                        marginHorizontal: 14,
-                        marginBottom: 10,
-                        padding: 10,
-                        gap: 8,
-                        borderRadius: 8,
-                        borderWidth: 1,
-                        borderColor: theme.colors.border,
-                        backgroundColor: theme.colors.surface2,
-                      }}
-                    >
-                      <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}>
-                        <Text style={{ color: theme.colors.foreground, fontSize: 12, fontWeight: "600" }}>
-                          SSH Host #{sshIdx + 1}
-                        </Text>
-                        <Pressable
-                          onPress={() =>
-                            updateRule(ruleIdx, (r) => ({
-                              ...r,
-                              ssh: (r.ssh ?? []).filter((_, i) => i !== sshIdx),
-                            }))
-                          }
-                        >
-                          <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>Remove</Text>
-                        </Pressable>
-                      </View>
-                      <TextInput
-                        value={hostEntry.host}
-                        onChangeText={(text) =>
-                          updateRule(ruleIdx, (r) => ({
-                            ...r,
-                            ssh: (r.ssh ?? []).map((item, i) => (i === sshIdx ? { ...item, host: text } : item)),
-                          }))
-                        }
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        placeholder="Host alias or IP (e.g. github-hutnews or 141.94.246.168)"
-                        style={inputStyle}
-                      />
-                      <TextInput
-                        value={hostEntry.hostName ?? ""}
-                        onChangeText={(text) =>
-                          updateRule(ruleIdx, (r) => ({
-                            ...r,
-                            ssh: (r.ssh ?? []).map((item, i) =>
-                              i === sshIdx ? { ...item, hostName: text || undefined } : item,
-                            ),
-                          }))
-                        }
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        placeholder="HostName (optional, e.g. github.com)"
-                        style={inputStyle}
-                      />
-                      <TextInput
-                        value={hostEntry.user ?? ""}
-                        onChangeText={(text) =>
-                          updateRule(ruleIdx, (r) => ({
-                            ...r,
-                            ssh: (r.ssh ?? []).map((item, i) =>
-                              i === sshIdx ? { ...item, user: text || undefined } : item,
-                            ),
-                          }))
-                        }
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        placeholder="User (optional, e.g. git or debian)"
-                        style={inputStyle}
-                      />
-                      <TextInput
-                        value={hostEntry.key}
-                        onChangeText={(text) =>
-                          updateRule(ruleIdx, (r) => ({
-                            ...r,
-                            ssh: (r.ssh ?? []).map((item, i) => (i === sshIdx ? { ...item, key: text } : item)),
-                          }))
-                        }
-                        autoCapitalize="none"
-                        autoCorrect={false}
-                        placeholder="Host private key path (e.g. ~/.ssh/hutnews_deploy_ed25519)"
-                        style={inputStyle}
-                      />
-                    </View>
-                  ))}
-                  <SettingsAction
-                    label="Add local SSH host"
-                    hint="Loads a host key file into the isolated ssh-agent"
-                    actionLabel="+ SSH host"
-                    onPress={() =>
-                      updateRule(ruleIdx, (r) => ({
-                        ...r,
-                        ssh: [...(r.ssh ?? []), { host: "", user: "git", key: "~/.ssh/" } satisfies SshHostInput],
-                      }))
-                    }
-                  />
-
                   {/* Blind HTTP / GitHub auth */}
                   <SettingsRow
                     label="Local blind HTTP / GitHub auth"
