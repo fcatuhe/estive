@@ -23,18 +23,19 @@ export default function contribute(client: PluginClientContext) {
     Component: EstiveSettingsScreen,
   });
 
+  // Registration order matches ESTIVE_FEATURE_ITEMS so Settings tabs follow the exact same order.
   const controller = createFeatureController({
-    omarchyTheme: () => contributeOmarchyTheme(client),
-    tokenRate: () => contributeTokenRate(client),
-    usagePace: () => contributeUsagePace(client),
-    agentChime: () => contributeAgentChime(client),
     modelFallback: () => contributeModelFallback(client),
     mcpServers: () => contributeMcpServers(client),
-    pageScroll: () => contributePageScroll(client),
-    hostMonitor: () => contributeHostMonitor(client),
     agentAirial: () => contributeAgentAirial(client),
     telegramBridge: () => contributeTelegramBridge(client),
+    agentChime: () => contributeAgentChime(client),
+    usagePace: () => contributeUsagePace(client),
+    tokenRate: () => contributeTokenRate(client),
+    hostMonitor: () => contributeHostMonitor(client),
     sidebarShortcuts: () => contributeSidebarShortcuts(client),
+    pageScroll: () => contributePageScroll(client),
+    omarchyTheme: () => contributeOmarchyTheme(client),
   });
 
   let stopped = false;

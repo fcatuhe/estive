@@ -5,6 +5,7 @@ import {
   DEFAULT_ESTIVE_FEATURES,
   ESTIVE_FEATURE_GROUPS,
   ESTIVE_FEATURE_ITEMS,
+  ESTIVE_SETTINGS_SCREENS,
   estiveFeaturesSchema,
 } from "../shared/features.ts";
 
@@ -56,7 +57,7 @@ test("feature controller starts, stops, and restarts modules idempotently and cl
   assert.deepEqual(controller.activeKeys, []);
 });
 
-test("every Estive feature belongs to one of the General, Workstation, or VPS settings groups", () => {
+test("every Estive feature belongs to one of the Platform, Interface, or Workstation settings groups in canonical menu order", () => {
   const schemaKeys = Object.keys(estiveFeaturesSchema.shape).sort();
   const itemKeys = ESTIVE_FEATURE_ITEMS.map((item) => item.key).sort();
   assert.deepEqual(itemKeys, schemaKeys);
@@ -67,9 +68,14 @@ test("every Estive feature belongs to one of the General, Workstation, or VPS se
       ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => item.key),
     ]),
     [
-      ["general", ["tokenRate", "usagePace", "agentChime", "modelFallback", "mcpServers", "sidebarShortcuts"]],
+      ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge"]],
+      ["interface", ["agentChime", "usagePace", "tokenRate", "hostMonitor", "sidebarShortcuts"]],
       ["workstation", ["pageScroll", "omarchyTheme"]],
-      ["vps", ["hostMonitor", "agentAirial", "telegramBridge"]],
     ],
+  );
+
+  assert.deepEqual(
+    ESTIVE_SETTINGS_SCREENS.map((screen) => screen.title),
+    ["Estive", "Lineup", "MCP", "Airial", "Telegram", "Chime"],
   );
 });
