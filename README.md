@@ -40,7 +40,6 @@ paseo plugin add git:fcatuhe/estive:paseo/plugins/estive
 | [`pull-request/`](./skills/pull-request/SKILL.md) | Branch name, title convention, body structure, and `refs/assets/github` screenshots for a PR. |
 | [`land/`](./skills/land/SKILL.md) | Watches merge-commit CI/deploy runs, checks the app, cleans worktree and branch, and archives the Paseo session. |
 | [`agent-browser/`](./skills/agent-browser/SKILL.md) | Headed browser automation via `agent-browser` (dedicated profile or attached CDP on `127.0.0.1:9222`), one pinned tab per agent. |
-| [`gog/`](./skills/gog/SKILL.md) | Google Workspace automation through `gog` (synced from `openclaw/gogcli`). |
 
 ## Development
 
