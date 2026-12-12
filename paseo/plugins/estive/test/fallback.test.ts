@@ -14,12 +14,14 @@ import {
   matchFallbackRule,
   pickNextTarget,
   pickPreemptTarget,
+  resolveAliasOnChain,
 } from "../server/model-fallback/fallback.ts";
 import { registerModelFallbackServer } from "../server/model-fallback/index.ts";
 import {
   DEFAULT_ERROR_PATTERNS,
   type FallbackSettings,
   type ResolvedFallbackTarget,
+  extractFallbackChainAliases,
   fallbackClearExhaustedRpc,
   fallbackSettingsSchema,
   fallbackStatusRpc,
@@ -490,5 +492,68 @@ describe("registerModelFallbackServer integration", () => {
 
     stop();
     await handle.shutdown();
+  });
+
+  it("supports chain aliases and resolves unavailable aliases to the next available model on the chain", () => {
+    const aliased = resolveFallbackSettings(
+      fallbackSettingsSchema.parse({
+        rules: [
+          {
+            id: "default",
+            chain: [
+              { provider: "antigravity", model: "gemini-4-neon", alias: "neon" },
+              { provider: "claude", model: "claude-opus-5-5", alias: "opus" },
+              { provider: "codex", model: "gpt-6.2-sol", alias: "sol" },
+            ],
+          },
+        ],
+      }),
+    );
+
+    // Rejects reserved Telegram command names as aliases
+    assert.throws(() =>
+      fallbackSettingsSchema.parse({
+        rules: [{ id: "default", chain: [{ provider: "claude", model: "claude-opus-5-5", alias: "status" }] }],
+      }),
+    );
+
+    const aliases = extractFallbackChainAliases(aliased);
+    assert.deepEqual(
+      aliases.map((a) => `${a.alias}:${a.provider}/${a.model}`),
+      ["neon:antigravity/gemini-4-neon", "opus:claude/claude-opus-5-5", "sol:codex/gpt-6.2-sol"],
+    );
+
+    const rule = aliased.rules[0];
+    // Available alias selects itself directly.
+    const okRes = resolveAliasOnChain(rule, "neon", new Set());
+    assert.equal(okRes?.fellBack, false);
+    assert.equal(okRes?.selected?.alias, "neon");
+
+    // Exhausted neon falls back to next model on chain (opus) with reason.
+    const fallbackRes = resolveAliasOnChain(
+      rule,
+      "neon",
+      new Set(["antigravity/gemini-4-neon"]),
+      new Map([["antigravity/gemini-4-neon", "HTTP 429 rate limit exceeded"]]),
+    );
+    assert.equal(fallbackRes?.fellBack, true);
+    assert.equal(fallbackRes?.selected?.alias, "opus");
+    assert.equal(fallbackRes?.selected?.provider, "claude");
+    assert.equal(fallbackRes?.selected?.model, "claude-opus-5-5");
+    assert.equal(fallbackRes?.reason, "HTTP 429 rate limit exceeded");
+
+    // Exhausted last entry (sol) wraps around to first available entry (neon).
+    const wrapRes = resolveAliasOnChain(rule, "sol", new Set(["codex/gpt-6.2-sol"]));
+    assert.equal(wrapRes?.fellBack, true);
+    assert.equal(wrapRes?.selected?.alias, "neon");
+
+    // All entries exhausted returns selected: null.
+    const allDown = resolveAliasOnChain(
+      rule,
+      "neon",
+      new Set(["antigravity/gemini-4-neon", "claude/claude-opus-5-5", "codex/gpt-6.2-sol"]),
+    );
+    assert.equal(allDown?.fellBack, true);
+    assert.equal(allDown?.selected, null);
   });
 });

@@ -2,6 +2,11 @@ import { type PluginSurfaceProps, useRpc, useSettings } from "@getpaseo/plugin/c
 import { useQuery } from "@tanstack/react-query";
 import { Text, View } from "react-native";
 import {
+  extractFallbackChainAliases,
+  fallbackSettings,
+  resolveFallbackSettings,
+} from "../../shared/model-fallback/settings.ts";
+import {
   resolveTelegramSettings,
   telegramSettings,
   telegramSettingsSchema,
@@ -11,6 +16,7 @@ import { JsonSettingsScreen } from "../json-settings.tsx";
 
 export function TelegramSettingsScreen(surface: PluginSurfaceProps) {
   const settings = useSettings(telegramSettings);
+  const fallbackCfg = useSettings(fallbackSettings);
   const fetchStatus = useRpc(telegramStatusRpc);
   const statusQuery = useQuery({
     queryKey: ["estive", "telegram-bridge", "status"],
@@ -21,8 +27,30 @@ export function TelegramSettingsScreen(surface: PluginSurfaceProps) {
   const { theme } = surface;
   const hasPlaintextToken =
     settings.status === "ready" && settings.values.routes.some((route) => Boolean(route.botToken && route.botToken.trim().length > 0));
-  const resolvedShortcuts = settings.status === "ready" ? resolveTelegramSettings(settings.values).modelShortcuts : [];
-  const hasCustomShortcuts = settings.status === "ready" && settings.values.modelShortcuts !== undefined;
+  const fallbackShortcuts =
+    fallbackCfg.status === "ready"
+      ? extractFallbackChainAliases(resolveFallbackSettings(fallbackCfg.values)).map((entry) => ({
+          name: entry.alias,
+          provider: entry.provider,
+          model: entry.model,
+          modeId: entry.modeId,
+          thinkingOptionId: entry.thinkingOptionId,
+        }))
+      : [];
+  const hasExplicitTelegramShortcuts = settings.status === "ready" && settings.values.modelShortcuts !== undefined;
+  const resolvedShortcuts =
+    settings.status !== "ready"
+      ? []
+      : hasExplicitTelegramShortcuts
+        ? resolveTelegramSettings(settings.values).modelShortcuts
+        : fallbackShortcuts.length > 0
+          ? fallbackShortcuts
+          : resolveTelegramSettings(settings.values).modelShortcuts;
+  const shortcutSourceLabel = hasExplicitTelegramShortcuts
+    ? "telegram override"
+    : fallbackShortcuts.length > 0
+      ? "from Settings → Fallback"
+      : "defaults";
 
   return (
     <JsonSettingsScreen
@@ -60,7 +88,7 @@ export function TelegramSettingsScreen(surface: PluginSurfaceProps) {
           {settings.status === "ready" ? (
             <View style={{ marginTop: 8, gap: 4 }}>
               <Text style={{ color: theme.colors.foreground, fontSize: 13, fontWeight: "600" }}>
-                Model shortcuts ({hasCustomShortcuts ? "custom" : "defaults"})
+                Model shortcuts ({shortcutSourceLabel})
               </Text>
               {resolvedShortcuts.length === 0 ? (
                 <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>Disabled (modelShortcuts: {"{}"})</Text>

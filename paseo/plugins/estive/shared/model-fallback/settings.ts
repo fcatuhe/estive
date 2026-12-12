@@ -19,9 +19,24 @@ export const DEFAULT_ERROR_PATTERNS = [
   "exhausted",
 ] as const;
 
+const RESERVED_FALLBACK_ALIASES: ReadonlySet<string> = new Set(["status", "new", "stop"]);
+
+export const fallbackAliasSchema = z
+  .string()
+  .trim()
+  .toLowerCase()
+  .regex(/^[a-z0-9_]{1,32}$/, {
+    message: "Alias must be 1–32 lowercase letters, digits, or underscores",
+  })
+  .refine((name) => !RESERVED_FALLBACK_ALIASES.has(name), {
+    message: "Alias conflicts with a built-in Telegram command (status, new, stop)",
+  });
+
 export const fallbackTargetObjectSchema = z.object({
   provider: z.string().trim().min(1),
   model: z.string().trim().min(1).optional(),
+  alias: fallbackAliasSchema.optional(),
+  description: z.string().trim().min(1).max(256).optional(),
   modeId: z.string().trim().min(1).optional(),
   thinkingOptionId: z.string().trim().min(1).optional(),
 });
@@ -77,6 +92,8 @@ export type FallbackSettings = z.infer<typeof fallbackSettingsSchema>;
 export interface ResolvedFallbackTarget {
   provider: string;
   model?: string;
+  alias?: string;
+  description?: string;
   modeId?: string;
   thinkingOptionId?: string;
 }
@@ -121,9 +138,34 @@ export function resolveFallbackTarget(entry: FallbackTargetInput): ResolvedFallb
   return {
     provider: entry.provider.trim(),
     ...(entry.model ? { model: entry.model.trim() } : {}),
+    ...(entry.alias ? { alias: entry.alias.trim().toLowerCase() } : {}),
+    ...(entry.description ? { description: entry.description.trim() } : {}),
     ...(entry.modeId ? { modeId: entry.modeId.trim() } : {}),
     ...(entry.thinkingOptionId ? { thinkingOptionId: entry.thinkingOptionId.trim() } : {}),
   };
+}
+
+export function getPrimaryFallbackRule(settings: ResolvedFallbackSettings): ResolvedFallbackRule | null {
+  const enabledRules = settings.rules.filter((r) => r.enabled);
+  const catchAll = enabledRules.find(
+    (r) => r.match.providers.length === 0 && r.match.workspaceIds.length === 0 && !r.match.metadataKey,
+  );
+  return catchAll ?? enabledRules[0] ?? settings.rules[0] ?? null;
+}
+
+export function extractFallbackChainAliases(
+  settings: ResolvedFallbackSettings,
+): Array<ResolvedFallbackTarget & { alias: string }> {
+  const primary = getPrimaryFallbackRule(settings);
+  if (!primary) return [];
+  const seen = new Set<string>();
+  const out: Array<ResolvedFallbackTarget & { alias: string }> = [];
+  for (const entry of primary.chain) {
+    if (!entry.alias || seen.has(entry.alias)) continue;
+    seen.add(entry.alias);
+    out.push({ ...entry, alias: entry.alias });
+  }
+  return out;
 }
 
 export function resolveFallbackRule(rule: FallbackRule): ResolvedFallbackRule {
