@@ -12,6 +12,7 @@ export const estiveFeaturesSchema = z.object({
   hostMonitor: z.boolean().default(false),
   agentAirial: z.boolean().default(false),
   telegramBridge: z.boolean().default(false),
+  sidebarShortcuts: z.boolean().default(false),
 });
 
 export type EstiveFeatures = z.infer<typeof estiveFeaturesSchema>;
@@ -78,6 +79,12 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "general",
     label: "MCP servers",
     hint: "Inject MCP servers across Antigravity, Claude, Codex, and Pi (codemode) with one CIMD OAuth login and blind token refresh proxy (configured under Settings → MCP)",
+  },
+  {
+    key: "sidebarShortcuts",
+    group: "general",
+    label: "Sidebar settings shortcut",
+    hint: "Shows an Estive footer row in the sidebar with one-click shortcuts to Estive, Airial, MCP, Telegram, Fallback, and Chime settings",
   },
   {
     key: "pageScroll",

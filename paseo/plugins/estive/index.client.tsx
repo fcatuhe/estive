@@ -7,6 +7,7 @@ import contributeModelFallback from "./client/model-fallback/index.ts";
 import contributeOmarchyTheme from "./client/omarchy-theme/index.ts";
 import contributePageScroll from "./client/page-scroll/index.ts";
 import { EstiveSettingsScreen } from "./client/settings.tsx";
+import contributeSidebarShortcuts from "./client/sidebar-shortcuts/index.tsx";
 import contributeTelegramBridge from "./client/telegram-bridge/index.ts";
 import contributeTokenRate from "./client/token-rate/index.tsx";
 import contributeUsagePace from "./client/usage-pace/index.tsx";
@@ -33,6 +34,7 @@ export default function contribute(client: PluginClientContext) {
     hostMonitor: () => contributeHostMonitor(client),
     agentAirial: () => contributeAgentAirial(client),
     telegramBridge: () => contributeTelegramBridge(client),
+    sidebarShortcuts: () => contributeSidebarShortcuts(client),
   });
 
   let stopped = false;

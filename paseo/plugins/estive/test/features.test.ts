@@ -20,6 +20,7 @@ test("General defaults match expectations while opt-in features default to disab
     hostMonitor: false,
     agentAirial: false,
     telegramBridge: false,
+    sidebarShortcuts: false,
   });
 });
 
@@ -66,7 +67,7 @@ test("every Estive feature belongs to one of the General, Workstation, or VPS se
       ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => item.key),
     ]),
     [
-      ["general", ["tokenRate", "usagePace", "agentChime", "modelFallback", "mcpServers"]],
+      ["general", ["tokenRate", "usagePace", "agentChime", "modelFallback", "mcpServers", "sidebarShortcuts"]],
       ["workstation", ["pageScroll", "omarchyTheme"]],
       ["vps", ["hostMonitor", "agentAirial", "telegramBridge"]],
     ],
