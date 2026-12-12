@@ -58,12 +58,29 @@ export const httpCustomAuthSchema = z.object({
 
 export const httpAuthRuleSchema = z.union([httpGitHubPresetSchema, httpCustomAuthSchema]);
 
+export const KNOWN_AIRIAL_PROVIDERS = [
+  { id: "antigravity", label: "Antigravity (Neon)", authBind: "~/.gemini/antigravity-cli/antigravity-oauth-token" },
+  { id: "claude", label: "Claude (Opus / Sonnet)", authBind: "~/.claude/.credentials.json" },
+  { id: "codex", label: "Codex (Sol / Astra)", authBind: "~/.codex/auth.json" },
+] as const;
+
+export const airialBitwardenConfigSchema = z.object({
+  bwPath: z.string().min(1).optional(),
+  sessionFile: z.string().min(1).optional(),
+});
+
+export const airialBitwardenSelectionSchema = z.object({
+  folderIds: z.array(z.string().min(1)).optional(),
+  itemIds: z.array(z.string().min(1)).optional(),
+});
+
 export const airialRuleSchema = z.object({
   id: z.string().min(1),
   label: z.string().min(1).optional(),
   enabled: z.boolean().optional(),
   match: airialMatchSchema,
   providerAuthBinds: z.array(bindMountSchema).optional(),
+  bitwarden: airialBitwardenSelectionSchema.optional(),
   ssh: z.array(sshHostSchema).optional(),
   http: z.array(httpAuthRuleSchema).optional(),
   extraRoBinds: z.array(z.string().min(1)).optional(),
@@ -81,8 +98,12 @@ export const airialSettingsSchema = z.object({
   enabled: z.boolean().optional(),
   bwrapPath: z.string().min(1).optional(),
   pastaPath: z.string().min(1).optional(),
+  bitwarden: airialBitwardenConfigSchema.optional(),
   rules: z.array(airialRuleSchema).default([]),
 });
+
+export type AirialBitwardenConfig = z.infer<typeof airialBitwardenConfigSchema>;
+export type AirialBitwardenSelection = z.infer<typeof airialBitwardenSelectionSchema>;
 
 export type BindMountInput = z.infer<typeof bindMountSchema>;
 export type SecretServiceMatcher = z.infer<typeof secretServiceMatcherSchema>;
@@ -105,7 +126,14 @@ export interface ResolvedSshHost {
   hostName?: string;
   user?: string;
   port?: number;
+  /** Host filesystem path to a private key (empty when `privateKeyPem` is supplied in memory from Bitwarden). */
   key: string;
+  /** Optional in-memory PEM private key loaded via `ssh-add -` stdin without touching disk. */
+  privateKeyPem?: string;
+  /** Optional OpenSSH public key line matching `privateKeyPem`. */
+  publicKey?: string;
+  /** Optional stable label used to name the mounted `.pub` file when `privateKeyPem` is used. */
+  keyLabel?: string;
 }
 
 export interface ResolvedHttpTarget {
@@ -123,6 +151,11 @@ export interface ResolvedHttpAuth {
   placeholderEnvVars: Record<string, string>;
 }
 
+export interface ResolvedAirialBitwardenSelection {
+  folderIds: string[];
+  itemIds: string[];
+}
+
 export interface ResolvedAirialRule {
   id: string;
   label: string;
@@ -132,6 +165,7 @@ export interface ResolvedAirialRule {
     cwdPrefixes: string[];
   };
   providerAuthBinds: ResolvedBindMount[];
+  bitwarden: ResolvedAirialBitwardenSelection;
   ssh: ResolvedSshHost[];
   http: HttpAuthRule[];
   extraRoBinds: string[];
@@ -149,6 +183,10 @@ export interface ResolvedAirialSettings {
   enabled: boolean;
   bwrapPath: string;
   pastaPath: string;
+  bitwarden: {
+    bwPath: string;
+    sessionFile?: string;
+  };
   rules: ResolvedAirialRule[];
 }
 
@@ -228,6 +266,10 @@ export function resolveAirialRule(rule: AirialRule): ResolvedAirialRule {
       cwdPrefixes: rule.match.cwdPrefixes ?? [],
     },
     providerAuthBinds: (rule.providerAuthBinds ?? []).map(resolveBindMount),
+    bitwarden: {
+      folderIds: [...new Set((rule.bitwarden?.folderIds ?? []).map((id) => id.trim()).filter(Boolean))],
+      itemIds: [...new Set((rule.bitwarden?.itemIds ?? []).map((id) => id.trim()).filter(Boolean))],
+    },
     ssh: (rule.ssh ?? []).map((entry) => ({
       host: entry.host,
       ...(entry.hostName ? { hostName: entry.hostName } : {}),
@@ -253,6 +295,10 @@ export function resolveAirialSettings(settings: AirialSettings): ResolvedAirialS
     enabled: settings.enabled ?? true,
     bwrapPath: settings.bwrapPath ?? "/usr/bin/bwrap",
     pastaPath: settings.pastaPath ?? "/usr/bin/pasta",
+    bitwarden: {
+      bwPath: settings.bitwarden?.bwPath?.trim() || "bw",
+      ...(settings.bitwarden?.sessionFile?.trim() ? { sessionFile: settings.bitwarden.sessionFile.trim() } : {}),
+    },
     rules: settings.rules.map(resolveAirialRule),
   };
 }
@@ -279,4 +325,64 @@ export const airialStatusRpc = defineRpc({
     httpProxyCount: z.number(),
     secretProxyCount: z.number(),
   }),
+});
+
+export const bitwardenCatalogFolderSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  itemCount: z.number(),
+});
+
+export const bitwardenCatalogItemSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  folderId: z.string().nullable(),
+  folderName: z.string().nullable(),
+  itemType: z.enum(["login", "note", "ssh", "other"]),
+  mode: z.enum(["ssh", "github", "http", "env", "unmapped"]),
+  blind: z.boolean(),
+  summary: z.string(),
+});
+
+export const bitwardenCatalogOutputSchema = z.object({
+  bwAvailable: z.boolean(),
+  bwPath: z.string(),
+  unlocked: z.boolean(),
+  sessionSource: z.enum(["memory", "file", "env", "none"]),
+  syncedAt: z.string().nullable(),
+  error: z.string().nullable(),
+  folders: z.array(bitwardenCatalogFolderSchema),
+  items: z.array(bitwardenCatalogItemSchema),
+});
+
+export type BitwardenCatalogFolder = z.infer<typeof bitwardenCatalogFolderSchema>;
+export type BitwardenCatalogItem = z.infer<typeof bitwardenCatalogItemSchema>;
+export type BitwardenCatalogOutput = z.infer<typeof bitwardenCatalogOutputSchema>;
+
+export const airialBitwardenCatalogRpc = defineRpc({
+  name: "airial.bitwarden.catalog",
+  input: z.object({
+    refresh: z.boolean().optional(),
+  }),
+  output: bitwardenCatalogOutputSchema,
+});
+
+export const airialBitwardenSyncRpc = defineRpc({
+  name: "airial.bitwarden.sync",
+  input: z.object({}),
+  output: bitwardenCatalogOutputSchema,
+});
+
+export const airialBitwardenUnlockRpc = defineRpc({
+  name: "airial.bitwarden.unlock",
+  input: z.object({
+    password: z.string().min(1),
+  }),
+  output: bitwardenCatalogOutputSchema,
+});
+
+export const airialBitwardenLockRpc = defineRpc({
+  name: "airial.bitwarden.lock",
+  input: z.object({}),
+  output: bitwardenCatalogOutputSchema,
 });

@@ -195,7 +195,9 @@ export function buildSshConfigContent(
     if (entry.user) lines.push(`  User ${entry.user}`);
     if (entry.port) lines.push(`  Port ${entry.port}`);
     lines.push(`  IdentityFile ${posix.join(airialMountDir, "pub", pubFilenames[idx])}`);
-    lines.push("  IdentitiesOnly yes");
+    if (entry.host !== "*") {
+      lines.push("  IdentitiesOnly yes");
+    }
     lines.push("");
   });
 
@@ -495,7 +497,61 @@ export class SshAgentManager {
       const usedPubNames = new Map<string, string>();
       const pubFilenames: string[] = [];
 
+      const listAgentPubKeys = (): string[] => {
+        try {
+          return execFileSync("ssh-add", ["-L"], {
+            encoding: "utf8",
+            stdio: ["ignore", "pipe", "ignore"],
+            env: { ...process.env, SSH_AUTH_SOCK: upstreamSock },
+          })
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter(Boolean);
+        } catch {
+          return [];
+        }
+      };
+
       hosts.forEach((h) => {
+        if (h.privateKeyPem) {
+          const pemHash = createHash("sha256").update(h.privateKeyPem).digest("hex").slice(0, 16);
+          const dedupeKey = `pem:${pemHash}`;
+          const pubFile = derivePubFilename(h.keyLabel || `bw-${pemHash}`, usedPubNames);
+          pubFilenames.push(pubFile);
+
+          if (!addedKeys.has(dedupeKey)) {
+            addedKeys.add(dedupeKey);
+            const beforeKeys = h.publicKey ? null : new Set(listAgentPubKeys());
+            try {
+              execFileSync("ssh-add", ["-"], {
+                input: h.privateKeyPem.endsWith("\n") ? h.privateKeyPem : `${h.privateKeyPem}\n`,
+                stdio: ["pipe", "ignore", "pipe"],
+                env: {
+                  ...process.env,
+                  SSH_AUTH_SOCK: upstreamSock,
+                  SSH_ASKPASS_REQUIRE: "force",
+                  DISPLAY: "",
+                },
+              });
+            } catch (err) {
+              const msg = err instanceof Error ? err.message : String(err);
+              throw new Error(`agent-airial: failed to load in-memory SSH key "${h.keyLabel ?? h.host}" into isolated agent: ${msg}`);
+            }
+
+            let pubText = h.publicKey?.trim() ? `${h.publicKey.trim()}\n` : "";
+            if (!pubText && beforeKeys) {
+              const afterKeys = listAgentPubKeys();
+              const added = afterKeys.find((line) => !beforeKeys.has(line)) ?? afterKeys[afterKeys.length - 1];
+              if (!added) {
+                throw new Error(`agent-airial: failed to derive public key from in-memory SSH key "${h.keyLabel ?? h.host}"`);
+              }
+              pubText = `${added}\n`;
+            }
+            writeFileSync(join(pubDir, pubFile), pubText, { mode: 0o644 });
+          }
+          return;
+        }
+
         const keyPath = canonicalizePath(h.key, this.homeDir);
         if (!existsSync(keyPath)) {
           throw new Error(`agent-airial: SSH key "${h.key}" (resolved "${keyPath}") not found for rule "${ruleId}"`);
@@ -597,20 +653,31 @@ export class SshAgentManager {
   }
 
   reconcile(rules: readonly ResolvedAirialRule[]): void {
-    const activeHostSigs = new Map<string, string>();
+    const activeRuleIds = new Set<string>();
+    const staticHostSigs = new Map<string, string>();
     for (const rule of rules) {
-      if (rule.enabled && rule.ssh.length > 0) {
-        activeHostSigs.set(rule.id, computeHostsSignature(rule.ssh));
+      if (!rule.enabled) continue;
+      const hasBitwarden = rule.bitwarden.folderIds.length > 0 || rule.bitwarden.itemIds.length > 0;
+      if (rule.ssh.length > 0 || hasBitwarden) {
+        activeRuleIds.add(rule.id);
+        if (!hasBitwarden) {
+          staticHostSigs.set(rule.id, computeHostsSignature(rule.ssh));
+        }
       }
     }
     for (const [key, pending] of this.starting.entries()) {
-      if (!activeHostSigs.has(pending.ruleId)) {
+      if (!activeRuleIds.has(pending.ruleId)) {
         pending.cancelled = true;
         this.starting.delete(key);
       }
     }
     for (const [ruleId, running] of [...this.agents.entries()]) {
-      if (activeHostSigs.get(ruleId) !== running.hostsSignature) {
+      if (!activeRuleIds.has(ruleId)) {
+        this.stopRule(ruleId);
+        continue;
+      }
+      const staticSig = staticHostSigs.get(ruleId);
+      if (staticSig !== undefined && staticSig !== running.hostsSignature) {
         this.stopRule(ruleId);
       }
     }
