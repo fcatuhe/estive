@@ -8,6 +8,7 @@ import {
   telegramSettingsSchema,
   telegramStatusRpc,
 } from "../../shared/telegram-bridge/settings.ts";
+import type { BitwardenVaultManager } from "../agent-airial/bitwarden.ts";
 import type { FallbackChainBridge } from "../model-fallback/index.ts";
 import { TelegramBridgeManager } from "./bridge.ts";
 import { FilePendingReplyStore, defaultPendingRepliesPath } from "./pending-store.ts";
@@ -20,7 +21,7 @@ export interface TelegramBridgeServerHandle {
 
 export function registerTelegramBridgeServer(
   server: PluginServerContext,
-  options: { fallbackBridge?: FallbackChainBridge } = {},
+  options: { fallbackBridge?: FallbackChainBridge; bitwarden?: BitwardenVaultManager } = {},
 ): TelegramBridgeServerHandle {
   const settingsHandle = server.registerSettings(telegramSettings);
   let cachedSettings: ResolvedTelegramSettings = resolveTelegramSettings(telegramSettingsSchema.parse({}));
@@ -85,6 +86,7 @@ export function registerTelegramBridgeServer(
   const manager = new TelegramBridgeManager(getPaseo, getDaemonActions, {
     pendingStore: new FilePendingReplyStore(defaultPendingRepliesPath()),
     ...(options.fallbackBridge ? { fallbackBridge: options.fallbackBridge } : {}),
+    ...(options.bitwarden ? { resolveBitwardenSecret: (ref) => options.bitwarden!.resolveSecretValue(ref) } : {}),
   });
 
   server.handle(telegramStatusRpc, async () => {
@@ -127,9 +129,7 @@ export function registerTelegramBridgeServer(
       const stopSettings = settingsHandle.subscribe((state) => {
         if (!featureEnabled || startGen !== generation) return;
         if (state.status === "ready") {
-          void applyIfCurrent(state.values).catch((error) =>
-            console.error("[telegram-bridge] reload failed:", error),
-          );
+          void applyIfCurrent(state.values).catch((error) => console.error("[telegram-bridge] reload failed:", error));
         }
       });
 

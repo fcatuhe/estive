@@ -30,6 +30,7 @@ export const telegramRouteSchema = z
     id: z.string().min(1),
     enabled: z.boolean().optional(),
     botToken: z.string().min(1).optional(),
+    botTokenBitwardenItem: z.string().min(1).optional(),
     botTokenEnv: z.string().min(1).optional(),
     botTokenSecretTool: secretToolRefSchema.optional(),
     chatId: z.string().min(1),
@@ -138,6 +139,7 @@ export interface ResolvedTelegramRoute {
   id: string;
   enabled: boolean;
   botToken?: string;
+  botTokenBitwardenItem?: string;
   botTokenEnv?: string;
   botTokenSecretTool?: SecretToolRef;
   chatId: string;
@@ -202,6 +204,7 @@ export function resolveTelegramRoute(route: TelegramRoute): ResolvedTelegramRout
     id: route.id,
     enabled: route.enabled ?? true,
     botToken: route.botToken,
+    botTokenBitwardenItem: route.botTokenBitwardenItem,
     botTokenEnv: route.botTokenEnv,
     botTokenSecretTool: route.botTokenSecretTool,
     chatId: route.chatId,

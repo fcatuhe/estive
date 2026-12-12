@@ -55,7 +55,10 @@ export default function contribute(server: PluginServerContext) {
   });
   const stopAgentChime = registerAgentChimeServer(server);
   const modelFallback = registerModelFallbackServer(server, featuresReady);
-  const telegramBridge = registerTelegramBridgeServer(server, { fallbackBridge: modelFallback.bridge });
+  const telegramBridge = registerTelegramBridgeServer(server, {
+    fallbackBridge: modelFallback.bridge,
+    bitwarden: agentAirial.bitwarden,
+  });
   const usagePace = registerUsagePaceServer(server);
 
   const controller = createFeatureController({

@@ -62,9 +62,17 @@ export class TelegramApiError extends Error {
   }
 }
 
-export async function resolveRouteBotToken(route: TelegramRoute): Promise<string | null> {
+export interface ResolveBotTokenOptions {
+  resolveBitwardenSecret?: (itemIdOrName: string) => Promise<string | null>;
+}
+
+export async function resolveRouteBotToken(route: TelegramRoute, options: ResolveBotTokenOptions = {}): Promise<string | null> {
   if (route.botToken && route.botToken.trim().length > 0) {
     return route.botToken.trim();
+  }
+  if (route.botTokenBitwardenItem && options.resolveBitwardenSecret) {
+    const val = (await options.resolveBitwardenSecret(route.botTokenBitwardenItem))?.trim();
+    if (val) return val;
   }
   if (route.botTokenEnv) {
     const val = process.env[route.botTokenEnv]?.trim();

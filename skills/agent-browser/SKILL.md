@@ -34,12 +34,12 @@ On Linux the binary is the distro wrapper found on `PATH`, `brave-origin` or `ch
 
 ## One browser, one tab per agent
 
-Everything runs in one headed browser on the profile `agent-browser`. Each agent works in its own tab.
+Everything runs in one headed browser — either the dedicated `agent-browser` profile created by `setup.sh`, or the machine's main browser exposing CDP on `127.0.0.1:9222` (when `~/.agent-browser/config.json` omits `profile`, as on `azade-thinkpad`, or when `AGENT_BROWSER_CDP_PORT` is set). Each agent works in its own pinned tab.
 
-1. Get the CDP url. Cold, this launches the browser on `keeper.html`, the tab that holds the window open once every agent has left. Warm, it prints the running browser's url and navigates nothing, so re-running is safe.
+1. Get the CDP url. Cold, this launches the browser (on `keeper.html` in dedicated mode, or via `omarchy-launch-browser` in attached-CDP mode). Warm, it prints the running browser's url and navigates nothing, so re-running is safe.
 
    ```bash
-   CDP=$(agent-browser --session agent-browser get cdp-url)
+   CDP=$(~/.agents/skills/agent-browser/cdp.sh)
    ```
 
 2. Work on your own tab, every command carrying `--cdp "$CDP"`:

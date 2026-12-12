@@ -64,6 +64,7 @@ export const KNOWN_AIRIAL_PROVIDERS = [
   { id: "codex", label: "Codex (Sol / Astra)", authBind: "~/.codex/auth.json" },
 ] as const;
 
+export const DEFAULT_BITWARDEN_CREDENTIAL_NAME = "bw-master";
 export const DEFAULT_BITWARDEN_PASSWORD_CMD_ENV = "BW_PASSWORD_CMD";
 
 export const bitwardenPasswordCommandSchema = z.union([z.string().min(1), z.array(z.string().min(1)).min(1)]);
@@ -71,6 +72,7 @@ export const bitwardenPasswordCommandSchema = z.union([z.string().min(1), z.arra
 export const airialBitwardenConfigSchema = z.object({
   bwPath: z.string().min(1).optional(),
   sessionFile: z.string().min(1).optional(),
+  passwordFile: z.string().min(1).optional(),
   passwordCommand: bitwardenPasswordCommandSchema.optional(),
 });
 
@@ -210,6 +212,7 @@ export interface ResolvedAirialSettings {
   bitwarden: {
     bwPath: string;
     sessionFile?: string;
+    passwordFile?: string;
     passwordCommand?: string | string[];
   };
   rules: ResolvedAirialRule[];
@@ -340,6 +343,7 @@ export function resolveAirialSettings(settings: AirialSettings): ResolvedAirialS
     bitwarden: {
       bwPath: settings.bitwarden?.bwPath?.trim() || "bw",
       ...(settings.bitwarden?.sessionFile?.trim() ? { sessionFile: settings.bitwarden.sessionFile.trim() } : {}),
+      ...(settings.bitwarden?.passwordFile?.trim() ? { passwordFile: settings.bitwarden.passwordFile.trim() } : {}),
       ...(settings.bitwarden?.passwordCommand
         ? {
             passwordCommand: Array.isArray(settings.bitwarden.passwordCommand)
@@ -401,7 +405,7 @@ export const bitwardenCatalogOutputSchema = z.object({
   bwAvailable: z.boolean(),
   bwPath: z.string(),
   unlocked: z.boolean(),
-  sessionSource: z.enum(["memory", "command", "file", "env", "none"]),
+  sessionSource: z.enum(["memory", "credential", "command", "file", "env", "none"]),
   syncedAt: z.string().nullable(),
   error: z.string().nullable(),
   folders: z.array(bitwardenCatalogFolderSchema),

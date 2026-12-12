@@ -134,9 +134,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
 /** Canonical ordered list of Estive settings screens, derived from ESTIVE_FEATURE_ITEMS. */
 export const ESTIVE_SETTINGS_SCREENS: readonly EstiveSettingsScreenMeta[] = [
   { id: "estive", title: "Estive", icon: "SlidersHorizontal" },
-  ...ESTIVE_FEATURE_ITEMS.flatMap((item) =>
-    item.settingsScreen ? [{ ...item.settingsScreen, feature: item.key }] : [],
-  ),
+  ...ESTIVE_FEATURE_ITEMS.flatMap((item) => (item.settingsScreen ? [{ ...item.settingsScreen, feature: item.key }] : [])),
 ];
 
 export type FeatureLifecycle = Record<EstiveFeatureKey, () => () => void>;

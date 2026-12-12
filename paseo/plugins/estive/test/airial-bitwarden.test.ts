@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -16,6 +16,7 @@ import {
 } from "../server/agent-airial/bitwarden.ts";
 import { isExecutable } from "../server/agent-airial/airial.ts";
 import { SshAgentManager } from "../server/agent-airial/ssh-agent.ts";
+import { resolveRouteBotToken } from "../server/telegram-bridge/telegram-api.ts";
 import { AIRIAL_PLACEHOLDER_TOKEN, airialSettingsSchema, resolveAirialSettings } from "../shared/agent-airial/settings.ts";
 
 const FAKE_PEM =
@@ -442,5 +443,82 @@ describe("agent-airial Bitwarden integration", () => {
     const resolved = await mgrFromConfig.resolveRuleSecrets("airial-azade", { sshKeys: [], folderIds: ["f-azade"], itemIds: [] });
     assert.deepEqual(argvSeen, [["security", "find-generic-password", "-w", "-s", "bw-master"]]);
     assert.equal(resolved.httpTargets[0]?.secretValue, "pat_secret_value");
+  });
+
+  it("auto-unlocks Bitwarden from $CREDENTIALS_DIRECTORY/bw-master or bitwarden.passwordFile via --passwordfile and resolves single secrets for Telegram", async () => {
+    const tempBase = mkdtempSync(join(tmpdir(), "estive-bw-cred-"));
+    const credDir = join(tempBase, "creds");
+    mkdirSync(credDir, { recursive: true });
+    const credFile = join(credDir, "bw-master");
+    writeFileSync(credFile, "SUPER_MASTER_FROM_SYSTEMD_CREDS\n", { mode: 0o600 });
+
+    const folders: BwFolder[] = [{ id: "f-azade", name: "Azade" }];
+    const items: BwItem[] = [
+      {
+        id: "item-tg-azade",
+        name: "Azade Telegram Bot",
+        folderId: "f-azade",
+        type: 2,
+        notes: "123456:ABCDEF_BOT_TOKEN",
+      },
+      {
+        id: "item-tg-huttix",
+        name: "Huttix Telegram Bot",
+        folderId: "f-azade",
+        type: 1,
+        login: { password: "789012:ZYXWVU_HUTTIX_TOKEN" },
+      },
+    ];
+
+    try {
+      let unlockCalls = 0;
+      const seenUnlockArgs: string[][] = [];
+      const mgr = new BitwardenVaultManager({
+        hostEnv: { CREDENTIALS_DIRECTORY: credDir },
+        resolveBwPath: () => "/usr/local/bin/bw",
+        execBw: async (_bwPath, args, opts) => {
+          if (args[0] === "unlock") {
+            unlockCalls += 1;
+            seenUnlockArgs.push([...args]);
+            return "session-from-cred-file\n";
+          }
+          assert.equal(opts.env.BW_SESSION, "session-from-cred-file");
+          if (args[0] === "sync") return "ok";
+          if (args[0] === "list" && args[1] === "folders") return JSON.stringify(folders);
+          if (args[0] === "list" && args[1] === "items") return JSON.stringify(items);
+          throw new Error(`Unexpected args: ${args.join(" ")}`);
+        },
+      });
+
+      const catalog = await mgr.getCatalog();
+      assert.equal(catalog.unlocked, true);
+      assert.equal(catalog.sessionSource, "credential");
+      assert.equal(unlockCalls, 1);
+      assert.deepEqual(seenUnlockArgs[0], ["unlock", "--raw", "--nointeraction", "--passwordfile", credFile]);
+
+      // Resolve Telegram bot tokens by Bitwarden item ID or exact name
+      const byId = await resolveRouteBotToken(
+        { id: "azade", chatId: "123", workspaceCwd: "/tmp", provider: "claude", botTokenBitwardenItem: "item-tg-azade" },
+        { resolveBitwardenSecret: (ref) => mgr.resolveSecretValue(ref) },
+      );
+      assert.equal(byId, "123456:ABCDEF_BOT_TOKEN");
+
+      const byName = await resolveRouteBotToken(
+        { id: "huttix", chatId: "456", workspaceCwd: "/tmp", provider: "claude", botTokenBitwardenItem: "huttix telegram bot" },
+        { resolveBitwardenSecret: (ref) => mgr.resolveSecretValue(ref) },
+      );
+      assert.equal(byName, "789012:ZYXWVU_HUTTIX_TOKEN");
+
+      // Explicit bitwarden.passwordFile overrides CREDENTIALS_DIRECTORY
+      const explicitFile = join(tempBase, "custom-pw");
+      writeFileSync(explicitFile, "EXPLICIT_FILE_PW\n", { mode: 0o600 });
+      mgr.configure({ bwPath: "bw", passwordFile: explicitFile });
+      const synced = await mgr.sync();
+      assert.equal(synced.unlocked, true);
+      assert.equal(synced.sessionSource, "credential");
+      assert.deepEqual(seenUnlockArgs[1], ["unlock", "--raw", "--nointeraction", "--passwordfile", explicitFile]);
+    } finally {
+      rmSync(tempBase, { recursive: true, force: true });
+    }
   });
 });
