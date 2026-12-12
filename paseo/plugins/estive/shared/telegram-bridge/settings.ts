@@ -1,11 +1,6 @@
 import { defineRpc, defineSettings } from "@getpaseo/plugin";
 import { z } from "zod";
 
-export const secretToolRefSchema = z.object({
-  service: z.string().min(1),
-  type: z.string().min(1),
-});
-
 export const telegramTopicOverrideSchema = z.object({
   enabled: z.boolean().optional(),
   topicName: z.string().min(1).optional(),
@@ -32,7 +27,6 @@ export const telegramRouteSchema = z
     botToken: z.string().min(1).optional(),
     botTokenBitwardenItem: z.string().min(1).optional(),
     botTokenEnv: z.string().min(1).optional(),
-    botTokenSecretTool: secretToolRefSchema.optional(),
     chatId: z.string().min(1),
     topicId: z.number().int().positive().optional(),
     perTopicSessions: z.boolean().optional(),
@@ -118,7 +112,6 @@ export const telegramSettingsSchema = z.object({
   modelShortcuts: z.record(telegramModelShortcutNameSchema, telegramModelShortcutSchema).optional(),
 });
 
-export type SecretToolRef = z.infer<typeof secretToolRefSchema>;
 export type TelegramTopicOverride = z.infer<typeof telegramTopicOverrideSchema>;
 export type TelegramRoute = z.infer<typeof telegramRouteSchema>;
 export type TelegramSettings = z.infer<typeof telegramSettingsSchema>;
@@ -141,7 +134,6 @@ export interface ResolvedTelegramRoute {
   botToken?: string;
   botTokenBitwardenItem?: string;
   botTokenEnv?: string;
-  botTokenSecretTool?: SecretToolRef;
   chatId: string;
   topicId?: number;
   perTopicSessions: boolean;
@@ -206,7 +198,6 @@ export function resolveTelegramRoute(route: TelegramRoute): ResolvedTelegramRout
     botToken: route.botToken,
     botTokenBitwardenItem: route.botTokenBitwardenItem,
     botTokenEnv: route.botTokenEnv,
-    botTokenSecretTool: route.botTokenSecretTool,
     chatId: route.chatId,
     topicId: route.topicId,
     perTopicSessions: route.perTopicSessions ?? false,

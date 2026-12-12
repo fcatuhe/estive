@@ -20,14 +20,9 @@ export const airialMatchSchema = z.object({
   cwdPrefixes: z.array(z.string().min(1)).optional(),
 });
 
-export const secretServiceMatcherSchema = z.record(z.string().min(1), z.string()).refine((entry) => Object.keys(entry).length > 0, {
-  message: "Each secretServiceAllowlist entry must match at least one attribute",
-});
-
 export const secretSourceSchema = z.union([
   z.object({ file: z.string().min(1) }).strict(),
   z.object({ env: z.string().min(1) }).strict(),
-  z.object({ secretService: secretServiceMatcherSchema }).strict(),
 ]);
 
 export const sshHostSchema = z.object({
@@ -102,7 +97,6 @@ export const airialRuleSchema = z.object({
   extraRoBinds: z.array(z.string().min(1)).optional(),
   extraRwBinds: z.array(z.string().min(1)).optional(),
   extraEnv: z.record(z.string().min(1), z.string()).optional(),
-  secretServiceAllowlist: z.array(secretServiceMatcherSchema).optional(),
   unshareNet: z.boolean().optional(),
   isolateLoopback: z.boolean().optional(),
   allowPaseoMcp: z.boolean().optional(),
@@ -123,7 +117,6 @@ export type AirialBitwardenSshKey = z.infer<typeof airialBitwardenSshKeySchema>;
 export type AirialBitwardenSelection = z.infer<typeof airialBitwardenSelectionSchema>;
 
 export type BindMountInput = z.infer<typeof bindMountSchema>;
-export type SecretServiceMatcher = z.infer<typeof secretServiceMatcherSchema>;
 export type SecretSource = z.infer<typeof secretSourceSchema>;
 export type SshHostInput = z.infer<typeof sshHostSchema>;
 export type HttpGitHubPreset = z.infer<typeof httpGitHubPresetSchema>;
@@ -197,7 +190,6 @@ export interface ResolvedAirialRule {
   extraRoBinds: string[];
   extraRwBinds: string[];
   extraEnv: Record<string, string>;
-  secretServiceAllowlist: SecretServiceMatcher[];
   unshareNet: boolean;
   isolateLoopback: boolean;
   allowPaseoMcp: boolean;
@@ -326,7 +318,6 @@ export function resolveAirialRule(rule: AirialRule): ResolvedAirialRule {
     extraRoBinds: rule.extraRoBinds ?? [],
     extraRwBinds: rule.extraRwBinds ?? [],
     extraEnv: rule.extraEnv ?? {},
-    secretServiceAllowlist: rule.secretServiceAllowlist ?? [],
     unshareNet: rule.unshareNet ?? false,
     isolateLoopback: rule.isolateLoopback ?? true,
     allowPaseoMcp: rule.allowPaseoMcp ?? false,
@@ -376,7 +367,6 @@ export const airialStatusRpc = defineRpc({
     activeRuleCount: z.number(),
     sshAgentCount: z.number(),
     httpProxyCount: z.number(),
-    secretProxyCount: z.number(),
   }),
 });
 

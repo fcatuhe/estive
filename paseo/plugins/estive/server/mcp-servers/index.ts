@@ -19,6 +19,7 @@ import {
   mcpServersStatusRpc,
 } from "../../shared/mcp-servers/settings.ts";
 import { resolveSecretSource } from "../agent-airial/http-proxy.ts";
+import type { BitwardenVaultManager } from "../vault/bitwarden.ts";
 import { McpOAuthManager } from "./oauth.ts";
 import { McpAuthProxy } from "./proxy.ts";
 import { FileMcpTokenStore, type McpTokenStore, defaultMcpTokensPath } from "./token-store.ts";
@@ -38,7 +39,30 @@ export function resolveMcpSecretValue(value: McpSecretValue, homeDir: string = h
   if ("file" in value) {
     return `${prefix}${resolveSecretSource({ file: value.file }, homeDir, env)}`;
   }
-  return `${prefix}${resolveSecretSource({ secretService: value.secretService }, homeDir, env)}`;
+  throw new Error(`mcp-servers: Bitwarden secret "${value.bitwarden}" requires async Bitwarden vault resolution`);
+}
+
+export async function resolveMcpSecretValueAsync(
+  value: McpSecretValue,
+  options: {
+    homeDir?: string;
+    env?: NodeJS.ProcessEnv;
+    resolveBitwardenSecret?: (itemIdOrName: string) => Promise<string | null>;
+  } = {},
+): Promise<string> {
+  if (typeof value === "string") return value;
+  const prefix = value.prefix ?? "";
+  if ("bitwarden" in value) {
+    if (!options.resolveBitwardenSecret) {
+      throw new Error(`mcp-servers: Bitwarden vault is unavailable for secret "${value.bitwarden}"`);
+    }
+    const secret = await options.resolveBitwardenSecret(value.bitwarden);
+    if (!secret) {
+      throw new Error(`mcp-servers: Bitwarden secret "${value.bitwarden}" not found or vault is locked`);
+    }
+    return `${prefix}${secret}`;
+  }
+  return resolveMcpSecretValue(value, options.homeDir ?? homedir(), options.env ?? process.env);
 }
 
 function normalizePathPrefix(prefix: string, homeDir: string): string {
@@ -173,7 +197,7 @@ export interface BuildInjectedMcpServersOptions {
   };
   oauth: McpOAuthManager;
   ensureProxy: () => Promise<{ urlFor: (name: string) => string; authHeaders: (name: string) => Record<string, string> }>;
-  resolveSecret?: (value: McpSecretValue) => string;
+  resolveSecret?: (value: McpSecretValue) => string | Promise<string>;
   homeDir?: string;
   onError?: (serverName: string, message: string) => void;
 }
@@ -200,7 +224,7 @@ export async function buildInjectedMcpServers(options: BuildInjectedMcpServersOp
       try {
         const env: Record<string, string> = {};
         for (const [key, secretValue] of Object.entries(entry.env)) {
-          env[key] = resolveSecret(secretValue);
+          env[key] = await resolveSecret(secretValue);
         }
         injected[name] = {
           type: "stdio",
@@ -255,13 +279,17 @@ export async function buildInjectedMcpServers(options: BuildInjectedMcpServersOp
 export function registerMcpServersServer(
   server: PluginServerContext,
   featuresReady: Promise<boolean>,
-  options: { tokenStore?: McpTokenStore } = {},
+  options: { tokenStore?: McpTokenStore; bitwarden?: BitwardenVaultManager } = {},
 ): McpServersServerHandle {
   const settingsHandle = server.registerSettings(mcpServersSettings);
   const tokenStore = options.tokenStore ?? new FileMcpTokenStore(defaultMcpTokensPath());
   const runtimeErrors = new Map<string, string>();
+  const resolveSecretAsync = (value: McpSecretValue) =>
+    resolveMcpSecretValueAsync(value, {
+      resolveBitwardenSecret: options.bitwarden ? (idOrName) => options.bitwarden!.resolveSecretValue(idOrName) : undefined,
+    });
   const oauth = new McpOAuthManager(tokenStore, {
-    resolveSecret: (value) => resolveMcpSecretValue(value),
+    resolveSecret: resolveSecretAsync,
   });
 
   let cachedSettings: McpServersSettings = mcpServersSettingsSchema.parse({});
@@ -276,10 +304,10 @@ export function registerMcpServersServer(
 
   const proxy = new McpAuthProxy({
     getServer: getRemoteServer,
-    resolveHeaders: (_name, entry) => {
+    resolveHeaders: async (_name, entry) => {
       const resolved: Record<string, string> = {};
       for (const [key, value] of Object.entries(entry.headers)) {
-        resolved[key] = resolveMcpSecretValue(value);
+        resolved[key] = await resolveSecretAsync(value);
       }
       return resolved;
     },
@@ -390,6 +418,7 @@ export function registerMcpServersServer(
       request,
       oauth,
       ensureProxy: ensureProxyStarted,
+      resolveSecret: resolveSecretAsync,
       onError: (name, message) => {
         runtimeErrors.set(name, message);
         console.error(`[mcp-servers] skipping "${name}" on agent open: ${message}`);

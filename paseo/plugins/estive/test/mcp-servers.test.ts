@@ -11,6 +11,7 @@ import {
   computeServerRuntimeStatus,
   matchesMcpServerScope,
   resolveMcpSecretValue,
+  resolveMcpSecretValueAsync,
 } from "../server/mcp-servers/index.ts";
 import { McpOAuthManager, isValidCimdClientIdUrl, parseCallbackInput } from "../server/mcp-servers/oauth.ts";
 import { McpAuthProxy, PROXY_AUTH_HEADER } from "../server/mcp-servers/proxy.ts";
@@ -609,4 +610,23 @@ test("buildInjectedMcpServers scopes servers across providers, skips unauthentic
     oauth.dispose();
     rmSync(tempDir, { recursive: true, force: true });
   }
+});
+
+test("resolveMcpSecretValueAsync resolves Bitwarden secrets with optional prefix", async () => {
+  const val = await resolveMcpSecretValueAsync(
+    { bitwarden: "linear-api-key", prefix: "Bearer " },
+    {
+      resolveBitwardenSecret: async (ref) => (ref === "linear-api-key" ? "lin_secret_xyz" : null),
+    },
+  );
+  assert.equal(val, "Bearer lin_secret_xyz");
+
+  await assert.rejects(
+    () =>
+      resolveMcpSecretValueAsync(
+        { bitwarden: "missing-key" },
+        { resolveBitwardenSecret: async () => null },
+      ),
+    /not found or vault is locked/,
+  );
 });

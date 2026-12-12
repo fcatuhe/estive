@@ -40,7 +40,7 @@ const HOP_BY_HOP_RESPONSE_HEADERS = new Set([
 
 export interface McpAuthProxyOptions {
   getServer: (name: string) => McpRemoteServerEntry | undefined;
-  resolveHeaders: (name: string, server: McpRemoteServerEntry) => Record<string, string>;
+  resolveHeaders: (name: string, server: McpRemoteServerEntry) => Record<string, string> | Promise<Record<string, string>>;
   oauth: McpOAuthManager;
   fetchImpl?: typeof fetch;
   onServerError?: (name: string, error: string) => void;
@@ -212,7 +212,7 @@ export class McpAuthProxy {
         forwarded[lower] = Array.isArray(value) ? value.join(", ") : value;
       }
 
-      const staticHeaders = this.#options.resolveHeaders(serverName, serverConfig);
+      const staticHeaders = await this.#options.resolveHeaders(serverName, serverConfig);
       for (const [key, value] of Object.entries(staticHeaders)) {
         forwarded[key.toLowerCase()] = value;
       }

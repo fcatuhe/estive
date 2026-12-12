@@ -7,15 +7,11 @@ export const DEFAULT_LOOPBACK_REDIRECT_URI = "http://127.0.0.1:47891/oauth/callb
 export const DEFAULT_OAUTH_CLIENT_NAME = "Estive MCP Client";
 export const DEFAULT_MCP_PROVIDERS = ["antigravity", "claude", "codex", "pi"] as const;
 
-const secretServiceMatcherSchema = z.record(z.string().min(1), z.string()).refine((entry) => Object.keys(entry).length > 0, {
-  message: "secretService matcher must specify at least one attribute",
-});
-
 export const mcpSecretValueSchema = z.union([
   z.string(),
+  z.object({ bitwarden: z.string().min(1), prefix: z.string().optional() }).strict(),
   z.object({ env: z.string().min(1), prefix: z.string().optional() }).strict(),
   z.object({ file: z.string().min(1), prefix: z.string().optional() }).strict(),
-  z.object({ secretService: secretServiceMatcherSchema, prefix: z.string().optional() }).strict(),
 ]);
 
 export type McpSecretValue = z.infer<typeof mcpSecretValueSchema>;

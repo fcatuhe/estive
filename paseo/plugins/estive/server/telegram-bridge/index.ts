@@ -8,7 +8,7 @@ import {
   telegramSettingsSchema,
   telegramStatusRpc,
 } from "../../shared/telegram-bridge/settings.ts";
-import type { BitwardenVaultManager } from "../agent-airial/bitwarden.ts";
+import type { BitwardenVaultManager } from "../vault/bitwarden.ts";
 import type { FallbackChainBridge } from "../model-fallback/index.ts";
 import { TelegramBridgeManager } from "./bridge.ts";
 import { FilePendingReplyStore, defaultPendingRepliesPath } from "./pending-store.ts";
