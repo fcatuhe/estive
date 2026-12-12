@@ -8,6 +8,9 @@ import {
   type TelegramDaemonActions,
   resolveRouteAgentConfig,
 } from "../server/telegram-bridge/bridge.ts";
+import type { FallbackChainBridge } from "../server/model-fallback/index.ts";
+import { resolveAliasOnChain } from "../server/model-fallback/fallback.ts";
+import { fallbackSettingsSchema, resolveFallbackSettings } from "../shared/model-fallback/settings.ts";
 import {
   type TelegramMessage,
   type TelegramUpdate,
@@ -243,6 +246,7 @@ describe("telegram-bridge model shortcuts", () => {
       initialAgent?: HarnessAgent | null;
       modelShortcuts?: Record<string, string | { provider: string; model?: string; thinkingOptionId?: string; modeId?: string }>;
       failProviderSwitch?: boolean;
+      fallbackBridge?: FallbackChainBridge;
     } = {},
   ) {
     let activeAgent: HarnessAgent | null = options.initialAgent ?? null;
@@ -470,7 +474,10 @@ describe("telegram-bridge model shortcuts", () => {
     const manager = new TelegramBridgeManager(
       async () => paseo,
       async () => daemonActions,
-      { createClient: () => client },
+      {
+        createClient: () => client,
+        ...(options.fallbackBridge ? { fallbackBridge: options.fallbackBridge } : {}),
+      },
     );
     managers.push(manager);
 
@@ -702,5 +709,73 @@ describe("telegram-bridge model shortcuts", () => {
     await waitFor(() => h.agentSends.length === 1 && h.hasTimelineSubscriber());
     assert.equal(h.agentSends[0].text, "Message normal");
     assert.equal(h.providerSwitches.length, 1);
+  });
+
+  it("uses shared fallback chain aliases and notifies the user when a requested alias falls back to the next model", async () => {
+    const chainSettings = resolveFallbackSettings(
+      fallbackSettingsSchema.parse({
+        rules: [
+          {
+            id: "default",
+            chain: [
+              { provider: "antigravity", model: "gemini-4-neon", alias: "neon" },
+              { provider: "claude", model: "claude-opus-5-5", alias: "opus" },
+              { provider: "codex", model: "gpt-6.2-sol", alias: "sol" },
+            ],
+          },
+        ],
+      }),
+    );
+    const exhausted = new Set<string>(["antigravity/gemini-4-neon"]);
+    const reasons = new Map<string, string>([["antigravity/gemini-4-neon", "HTTP 429 rate limit"]]);
+    const fallbackBridge: FallbackChainBridge = {
+      async ensureLoaded() {},
+      getShortcuts: () => [
+        { name: "neon", provider: "antigravity", model: "gemini-4-neon" },
+        { name: "opus", provider: "claude", model: "claude-opus-5-5" },
+        { name: "sol", provider: "codex", model: "gpt-6.2-sol" },
+      ],
+      resolveAlias: (alias, extra) => {
+        const combined = new Set(exhausted);
+        if (extra) for (const k of extra) combined.add(k);
+        return resolveAliasOnChain(chainSettings.rules[0], alias, combined, reasons);
+      },
+      markTargetUnavailable: (target, reason) => {
+        const key = target.model ? `${target.provider}/${target.model}` : target.provider;
+        exhausted.add(key);
+        reasons.set(key, reason);
+      },
+      onChange: () => () => {},
+    };
+
+    const h = createHarness({
+      fallbackBridge,
+      initialAgent: {
+        id: "agent-1",
+        status: "idle",
+        provider: "antigravity",
+        model: "gemini-4-neon",
+        thinkingOptionId: "high",
+        modeId: "full-access",
+        archivedAt: null,
+        timeline: [],
+      },
+    });
+    await h.manager.applySettings(h.settings);
+    await waitFor(() => h.syncedCommands.length === 1);
+    assert.deepEqual(
+      h.syncedCommands[0].map((c) => c.command),
+      ["status", "new", "stop", "neon", "opus", "sol"],
+    );
+
+    // Requesting /neon while neon is exhausted falls back to opus and informs the user.
+    h.pushText("/neon explique ce bug");
+    await waitFor(() => h.sentMessages.length >= 1 && h.providerSwitches.length === 1 && h.hasTimelineSubscriber());
+    assert.match(h.sentMessages[0].text, /\/neon.*indisponible.*429.*opus.*claude \/ claude-opus-5-5/i);
+    assert.equal(h.providerSwitches[0].provider, "claude");
+    assert.equal(h.providerSwitches[0].model, "claude-opus-5-5");
+    assert.equal(h.providerSwitches[0].text, "explique ce bug");
+    h.finishTurn("Voici l'explication.");
+    await waitFor(() => h.sentMessages.length === 2);
   });
 });

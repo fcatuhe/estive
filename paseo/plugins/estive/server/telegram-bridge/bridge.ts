@@ -3,14 +3,18 @@ import type { PaseoAgentSendOptions, PaseoApi } from "@getpaseo/client";
 import type { AgentProfile } from "@getpaseo/protocol/agent-profile";
 import type { AgentTimelineItem, AgentUsage } from "@getpaseo/protocol/agent-types";
 import {
+  DEFAULT_TELEGRAM_MODEL_SHORTCUTS,
   type ResolvedTelegramModelShortcut,
   type ResolvedTelegramModelTarget,
   type ResolvedTelegramRoute,
   type ResolvedTelegramSettings,
   type TelegramRoute,
   type TelegramSettings,
+  resolveTelegramModelShortcut,
   resolveTelegramSettings,
 } from "../../shared/telegram-bridge/settings.ts";
+import type { FallbackChainBridge } from "../model-fallback/index.ts";
+import { targetKey } from "../model-fallback/fallback.ts";
 
 export interface ResolvedRouteAgentConfig {
   provider: string;
@@ -423,7 +427,12 @@ export interface TelegramBridgeManagerOptions {
   inlineImageMaxTotalBytes?: number;
   /** Optional persistent store for recovering in-flight replies across plugin reloads/restarts. */
   pendingStore?: PendingReplyStore;
+  fallbackBridge?: FallbackChainBridge;
   now?: () => Date;
+}
+
+interface PendingModelSwitchTarget extends ResolvedTelegramModelTarget {
+  requestedAlias?: string;
 }
 
 interface MediaGroupItem {
@@ -450,7 +459,7 @@ interface RouteRuntime {
   recentGroupMessages: string[];
   queuedPrompts: QueuedPrompt[];
   activeReply: ActiveTurnReply | null;
-  pendingModelSwitch: ResolvedTelegramModelTarget | null;
+  pendingModelSwitch: PendingModelSwitchTarget | null;
   idleCloseTimer: ReturnType<typeof setTimeout> | null;
   /** Serializes dispatches per route so async album flushes never race inline messages. */
   dispatchChain: Promise<void>;
@@ -499,8 +508,12 @@ export class TelegramBridgeManager {
   >();
   private readonly botLoops: Promise<void>[] = [];
   private modelShortcuts: ResolvedTelegramModelShortcut[] = [];
+  private rawTelegramShortcuts: TelegramSettings["modelShortcuts"] | ResolvedTelegramModelShortcut[] | undefined = undefined;
+  private stopFallbackWatch: (() => void) | null = null;
+  private readonly activeBotClients = new Map<string, TelegramBridgeClient>();
   private readonly options: TelegramBridgeManagerOptions;
   private readonly pendingStore?: PendingReplyStore;
+  private readonly fallbackBridge?: FallbackChainBridge;
   private readonly mediaGroups: MediaGroupBuffer<MediaGroupItem>;
   private readonly inflightMediaTasks = new Set<Promise<void>>();
   private readonly recoveryTasks = new Set<Promise<void>>();
@@ -514,11 +527,103 @@ export class TelegramBridgeManager {
     this.getDaemonActions = getDaemonActions;
     this.options = options;
     this.pendingStore = options.pendingStore;
+    this.fallbackBridge = options.fallbackBridge;
     this.mediaGroups = new MediaGroupBuffer<MediaGroupItem>({
       quietMs: options.mediaGroupQuietMs ?? MEDIA_GROUP_QUIET_MS,
       maxItems: options.mediaGroupMaxItems ?? MEDIA_GROUP_MAX_ITEMS,
       onFlush: (_key, items) => this.handleMediaGroupFlush(items),
     });
+  }
+
+  private computeModelShortcuts(): ResolvedTelegramModelShortcut[] {
+    const fallbackShortcuts: ResolvedTelegramModelShortcut[] = this.fallbackBridge
+      ? this.fallbackBridge.getShortcuts()
+      : [];
+
+    // Explicit `modelShortcuts: {}` in Telegram settings disables all shortcuts.
+    if (this.rawTelegramShortcuts !== undefined) {
+      const explicitList: ResolvedTelegramModelShortcut[] = Array.isArray(this.rawTelegramShortcuts)
+        ? this.rawTelegramShortcuts
+        : Object.entries(this.rawTelegramShortcuts).map(([name, entry]) => resolveTelegramModelShortcut(name, entry));
+      if (explicitList.length === 0) return [];
+      const merged = new Map<string, ResolvedTelegramModelShortcut>();
+      for (const s of fallbackShortcuts) merged.set(s.name, s);
+      for (const s of explicitList) merged.set(s.name, s);
+      return [...merged.values()];
+    }
+
+    if (fallbackShortcuts.length > 0) {
+      return fallbackShortcuts;
+    }
+
+    return Object.entries(DEFAULT_TELEGRAM_MODEL_SHORTCUTS).map(([name, entry]) =>
+      resolveTelegramModelShortcut(name, entry),
+    );
+  }
+
+  private syncCommandsForActiveBots(): void {
+    const commands = buildBotCommands(this.modelShortcuts);
+    const signal = this.abortController.signal;
+    for (const client of this.activeBotClients.values()) {
+      void client.syncBotCommands(commands, signal).catch(() => {});
+    }
+  }
+
+  private formatFallbackNoticeHtml(
+    requestedAlias: string,
+    selected: { provider: string; model?: string; alias?: string; thinkingOptionId?: string; modeId?: string },
+    reason?: string,
+  ): string {
+    const targetHtml = formatModelTargetHtml(selected);
+    const selectedLabel = selected.alias ? `<b>${escapeHtml(selected.alias)}</b> (${targetHtml})` : targetHtml;
+    const reasonClean = reason?.trim().replace(/\s+/g, " ").slice(0, 90);
+    const reasonPart = reasonClean ? ` (${escapeHtml(reasonClean)})` : "";
+    return `⚠️ <code>/${escapeHtml(requestedAlias)}</code> indisponible${reasonPart} → bascule sur ${selectedLabel}.`;
+  }
+
+  private resolveShortcutWithFallback(invocation: NonNullable<ReturnType<typeof parseModelShortcutCommand>>): {
+    target: PendingModelSwitchTarget;
+    fallbackNoticeHtml: string | null;
+  } {
+    const alias = invocation.shortcut.name;
+    const fallbackResult = this.fallbackBridge?.resolveAlias(alias);
+    if (!fallbackResult || !fallbackResult.fellBack) {
+      return {
+        target: { ...invocation.target, requestedAlias: alias },
+        fallbackNoticeHtml: null,
+      };
+    }
+
+    if (!fallbackResult.selected) {
+      const reasonPart = fallbackResult.reason ? ` (${escapeHtml(fallbackResult.reason.slice(0, 90))})` : "";
+      return {
+        target: { ...invocation.target, requestedAlias: alias },
+        fallbackNoticeHtml: `⚠️ <code>/${escapeHtml(alias)}</code> indisponible${reasonPart} et aucun autre modèle disponible sur la chaîne — tentative quand même.`,
+      };
+    }
+
+    const selected = fallbackResult.selected;
+    const sameProviderAsRequested = selected.provider === fallbackResult.requested.provider;
+    const effectiveTarget: PendingModelSwitchTarget = {
+      provider: selected.provider,
+      ...(selected.model ? { model: selected.model } : {}),
+      ...(selected.modeId ? { modeId: selected.modeId } : {}),
+      ...(sameProviderAsRequested && invocation.thinkingOverride
+        ? { thinkingOptionId: invocation.thinkingOverride }
+        : selected.thinkingOptionId
+          ? { thinkingOptionId: selected.thinkingOptionId }
+          : {}),
+      requestedAlias: alias,
+    };
+
+    return {
+      target: effectiveTarget,
+      fallbackNoticeHtml: this.formatFallbackNoticeHtml(
+        alias,
+        { ...effectiveTarget, ...(selected.alias ? { alias: selected.alias } : {}) },
+        fallbackResult.reason,
+      ),
+    };
   }
 
   /** Number of albums currently buffered (waiting for their quiet window). */
@@ -565,7 +670,11 @@ export class TelegramBridgeManager {
     this.runtimes.clear();
     this.topicRuntimes.clear();
     this.topicNames.clear();
+    this.activeBotClients.clear();
+    this.stopFallbackWatch?.();
+    this.stopFallbackWatch = null;
     this.modelShortcuts = [];
+    this.rawTelegramShortcuts = undefined;
     await this.pendingStore?.flush();
   }
 
@@ -574,7 +683,15 @@ export class TelegramBridgeManager {
     const settings = resolveTelegramSettings(rawSettings);
     if (!settings.enabled) return;
 
-    this.modelShortcuts = settings.modelShortcuts;
+    this.rawTelegramShortcuts = "modelShortcuts" in rawSettings ? rawSettings.modelShortcuts : undefined;
+    await this.fallbackBridge?.ensureLoaded();
+    this.modelShortcuts = this.computeModelShortcuts();
+    if (this.fallbackBridge) {
+      this.stopFallbackWatch = this.fallbackBridge.onChange(() => {
+        this.modelShortcuts = this.computeModelShortcuts();
+        this.syncCommandsForActiveBots();
+      });
+    }
     this.abortController = new AbortController();
     const signal = this.abortController.signal;
 
@@ -611,6 +728,7 @@ export class TelegramBridgeManager {
       }
 
       const client = this.options.createClient?.(token) ?? new TelegramApiClient(token);
+      this.activeBotClients.set(token, client);
       const runtime: RouteRuntime = {
         parentRouteId: route.id,
         route,
@@ -1089,12 +1207,22 @@ export class TelegramBridgeManager {
     let effectiveMessageText = cleaned || rawText;
     const shortcutInvocation = parseModelShortcutCommand(cleaned, this.modelShortcuts, rt.botUsername);
     if (shortcutInvocation) {
+      const { target: resolvedTarget, fallbackNoticeHtml } = this.resolveShortcutWithFallback(shortcutInvocation);
       const hasTurnMedia = selectInboundMediaSources(rt.route, mediaMessages, msg).length > 0;
       if (!shortcutInvocation.restText && !hasTurnMedia) {
-        await this.handleBareModelShortcut(rt, shortcutInvocation.target, replyToMessageId, msg.chat.type === "private");
+        await this.handleBareModelShortcut(rt, resolvedTarget, replyToMessageId, msg.chat.type === "private", fallbackNoticeHtml);
         return;
       }
-      rt.pendingModelSwitch = shortcutInvocation.target;
+      if (fallbackNoticeHtml) {
+        await rt.client
+          .sendMessage(rt.route.chatId, fallbackNoticeHtml, {
+            topicId: rt.route.topicId,
+            replyToMessageId,
+            rawHtml: true,
+          })
+          .catch(() => {});
+      }
+      rt.pendingModelSwitch = resolvedTarget;
       effectiveMessageText = shortcutInvocation.restText;
     }
 
@@ -1209,16 +1337,18 @@ export class TelegramBridgeManager {
 
   private async handleBareModelShortcut(
     rt: RouteRuntime,
-    target: ResolvedTelegramModelTarget,
+    target: PendingModelSwitchTarget,
     replyToMessageId: number | undefined,
     isPrivate: boolean,
+    fallbackNoticeHtml: string | null = null,
   ): Promise<void> {
+    const withNotice = (bodyHtml: string) => (fallbackNoticeHtml ? `${fallbackNoticeHtml}\n${bodyHtml}` : bodyHtml);
     try {
       if (rt.activeReply && !rt.activeReply.finished) {
         rt.pendingModelSwitch = target;
         await rt.client.sendMessage(
           rt.route.chatId,
-          `🤖 Bascule prête vers ${formatModelTargetHtml(target)} (appliquée au prochain message).`,
+          withNotice(`🤖 Bascule prête vers ${formatModelTargetHtml(target)} (appliquée au prochain message).`),
           { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
         );
         return;
@@ -1227,11 +1357,15 @@ export class TelegramBridgeManager {
       const agentId = await this.resolveOrFindAgentId(rt, false);
       if (!agentId) {
         rt.pendingModelSwitch = target;
-        await rt.client.sendMessage(rt.route.chatId, `🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`, {
-          topicId: rt.route.topicId,
-          replyToMessageId,
-          rawHtml: true,
-        });
+        await rt.client.sendMessage(
+          rt.route.chatId,
+          withNotice(`🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`),
+          {
+            topicId: rt.route.topicId,
+            replyToMessageId,
+            rawHtml: true,
+          },
+        );
         return;
       }
 
@@ -1244,11 +1378,15 @@ export class TelegramBridgeManager {
         rt.agentId = null;
         rt.agentVerifiedAt = 0;
         rt.pendingModelSwitch = target;
-        await rt.client.sendMessage(rt.route.chatId, `🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`, {
-          topicId: rt.route.topicId,
-          replyToMessageId,
-          rawHtml: true,
-        });
+        await rt.client.sendMessage(
+          rt.route.chatId,
+          withNotice(`🤖 Modèle défini : ${formatModelTargetHtml(target)} (actif au prochain message).`),
+          {
+            topicId: rt.route.topicId,
+            replyToMessageId,
+            rawHtml: true,
+          },
+        );
         return;
       }
 
@@ -1260,30 +1398,57 @@ export class TelegramBridgeManager {
 
       if (target.provider === currentProvider) {
         const hadPending = Boolean(rt.pendingModelSwitch);
-        const { changed, applied } = await this.applySameProviderModelTarget(agentId, target, {
-          model: currentModel,
-          thinkingOptionId: currentThinking,
-          modeId: currentMode,
-        });
-        rt.pendingModelSwitch = null;
-        const replyHtml = changed
-          ? `🤖 Modèle actif : ${formatModelTargetHtml(applied)}.`
-          : hadPending
-            ? `🤖 Bascule annulée — toujours sur ${formatModelTargetHtml(applied)}.`
-            : `🤖 Déjà sur ${formatModelTargetHtml(applied)}.`;
-        await rt.client.sendMessage(rt.route.chatId, replyHtml, {
-          topicId: rt.route.topicId,
-          replyToMessageId,
-          rawHtml: true,
-        });
-        rt.lastError = null;
-        return;
+        try {
+          const { changed, applied } = await this.applySameProviderModelTarget(agentId, target, {
+            model: currentModel,
+            thinkingOptionId: currentThinking,
+            modeId: currentMode,
+          });
+          rt.pendingModelSwitch = null;
+          const replyHtml = changed
+            ? `🤖 Modèle actif : ${formatModelTargetHtml(applied)}.`
+            : hadPending
+              ? `🤖 Bascule annulée — toujours sur ${formatModelTargetHtml(applied)}.`
+              : `🤖 Déjà sur ${formatModelTargetHtml(applied)}.`;
+          await rt.client.sendMessage(rt.route.chatId, withNotice(replyHtml), {
+            topicId: rt.route.topicId,
+            replyToMessageId,
+            rawHtml: true,
+          });
+          rt.lastError = null;
+          return;
+        } catch (switchError) {
+          const errMsg = switchError instanceof Error ? switchError.message : String(switchError);
+          if (this.fallbackBridge && target.requestedAlias) {
+            this.fallbackBridge.markTargetUnavailable(target, errMsg);
+            const retry = this.fallbackBridge.resolveAlias(target.requestedAlias);
+            if (retry?.selected) {
+              const nextTarget: PendingModelSwitchTarget = {
+                provider: retry.selected.provider,
+                ...(retry.selected.model ? { model: retry.selected.model } : {}),
+                ...(retry.selected.modeId ? { modeId: retry.selected.modeId } : {}),
+                ...(retry.selected.thinkingOptionId ? { thinkingOptionId: retry.selected.thinkingOptionId } : {}),
+                requestedAlias: target.requestedAlias,
+              };
+              const notice = this.formatFallbackNoticeHtml(target.requestedAlias, retry.selected, errMsg);
+              rt.pendingModelSwitch = nextTarget;
+              await rt.client.sendMessage(
+                rt.route.chatId,
+                `${notice}\n🤖 Bascule prête vers ${formatModelTargetHtml(nextTarget)} (appliquée au prochain message).`,
+                { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
+              );
+              rt.lastError = null;
+              return;
+            }
+          }
+          throw switchError;
+        }
       }
 
       rt.pendingModelSwitch = target;
       await rt.client.sendMessage(
         rt.route.chatId,
-        `🤖 Bascule prête vers ${formatModelTargetHtml(target)} (appliquée au prochain message).`,
+        withNotice(`🤖 Bascule prête vers ${formatModelTargetHtml(target)} (appliquée au prochain message).`),
         { topicId: rt.route.topicId, replyToMessageId, rawHtml: true },
       );
       rt.lastError = null;
@@ -1432,7 +1597,7 @@ export class TelegramBridgeManager {
 
     if (this.abortController.signal.aborted) return;
 
-    let providerSwitch: ResolvedTelegramModelTarget | null = null;
+    let providerSwitch: PendingModelSwitchTarget | null = null;
     if (rt.pendingModelSwitch) {
       const target = rt.pendingModelSwitch;
       const info = await agent.refresh().catch(() => null);
@@ -1476,16 +1641,46 @@ export class TelegramBridgeManager {
         if (!daemon.switchAgentProvider) {
           throw new Error("Paseo daemon client does not support switchAgentProvider");
         }
+        const triedSwitchKeys = new Set<string>();
+        let activeSwitch: PendingModelSwitchTarget = providerSwitch;
         try {
-          await daemon.switchAgentProvider(agentId, {
-            provider: providerSwitch.provider,
-            model: providerSwitch.model ?? null,
-            ...(providerSwitch.modeId ? { modeId: providerSwitch.modeId } : {}),
-            ...(providerSwitch.thinkingOptionId ? { thinkingOptionId: providerSwitch.thinkingOptionId } : {}),
-            text: prompt,
-            ...(extras?.images && extras.images.length > 0 ? { images: extras.images } : {}),
-            ...(extras?.attachments && extras.attachments.length > 0 ? { attachments: extras.attachments } : {}),
-          });
+          while (true) {
+            triedSwitchKeys.add(targetKey(activeSwitch.provider, activeSwitch.model ?? null));
+            try {
+              await daemon.switchAgentProvider(agentId, {
+                provider: activeSwitch.provider,
+                model: activeSwitch.model ?? null,
+                ...(activeSwitch.modeId ? { modeId: activeSwitch.modeId } : {}),
+                ...(activeSwitch.thinkingOptionId ? { thinkingOptionId: activeSwitch.thinkingOptionId } : {}),
+                text: prompt,
+                ...(extras?.images && extras.images.length > 0 ? { images: extras.images } : {}),
+                ...(extras?.attachments && extras.attachments.length > 0 ? { attachments: extras.attachments } : {}),
+              });
+              break;
+            } catch (switchErr) {
+              const errMsg = switchErr instanceof Error ? switchErr.message : String(switchErr);
+              if (!this.fallbackBridge || !activeSwitch.requestedAlias) throw switchErr;
+              this.fallbackBridge.markTargetUnavailable(activeSwitch, errMsg);
+              const nextRes = this.fallbackBridge.resolveAlias(activeSwitch.requestedAlias, triedSwitchKeys);
+              if (!nextRes?.selected) throw switchErr;
+              const nextTarget: PendingModelSwitchTarget = {
+                provider: nextRes.selected.provider,
+                ...(nextRes.selected.model ? { model: nextRes.selected.model } : {}),
+                ...(nextRes.selected.modeId ? { modeId: nextRes.selected.modeId } : {}),
+                ...(nextRes.selected.thinkingOptionId ? { thinkingOptionId: nextRes.selected.thinkingOptionId } : {}),
+                requestedAlias: activeSwitch.requestedAlias,
+              };
+              const notice = this.formatFallbackNoticeHtml(activeSwitch.requestedAlias, nextRes.selected, errMsg);
+              await rt.client
+                .sendMessage(rt.route.chatId, notice, {
+                  topicId: rt.route.topicId,
+                  replyToMessageId,
+                  rawHtml: true,
+                })
+                .catch(() => {});
+              activeSwitch = nextTarget;
+            }
+          }
         } finally {
           if (rt.pendingModelSwitch === providerSwitch) {
             rt.pendingModelSwitch = null;

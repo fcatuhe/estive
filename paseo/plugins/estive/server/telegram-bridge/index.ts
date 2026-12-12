@@ -2,11 +2,13 @@ import type { PaseoApi } from "@getpaseo/client";
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   type ResolvedTelegramSettings,
+  type TelegramSettings,
   resolveTelegramSettings,
   telegramSettings,
   telegramSettingsSchema,
   telegramStatusRpc,
 } from "../../shared/telegram-bridge/settings.ts";
+import type { FallbackChainBridge } from "../model-fallback/index.ts";
 import { TelegramBridgeManager } from "./bridge.ts";
 import { FilePendingReplyStore, defaultPendingRepliesPath } from "./pending-store.ts";
 import { type LocalDaemonConnection, connectLocalPaseo } from "../local-paseo.ts";
@@ -16,7 +18,10 @@ export interface TelegramBridgeServerHandle {
   shutdown: () => Promise<void>;
 }
 
-export function registerTelegramBridgeServer(server: PluginServerContext): TelegramBridgeServerHandle {
+export function registerTelegramBridgeServer(
+  server: PluginServerContext,
+  options: { fallbackBridge?: FallbackChainBridge } = {},
+): TelegramBridgeServerHandle {
   const settingsHandle = server.registerSettings(telegramSettings);
   let cachedSettings: ResolvedTelegramSettings = resolveTelegramSettings(telegramSettingsSchema.parse({}));
   let localConn: LocalDaemonConnection | null = null;
@@ -79,6 +84,7 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
 
   const manager = new TelegramBridgeManager(getPaseo, getDaemonActions, {
     pendingStore: new FilePendingReplyStore(defaultPendingRepliesPath()),
+    ...(options.fallbackBridge ? { fallbackBridge: options.fallbackBridge } : {}),
   });
 
   server.handle(telegramStatusRpc, async () => {
@@ -95,11 +101,11 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
       featureEnabled = true;
       const startGen = ++generation;
 
-      const applyIfCurrent = (nextSettings: ResolvedTelegramSettings) =>
+      const applyIfCurrent = (rawValues: TelegramSettings) =>
         enqueue(async () => {
           if (!featureEnabled || startGen !== generation) return;
-          cachedSettings = nextSettings;
-          await manager.applySettings(cachedSettings);
+          cachedSettings = resolveTelegramSettings(rawValues);
+          await manager.applySettings(rawValues);
           if (!cachedSettings.enabled) {
             await closeLocalConnection();
           }
@@ -111,7 +117,7 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
         if (!featureEnabled || startGen !== generation) return;
         if (state.status === "ready") {
           cachedSettings = resolveTelegramSettings(state.values);
-          await manager.applySettings(cachedSettings);
+          await manager.applySettings(state.values);
           if (!cachedSettings.enabled) {
             await closeLocalConnection();
           }
@@ -121,7 +127,7 @@ export function registerTelegramBridgeServer(server: PluginServerContext): Teleg
       const stopSettings = settingsHandle.subscribe((state) => {
         if (!featureEnabled || startGen !== generation) return;
         if (state.status === "ready") {
-          void applyIfCurrent(resolveTelegramSettings(state.values)).catch((error) =>
+          void applyIfCurrent(state.values).catch((error) =>
             console.error("[telegram-bridge] reload failed:", error),
           );
         }

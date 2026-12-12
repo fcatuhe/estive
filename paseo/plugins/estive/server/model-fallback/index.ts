@@ -1,15 +1,19 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import {
   type ResolvedFallbackSettings,
+  type ResolvedFallbackTarget,
   type SwitchRecord,
+  extractFallbackChainAliases,
   fallbackClearExhaustedRpc,
   fallbackSettings,
   fallbackSettingsSchema,
   fallbackStatusRpc,
+  getPrimaryFallbackRule,
   resolveFallbackSettings,
 } from "../../shared/model-fallback/settings.ts";
 import { type FallbackExecutor, LocalFallbackExecutor, loadReplayImages } from "./daemon.ts";
 import {
+  type AliasResolutionResult,
   ExhaustedTargetTracker,
   SwitchGuard,
   applyPreemptionToSessionConfig,
@@ -19,15 +23,34 @@ import {
   matchFallbackRule,
   pickNextTarget,
   pickPreemptTarget,
+  resolveAliasOnChain,
   targetKey,
 } from "./fallback.ts";
 
 const MAX_RECENT_SWITCHES = 20;
 const DEFAULT_PROVIDER_SWITCH_PROMPT = "Continue from the previous turn after automatic provider fallback.";
 
+export interface FallbackChainAliasShortcut {
+  name: string;
+  provider: string;
+  model?: string;
+  modeId?: string;
+  thinkingOptionId?: string;
+  description?: string;
+}
+
+export interface FallbackChainBridge {
+  ensureLoaded(): Promise<void>;
+  getShortcuts(): FallbackChainAliasShortcut[];
+  resolveAlias(alias: string, extraExcluded?: ReadonlySet<string>): AliasResolutionResult | null;
+  markTargetUnavailable(target: ResolvedFallbackTarget, reason: string): void;
+  onChange(listener: () => void): () => void;
+}
+
 export interface ModelFallbackServerHandle {
   start: () => () => void;
   shutdown: () => Promise<void>;
+  bridge: FallbackChainBridge;
 }
 
 export interface ModelFallbackDeps {
@@ -47,12 +70,23 @@ export function registerModelFallbackServer(
   const exhausted = new ExhaustedTargetTracker();
   const recentSwitches: SwitchRecord[] = [];
   const inFlight = new Set<string>();
+  const chainListeners = new Set<() => void>();
 
   let cachedSettings: ResolvedFallbackSettings = resolveFallbackSettings(fallbackSettingsSchema.parse({}));
   let settingsStatus: "loading" | "ready" | "invalid" | "error" = "loading";
   let settingsReady: Promise<void> | null = null;
   let featureEnabled = false;
   let generation = 0;
+
+  const notifyChainListeners = () => {
+    for (const listener of chainListeners) {
+      try {
+        listener();
+      } catch {
+        // Ignore listener errors so settings updates never crash fallback.
+      }
+    }
+  };
 
   const pushSwitchRecord = (record: SwitchRecord) => {
     recentSwitches.unshift(record);
@@ -64,6 +98,7 @@ export function registerModelFallbackServer(
     if (state.status === "ready") {
       cachedSettings = resolveFallbackSettings(state.values);
       settingsStatus = "ready";
+      notifyChainListeners();
     } else {
       settingsStatus = "invalid";
     }
@@ -80,6 +115,59 @@ export function registerModelFallbackServer(
       });
     settingsReady = promise;
     return promise;
+  };
+
+  // Subscribe persistently to fallback settings changes so shared chain aliases stay synced with Telegram even if fallback hooks are toggled.
+  const stopGlobalSettingsWatch = settingsHandle.subscribe((state) => {
+    applySettingsState(state, generation);
+  });
+
+  const bridge: FallbackChainBridge = {
+    async ensureLoaded(): Promise<void> {
+      if (settingsStatus === "ready") return;
+      if (!settingsReady) {
+        await loadSettingsOnce(generation);
+      } else {
+        await settingsReady;
+      }
+    },
+    getShortcuts(): FallbackChainAliasShortcut[] {
+      return extractFallbackChainAliases(cachedSettings).map((entry) => ({
+        name: entry.alias,
+        provider: entry.provider,
+        ...(entry.model ? { model: entry.model } : {}),
+        ...(entry.modeId ? { modeId: entry.modeId } : {}),
+        ...(entry.thinkingOptionId ? { thinkingOptionId: entry.thinkingOptionId } : {}),
+        ...(entry.description ? { description: entry.description } : {}),
+      }));
+    },
+    resolveAlias(alias: string, extraExcluded?: ReadonlySet<string>): AliasResolutionResult | null {
+      const rule = getPrimaryFallbackRule(cachedSettings);
+      if (!rule) return null;
+      const ts = now();
+      const excluded = exhausted.getExhaustedKeys(ts);
+      if (extraExcluded) {
+        for (const key of extraExcluded) excluded.add(key);
+      }
+      const reasons = exhausted.getReasonsMap(ts);
+      return resolveAliasOnChain(rule, alias, excluded, reasons);
+    },
+    markTargetUnavailable(target: ResolvedFallbackTarget, reason: string): void {
+      const rule = getPrimaryFallbackRule(cachedSettings);
+      const ttl = rule?.exhaustedTtlSeconds ?? 300;
+      const ts = now();
+      const key = targetKey(target.provider, target.model ?? null);
+      exhausted.markExhausted(key, ttl, reason.slice(0, 160), ts);
+      if (!target.model) {
+        exhausted.markExhausted(target.provider, ttl, reason.slice(0, 160), ts);
+      }
+    },
+    onChange(listener: () => void): () => void {
+      chainListeners.add(listener);
+      return () => {
+        chainListeners.delete(listener);
+      };
+    },
   };
 
   // Fail-open: never block agent creation or crash hooks if settings fail to load.
@@ -271,22 +359,17 @@ export function registerModelFallbackServer(
   });
 
   return {
+    bridge,
     start() {
       featureEnabled = true;
       const startGen = ++generation;
       settingsStatus = "loading";
       void loadSettingsOnce(startGen);
 
-      const stopSettings = settingsHandle.subscribe((state) => {
-        if (!featureEnabled) return;
-        applySettingsState(state, startGen);
-      });
-
       return () => {
         featureEnabled = false;
         generation += 1;
         settingsReady = null;
-        stopSettings();
         guard.clear();
         exhausted.clear();
         void executor.close().catch(() => {});
@@ -297,6 +380,8 @@ export function registerModelFallbackServer(
       featureEnabled = false;
       generation += 1;
       settingsReady = null;
+      stopGlobalSettingsWatch();
+      chainListeners.clear();
       stopAgentCreate();
       stopTurnAfter();
       guard.clear();

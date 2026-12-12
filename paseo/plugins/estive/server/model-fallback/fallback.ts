@@ -103,6 +103,40 @@ export function pickPreemptTarget(
   return pickNextTarget(rule, requestedProvider, requestedModel, exhaustedKeys);
 }
 
+export interface AliasResolutionResult {
+  requested: ResolvedFallbackTarget;
+  selected: ResolvedFallbackTarget | null;
+  fellBack: boolean;
+  reason?: string;
+}
+
+export function resolveAliasOnChain(
+  rule: ResolvedFallbackRule,
+  alias: string,
+  excludedKeys: ReadonlySet<string>,
+  reasonsByKey?: ReadonlyMap<string, string>,
+): AliasResolutionResult | null {
+  const normalized = alias.trim().toLowerCase();
+  if (!normalized) return null;
+  const requested = rule.chain.find((entry) => entry.alias?.toLowerCase() === normalized);
+  if (!requested) return null;
+
+  const fullKey = targetKey(requested.provider, requested.model ?? null);
+  const isUnavailable = excludedKeys.has(fullKey) || excludedKeys.has(requested.provider);
+  if (!isUnavailable) {
+    return { requested, selected: requested, fellBack: false };
+  }
+
+  const reason = reasonsByKey?.get(fullKey) ?? reasonsByKey?.get(requested.provider);
+  const selected = pickNextTarget(rule, requested.provider, requested.model ?? null, excludedKeys);
+  return {
+    requested,
+    selected,
+    fellBack: true,
+    ...(reason ? { reason } : {}),
+  };
+}
+
 export function applyPreemptionToSessionConfig(config: AgentSessionConfig, next: ResolvedFallbackTarget): AgentSessionConfig {
   const providerChanged = next.provider !== config.provider;
   const updated: AgentSessionConfig = {
@@ -189,6 +223,15 @@ export class ExhaustedTargetTracker {
   getExhaustedKeys(now: number = Date.now()): Set<string> {
     this.prune(now);
     return new Set(this.targets.keys());
+  }
+
+  getReasonsMap(now: number = Date.now()): Map<string, string> {
+    this.prune(now);
+    const out = new Map<string, string>();
+    for (const [key, entry] of this.targets) {
+      out.set(key, entry.reason);
+    }
+    return out;
   }
 
   listExhausted(now: number = Date.now()): ExhaustedTargetRecord[] {
