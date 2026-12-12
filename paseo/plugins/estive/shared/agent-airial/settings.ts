@@ -64,9 +64,14 @@ export const KNOWN_AIRIAL_PROVIDERS = [
   { id: "codex", label: "Codex (Sol / Astra)", authBind: "~/.codex/auth.json" },
 ] as const;
 
+export const DEFAULT_BITWARDEN_CREDENTIAL_NAME = "bw-master";
+export const DEFAULT_BITWARDEN_CRED_FILE = "~/.paseo/secrets/bw-master.cred";
+
 export const airialBitwardenConfigSchema = z.object({
   bwPath: z.string().min(1).optional(),
   sessionFile: z.string().min(1).optional(),
+  masterPasswordCredential: z.string().min(1).optional(),
+  masterPasswordCredFile: z.string().min(1).optional(),
 });
 
 export const airialBitwardenSelectionSchema = z.object({
@@ -186,6 +191,8 @@ export interface ResolvedAirialSettings {
   bitwarden: {
     bwPath: string;
     sessionFile?: string;
+    masterPasswordCredential: string;
+    masterPasswordCredFile: string;
   };
   rules: ResolvedAirialRule[];
 }
@@ -298,6 +305,8 @@ export function resolveAirialSettings(settings: AirialSettings): ResolvedAirialS
     bitwarden: {
       bwPath: settings.bitwarden?.bwPath?.trim() || "bw",
       ...(settings.bitwarden?.sessionFile?.trim() ? { sessionFile: settings.bitwarden.sessionFile.trim() } : {}),
+      masterPasswordCredential: settings.bitwarden?.masterPasswordCredential?.trim() || DEFAULT_BITWARDEN_CREDENTIAL_NAME,
+      masterPasswordCredFile: settings.bitwarden?.masterPasswordCredFile?.trim() || DEFAULT_BITWARDEN_CRED_FILE,
     },
     rules: settings.rules.map(resolveAirialRule),
   };
@@ -348,7 +357,7 @@ export const bitwardenCatalogOutputSchema = z.object({
   bwAvailable: z.boolean(),
   bwPath: z.string(),
   unlocked: z.boolean(),
-  sessionSource: z.enum(["memory", "file", "env", "none"]),
+  sessionSource: z.enum(["memory", "systemd-creds", "file", "env", "none"]),
   syncedAt: z.string().nullable(),
   error: z.string().nullable(),
   folders: z.array(bitwardenCatalogFolderSchema),
