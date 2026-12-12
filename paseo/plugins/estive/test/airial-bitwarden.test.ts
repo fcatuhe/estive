@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFile, execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -255,7 +255,7 @@ describe("agent-airial Bitwarden integration", () => {
     // Schema parses bitwarden selection and config cleanly.
     const parsed = resolveAirialSettings(
       airialSettingsSchema.parse({
-        bitwarden: { bwPath: "/usr/local/bin/bw", sessionFile: "~/.paseo/secrets/bw-session" },
+        bitwarden: { bwPath: "/usr/local/bin/bw", sessionFile: "~/.config/estive/bw-session" },
         rules: [
           {
             id: "airial-huttix",
@@ -324,13 +324,7 @@ describe("agent-airial Bitwarden integration", () => {
     }
   });
 
-  it("auto-unlocks Bitwarden from $CREDENTIALS_DIRECTORY or systemd-creds encrypted file and stays locked after explicit lock()", async () => {
-    const tempHome = mkdtempSync(join(tmpdir(), "estive-bw-cred-"));
-    const credDir = join(tempHome, "creds-dir");
-    const secretsDir = join(tempHome, ".paseo", "secrets");
-    mkdirSync(credDir, { recursive: true });
-    mkdirSync(secretsDir, { recursive: true });
-
+  it("auto-unlocks Bitwarden from BW_PASSWORD_CMD or bitwarden.passwordCommand and stays locked after explicit lock()", async () => {
     const folders: BwFolder[] = [{ id: "f-azade", name: "Azade" }];
     const items: BwItem[] = [
       {
@@ -342,77 +336,78 @@ describe("agent-airial Bitwarden integration", () => {
       },
     ];
 
-    try {
-      // 1. Auto-unlock via $CREDENTIALS_DIRECTORY/bw-master (LoadCredentialEncrypted)
-      writeFileSync(join(credDir, "bw-master"), "SEALED_MASTER_PW_DIR\n", { mode: 0o600 });
-      let unlockCount = 0;
-      const mgrFromDir = new BitwardenVaultManager({
-        homeDir: tempHome,
-        hostEnv: { CREDENTIALS_DIRECTORY: credDir },
-        resolveBwPath: () => "/usr/local/bin/bw",
-        execBw: async (_bwPath, args, opts) => {
-          if (args[0] === "unlock") {
-            unlockCount += 1;
-            assert.equal(opts.input?.trim(), "SEALED_MASTER_PW_DIR");
-            return "session-from-cred-dir\n";
-          }
-          assert.equal(opts.env.BW_SESSION, "session-from-cred-dir");
-          if (args[0] === "sync") return "ok";
-          if (args[0] === "list" && args[1] === "folders") return JSON.stringify(folders);
-          if (args[0] === "list" && args[1] === "items") return JSON.stringify(items);
-          throw new Error(`Unexpected args: ${args.join(" ")}`);
-        },
-      });
+    // 1. Auto-unlock via BW_PASSWORD_CMD environment variable (shell string)
+    let unlockCount = 0;
+    const seenCommands: Array<string | readonly string[]> = [];
+    const mgrFromEnv = new BitwardenVaultManager({
+      hostEnv: { BW_PASSWORD_CMD: "my-secret-helper get bw-master" },
+      resolveBwPath: () => "/usr/local/bin/bw",
+      runPasswordCommand: async (command) => {
+        seenCommands.push(command);
+        return "MASTER_PW_FROM_ENV_CMD";
+      },
+      execBw: async (_bwPath, args, opts) => {
+        if (args[0] === "unlock") {
+          unlockCount += 1;
+          assert.equal(opts.input?.trim(), "MASTER_PW_FROM_ENV_CMD");
+          return "session-from-env-cmd\n";
+        }
+        assert.equal(opts.env.BW_SESSION, "session-from-env-cmd");
+        if (args[0] === "sync") return "ok";
+        if (args[0] === "list" && args[1] === "folders") return JSON.stringify(folders);
+        if (args[0] === "list" && args[1] === "items") return JSON.stringify(items);
+        throw new Error(`Unexpected args: ${args.join(" ")}`);
+      },
+    });
 
-      const [c1, c2] = await Promise.all([mgrFromDir.getCatalog(), mgrFromDir.getCatalog()]);
-      assert.equal(c1.unlocked, true);
-      assert.equal(c1.sessionSource, "systemd-creds");
-      assert.equal(c2.unlocked, true);
-      assert.equal(unlockCount, 1); // single-flight coalesced
-      assert.equal(JSON.stringify(c1).includes("SEALED_MASTER_PW_DIR"), false);
-      assert.equal(JSON.stringify(c1).includes("session-from-cred-dir"), false);
+    const [c1, c2] = await Promise.all([mgrFromEnv.getCatalog(), mgrFromEnv.getCatalog()]);
+    assert.equal(c1.unlocked, true);
+    assert.equal(c1.sessionSource, "command");
+    assert.equal(c2.unlocked, true);
+    assert.equal(unlockCount, 1); // single-flight coalesced
+    assert.deepEqual(seenCommands, ["my-secret-helper get bw-master"]);
+    assert.equal(JSON.stringify(c1).includes("MASTER_PW_FROM_ENV_CMD"), false);
+    assert.equal(JSON.stringify(c1).includes("session-from-env-cmd"), false);
 
-      // Explicit lock() stays locked until sync() or unlock() is invoked.
-      const locked = mgrFromDir.lock();
-      assert.equal(locked.unlocked, false);
-      const stillLocked = await mgrFromDir.getCatalog();
-      assert.equal(stillLocked.unlocked, false);
+    // Explicit lock() stays locked until sync() or unlock() is invoked.
+    const locked = mgrFromEnv.lock();
+    assert.equal(locked.unlocked, false);
+    const stillLocked = await mgrFromEnv.getCatalog();
+    assert.equal(stillLocked.unlocked, false);
 
-      // sync() clears explicit lock and re-unlocks from systemd-creds.
-      const resynced = await mgrFromDir.sync();
-      assert.equal(resynced.unlocked, true);
-      assert.equal(resynced.sessionSource, "systemd-creds");
-      assert.equal(unlockCount, 2);
+    // sync() clears explicit lock and re-unlocks via passwordCommand.
+    const resynced = await mgrFromEnv.sync();
+    assert.equal(resynced.unlocked, true);
+    assert.equal(resynced.sessionSource, "command");
+    assert.equal(unlockCount, 2);
 
-      // 2. Fallback to `systemd-creds decrypt --user` on ~/.paseo/secrets/bw-master.cred when CREDENTIALS_DIRECTORY is absent.
-      const credFile = join(secretsDir, "bw-master.cred");
-      writeFileSync(credFile, "ENCRYPTED_BLOB", { mode: 0o600 });
-      const decryptedPaths: Array<{ path: string; name: string }> = [];
-      const mgrFromFile = new BitwardenVaultManager({
-        homeDir: tempHome,
-        hostEnv: {},
-        resolveBwPath: () => "/usr/local/bin/bw",
-        decryptSystemdCred: async (path, name) => {
-          decryptedPaths.push({ path, name });
-          return "SEALED_MASTER_PW_FILE";
-        },
-        execBw: async (_bwPath, args, opts) => {
-          if (args[0] === "unlock") {
-            assert.equal(opts.input?.trim(), "SEALED_MASTER_PW_FILE");
-            return "session-from-cred-file\n";
-          }
-          assert.equal(opts.env.BW_SESSION, "session-from-cred-file");
-          if (args[0] === "list" && args[1] === "folders") return JSON.stringify(folders);
-          if (args[0] === "list" && args[1] === "items") return JSON.stringify(items);
-          throw new Error(`Unexpected args: ${args.join(" ")}`);
-        },
-      });
+    // 2. Explicit bitwarden.passwordCommand argv array in airial.json overrides env.
+    const argvSeen: Array<string | readonly string[]> = [];
+    const mgrFromConfig = new BitwardenVaultManager({
+      hostEnv: { BW_PASSWORD_CMD: "ignored-fallback" },
+      resolveBwPath: () => "/usr/local/bin/bw",
+      runPasswordCommand: async (command) => {
+        argvSeen.push(command);
+        return "MASTER_PW_FROM_ARGV";
+      },
+      execBw: async (_bwPath, args, opts) => {
+        if (args[0] === "unlock") {
+          assert.equal(opts.input?.trim(), "MASTER_PW_FROM_ARGV");
+          return "session-from-argv\n";
+        }
+        assert.equal(opts.env.BW_SESSION, "session-from-argv");
+        if (args[0] === "list" && args[1] === "folders") return JSON.stringify(folders);
+        if (args[0] === "list" && args[1] === "items") return JSON.stringify(items);
+        throw new Error(`Unexpected args: ${args.join(" ")}`);
+      },
+    });
+    mgrFromConfig.configure({
+      bwPath: "bw",
+      passwordCommand: ["security", "find-generic-password", "-w", "-s", "bw-master"],
+    });
 
-      const resolved = await mgrFromFile.resolveRuleSecrets("airial-azade", { folderIds: ["f-azade"], itemIds: [] });
-      assert.deepEqual(decryptedPaths, [{ path: credFile, name: "bw-master" }]);
-      assert.equal(resolved.httpTargets[0]?.secretValue, "pat_secret_value");
-    } finally {
-      rmSync(tempHome, { recursive: true, force: true });
-    }
+    const resolved = await mgrFromConfig.resolveRuleSecrets("airial-azade", { folderIds: ["f-azade"], itemIds: [] });
+    assert.deepEqual(argvSeen, [["security", "find-generic-password", "-w", "-s", "bw-master"]]);
+    assert.equal(resolved.httpTargets[0]?.secretValue, "pat_secret_value");
   });
 });
