@@ -140,10 +140,22 @@ function cleanSettingsForSave(draft: AirialSettings): AirialSettings {
   if (draft.enabled === false) out.enabled = false;
   if (draft.bwrapPath?.trim()) out.bwrapPath = draft.bwrapPath.trim();
   if (draft.pastaPath?.trim()) out.pastaPath = draft.pastaPath.trim();
-  if (draft.bitwarden && (draft.bitwarden.bwPath?.trim() || draft.bitwarden.sessionFile?.trim())) {
+  if (
+    draft.bitwarden &&
+    (draft.bitwarden.bwPath?.trim() ||
+      draft.bitwarden.sessionFile?.trim() ||
+      draft.bitwarden.masterPasswordCredential?.trim() ||
+      draft.bitwarden.masterPasswordCredFile?.trim())
+  ) {
     out.bitwarden = {
       ...(draft.bitwarden.bwPath?.trim() ? { bwPath: draft.bitwarden.bwPath.trim() } : {}),
       ...(draft.bitwarden.sessionFile?.trim() ? { sessionFile: draft.bitwarden.sessionFile.trim() } : {}),
+      ...(draft.bitwarden.masterPasswordCredential?.trim()
+        ? { masterPasswordCredential: draft.bitwarden.masterPasswordCredential.trim() }
+        : {}),
+      ...(draft.bitwarden.masterPasswordCredFile?.trim()
+        ? { masterPasswordCredFile: draft.bitwarden.masterPasswordCredFile.trim() }
+        : {}),
     };
   }
   return out;
@@ -345,7 +357,7 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                   ? `CLI not found (${bwData.bwPath}). Install bw on the host to pick folders and secrets per airial.`
                   : bwData.unlocked
                     ? `Unlocked (${bwData.sessionSource}) · ${bwData.folders.length} folders · ${bwData.items.length} items${bwData.syncedAt ? ` · synced ${bwData.syncedAt.slice(11, 19)}Z` : ""}`
-                    : "Locked — unlock below (session kept in daemon RAM only) or set BW_SESSION in ~/.paseo/env"
+                    : "Locked — unlock below (RAM only), seal ~/.paseo/secrets/bw-master.cred with systemd-creds, or set BW_SESSION"
             }
           />
           {bwData?.error ? (
@@ -362,7 +374,7 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                 disabled={syncBwMutation.isPending}
                 onPress={() => syncBwMutation.mutate()}
               />
-              {bwData.sessionSource === "memory" ? (
+              {bwData.sessionSource === "memory" || bwData.sessionSource === "systemd-creds" ? (
                 <SettingsAction
                   label="Lock Bitwarden"
                   hint="Clears the in-memory BW_SESSION from the daemon"
