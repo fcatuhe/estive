@@ -72,7 +72,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "modelFallback",
     group: "general",
     label: "Model lineup",
-    hint: "Ordered model lineup with shared aliases (/neon, /opus, /sol) and automatic quota fallback (configured under Settings → Model Lineup)",
+    hint: "Ordered model lineup with shared aliases (/neon, /opus, /sol) and automatic quota fallback (configured under Settings → Lineup)",
   },
   {
     key: "mcpServers",
@@ -84,7 +84,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "sidebarShortcuts",
     group: "general",
     label: "Sidebar settings shortcut",
-    hint: "Shows an Estive footer row in the sidebar with one-click shortcuts to Estive, Airial, MCP, Telegram, Model Lineup, and Chime settings",
+    hint: "Shows an Estive footer row in the sidebar with one-click shortcuts to Estive, Airial, MCP, Telegram, Lineup, and Chime settings",
   },
   {
     key: "pageScroll",

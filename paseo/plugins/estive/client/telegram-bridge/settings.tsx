@@ -49,7 +49,7 @@ export function TelegramSettingsScreen(surface: PluginSurfaceProps) {
   const shortcutSourceLabel = hasExplicitTelegramShortcuts
     ? "telegram override"
     : fallbackShortcuts.length > 0
-      ? "from Settings → Model Lineup"
+      ? "from Settings → Lineup"
       : "defaults";
 
   return (
