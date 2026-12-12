@@ -579,11 +579,14 @@ export class BitwardenVaultManager {
       if (!password) {
         throw new Error("Bitwarden passwordCommand returned an empty password");
       }
-      const rawSession = await this.execBw(bwPath, ["unlock", "--raw", "--nointeraction"], {
-        env: this.buildBwEnv(null),
-        input: `${password}\n`,
-        timeoutMs: 20_000,
-      });
+      const rawSession = await this.execBw(
+        bwPath,
+        ["unlock", "--raw", "--nointeraction", "--passwordenv", "BW_UNLOCK_PASSWORD"],
+        {
+          env: { ...this.buildBwEnv(null), BW_UNLOCK_PASSWORD: password },
+          timeoutMs: 20_000,
+        },
+      );
       const session = rawSession.trim();
       if (!session) {
         throw new Error("bw unlock returned an empty session token");
@@ -806,11 +809,14 @@ export class BitwardenVaultManager {
       return this.toCatalogOutput(null, "none", null, `Bitwarden CLI ("${this.config.bwPath}") not found on host`);
     }
     try {
-      const rawSession = await this.execBw(bwPath, ["unlock", "--raw", "--nointeraction"], {
-        env: this.buildBwEnv(null),
-        input: `${password}\n`,
-        timeoutMs: 20_000,
-      });
+      const rawSession = await this.execBw(
+        bwPath,
+        ["unlock", "--raw", "--nointeraction", "--passwordenv", "BW_UNLOCK_PASSWORD"],
+        {
+          env: { ...this.buildBwEnv(null), BW_UNLOCK_PASSWORD: password },
+          timeoutMs: 20_000,
+        },
+      );
       const session = rawSession.trim();
       if (!session) {
         throw new Error("bw unlock returned an empty session token");

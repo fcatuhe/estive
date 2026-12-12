@@ -198,7 +198,9 @@ describe("agent-airial Bitwarden integration", () => {
       execBw: async (_bwPath, args, opts) => {
         calls.push({ args, session: opts.env.BW_SESSION, input: opts.input });
         if (args[0] === "unlock") {
-          if (opts.input?.trim() !== "correct-master") throw new Error("Invalid master password.");
+          assert.ok(args.includes("--passwordenv") && args.includes("BW_UNLOCK_PASSWORD"));
+          assert.equal(args.includes("correct-master"), false);
+          if (opts.env.BW_UNLOCK_PASSWORD !== "correct-master") throw new Error("Invalid master password.");
           return "ram-session-token-123\n";
         }
         if (opts.env.BW_SESSION !== "ram-session-token-123") {
@@ -349,7 +351,8 @@ describe("agent-airial Bitwarden integration", () => {
       execBw: async (_bwPath, args, opts) => {
         if (args[0] === "unlock") {
           unlockCount += 1;
-          assert.equal(opts.input?.trim(), "MASTER_PW_FROM_ENV_CMD");
+          assert.ok(args.includes("--passwordenv") && args.includes("BW_UNLOCK_PASSWORD"));
+          assert.equal(opts.env.BW_UNLOCK_PASSWORD, "MASTER_PW_FROM_ENV_CMD");
           return "session-from-env-cmd\n";
         }
         assert.equal(opts.env.BW_SESSION, "session-from-env-cmd");
@@ -392,7 +395,8 @@ describe("agent-airial Bitwarden integration", () => {
       },
       execBw: async (_bwPath, args, opts) => {
         if (args[0] === "unlock") {
-          assert.equal(opts.input?.trim(), "MASTER_PW_FROM_ARGV");
+          assert.ok(args.includes("--passwordenv") && args.includes("BW_UNLOCK_PASSWORD"));
+          assert.equal(opts.env.BW_UNLOCK_PASSWORD, "MASTER_PW_FROM_ARGV");
           return "session-from-argv\n";
         }
         assert.equal(opts.env.BW_SESSION, "session-from-argv");
