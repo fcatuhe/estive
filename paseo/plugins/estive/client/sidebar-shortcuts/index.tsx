@@ -20,7 +20,7 @@ const ESTIVE_SETTINGS_SHORTCUTS: readonly EstiveSettingsShortcut[] = [
   { id: "airial", label: "Airial", icon: "Shield", feature: "agentAirial" },
   { id: "mcp", label: "MCP", icon: "Plug", feature: "mcpServers" },
   { id: "telegram", label: "Telegram", icon: "Send", feature: "telegramBridge" },
-  { id: "fallback", label: "Fallback", icon: "RefreshCw", feature: "modelFallback" },
+  { id: "fallback", label: "Model Lineup", icon: "ListOrdered", feature: "modelFallback" },
   { id: "chime", label: "Chime", icon: "Bell", feature: "agentChime" },
 ];
 

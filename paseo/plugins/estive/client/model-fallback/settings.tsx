@@ -267,7 +267,7 @@ export function FallbackSettingsScreen(surface: PluginSurfaceProps) {
             <SettingsCard>
               <SettingsAction
                 label="Editor mode"
-                hint="Switch back to the visual chain & alias editor"
+                hint="Switch back to the visual lineup & alias editor"
                 actionLabel="Visual editor"
                 onPress={() => setMode("form")}
               />
@@ -474,7 +474,7 @@ export function FallbackSettingsScreen(surface: PluginSurfaceProps) {
   return (
     <View style={{ padding: pad, gap: 16 }}>
       {/* 1. Status & master switches */}
-      <SettingsSection title="Models & Fallback">
+      <SettingsSection title="Model Lineup">
         <SettingsCard>
           <View style={{ padding: 14, gap: 6 }}>
             <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
@@ -525,11 +525,11 @@ export function FallbackSettingsScreen(surface: PluginSurfaceProps) {
       </SettingsSection>
 
       {/* 2. Single ordered chain with inline aliases & drag/up/down */}
-      <SettingsSection title="Fallback chain & Telegram aliases">
+      <SettingsSection title="Lineup & Telegram aliases">
         <SettingsCard>
           <SettingsRow
-            label={`Chain order (${chainRows.length} model${chainRows.length === 1 ? "" : "s"})`}
-            hint="Drag ⋮⋮ or use ↑/↓ to reorder. Any entry with an alias becomes /<alias> in Telegram and falls back to the next available model on this chain."
+            label={`Lineup order (${chainRows.length} model${chainRows.length === 1 ? "" : "s"})`}
+            hint="Drag ⋮⋮ or use ↑/↓ to reorder. Any entry with an alias becomes /<alias> in Telegram and falls back to the next available model in this lineup."
           />
           {chainRows.length === 0 ? (
             <View style={{ paddingHorizontal: 14, paddingBottom: 12 }}>
@@ -683,7 +683,7 @@ export function FallbackSettingsScreen(surface: PluginSurfaceProps) {
                 }}
               >
                 <Text style={{ color: theme.colors.accentForeground ?? "#ffffff", fontSize: 13, fontWeight: "600" }}>
-                  {settings.saving ? "Saving…" : "Save chain"}
+                  {settings.saving ? "Saving…" : "Save lineup"}
                 </Text>
               </Pressable>
               <Pressable
