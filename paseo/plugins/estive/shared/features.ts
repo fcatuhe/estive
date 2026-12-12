@@ -33,58 +33,89 @@ export const estiveFeatureEvents = defineSubscription({
   event: estiveFeaturesSchema,
 });
 
-export type EstiveFeatureGroup = "general" | "workstation" | "vps";
+export type EstiveFeatureGroup = "platform" | "interface" | "workstation";
 
 export const ESTIVE_FEATURE_GROUPS: readonly {
   id: EstiveFeatureGroup;
   title: string;
 }[] = [
-  { id: "general", title: "General" },
+  { id: "platform", title: "Agents & Platform" },
+  { id: "interface", title: "Interface & Telemetry" },
   { id: "workstation", title: "Workstation" },
-  { id: "vps", title: "VPS" },
 ];
+
+export interface EstiveSettingsScreenMeta {
+  id: string;
+  title: string;
+  icon: string;
+  feature?: EstiveFeatureKey;
+}
 
 export const ESTIVE_FEATURE_ITEMS: readonly {
   key: EstiveFeatureKey;
   group: EstiveFeatureGroup;
   label: string;
   hint: string;
+  settingsScreen?: Omit<EstiveSettingsScreenMeta, "feature">;
 }[] = [
   {
-    key: "tokenRate",
-    group: "general",
-    label: "Token rate",
-    hint: "Live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries on this host",
+    key: "modelFallback",
+    group: "platform",
+    label: "Lineup",
+    hint: "Ordered model lineup with shared aliases (/neon, /opus, /sol) and automatic quota fallback (Settings → Lineup)",
+    settingsScreen: { id: "fallback", title: "Lineup", icon: "ListOrdered" },
+  },
+  {
+    key: "mcpServers",
+    group: "platform",
+    label: "MCP",
+    hint: "Shared MCP servers across Antigravity, Claude, Codex, and Pi with one OAuth login and blind token refresh proxy (Settings → MCP)",
+    settingsScreen: { id: "mcp", title: "MCP", icon: "Plug" },
+  },
+  {
+    key: "agentAirial",
+    group: "platform",
+    label: "Airial",
+    hint: "Isolate Linux agents and terminals with bubblewrap, pasta loopback isolation, Bitwarden SSH keys, and blind secret proxies (Settings → Airial)",
+    settingsScreen: { id: "airial", title: "Airial", icon: "Shield" },
+  },
+  {
+    key: "telegramBridge",
+    group: "platform",
+    label: "Telegram",
+    hint: "Bridge Telegram DMs, groups, and Forum topics to persistent Paseo agents on this host (Settings → Telegram)",
+    settingsScreen: { id: "telegram", title: "Telegram", icon: "Send" },
+  },
+  {
+    key: "agentChime",
+    group: "interface",
+    label: "Chime",
+    hint: "Short chimes when a foreground agent finishes a turn or requests permission (Settings → Chime)",
+    settingsScreen: { id: "chime", title: "Chime", icon: "Bell" },
   },
   {
     key: "usagePace",
-    group: "general",
+    group: "interface",
     label: "Usage pace",
     hint: "Sidebar usage panel with pace markers and a host picker when multiple hosts are connected",
   },
   {
-    key: "agentChime",
-    group: "general",
-    label: "Agent chime",
-    hint: "Short chimes when a foreground agent on this host finishes a turn or requests permission (configured under Settings → Chime)",
+    key: "tokenRate",
+    group: "interface",
+    label: "Token rate",
+    hint: "Live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries on this host",
   },
   {
-    key: "modelFallback",
-    group: "general",
-    label: "Model lineup",
-    hint: "Ordered model lineup with shared aliases (/neon, /opus, /sol) and automatic quota fallback (configured under Settings → Lineup)",
-  },
-  {
-    key: "mcpServers",
-    group: "general",
-    label: "MCP servers",
-    hint: "Inject MCP servers across Antigravity, Claude, Codex, and Pi (codemode) with one CIMD OAuth login and blind token refresh proxy (configured under Settings → MCP)",
+    key: "hostMonitor",
+    group: "interface",
+    label: "Host monitor",
+    hint: "Sidebar CPU, RAM, disk, and latency monitor for this host (VPS shows before local when both are enabled)",
   },
   {
     key: "sidebarShortcuts",
-    group: "general",
-    label: "Sidebar settings shortcut",
-    hint: "Shows an Estive footer row in the sidebar with one-click shortcuts to Estive, Airial, MCP, Telegram, Lineup, and Chime settings",
+    group: "interface",
+    label: "Sidebar shortcut",
+    hint: "Shows an Estive footer menu in the sidebar with one-click shortcuts to active Estive settings screens",
   },
   {
     key: "pageScroll",
@@ -98,24 +129,14 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     label: "Omarchy theme",
     hint: "Follows the active Omarchy desktop theme live on this workstation with readable contrast",
   },
-  {
-    key: "hostMonitor",
-    group: "vps",
-    label: "Host monitor",
-    hint: "Sidebar CPU, RAM, disk, and latency monitor for this host (works on VPS or workstation; VPS shows before local when both are enabled)",
-  },
-  {
-    key: "agentAirial",
-    group: "vps",
-    label: "Agent airial",
-    hint: "Isolate matching Linux agents and terminals on this host with bubblewrap, pasta loopback isolation, blind SSH agent, blind HTTP/GitHub auth proxy, and filtered Secret Service proxy",
-  },
-  {
-    key: "telegramBridge",
-    group: "vps",
-    label: "Telegram bridge",
-    hint: "Bridge Telegram DMs, groups, and Forum topics to persistent Paseo agents on this host (enable on one always-on host per bot)",
-  },
+];
+
+/** Canonical ordered list of Estive settings screens, derived from ESTIVE_FEATURE_ITEMS. */
+export const ESTIVE_SETTINGS_SCREENS: readonly EstiveSettingsScreenMeta[] = [
+  { id: "estive", title: "Estive", icon: "SlidersHorizontal" },
+  ...ESTIVE_FEATURE_ITEMS.flatMap((item) =>
+    item.settingsScreen ? [{ ...item.settingsScreen, feature: item.key }] : [],
+  ),
 ];
 
 export type FeatureLifecycle = Record<EstiveFeatureKey, () => () => void>;

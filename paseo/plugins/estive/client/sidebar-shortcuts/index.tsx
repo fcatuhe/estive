@@ -6,29 +6,13 @@ import {
 } from "@getpaseo/plugin/client";
 import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
-import { DEFAULT_ESTIVE_FEATURES, type EstiveFeatureKey, estiveSettings } from "../../shared/features.ts";
-
-interface EstiveSettingsShortcut {
-  id: string;
-  label: string;
-  icon: string;
-  feature?: EstiveFeatureKey;
-}
-
-const ESTIVE_SETTINGS_SHORTCUTS: readonly EstiveSettingsShortcut[] = [
-  { id: "estive", label: "Estive", icon: "SlidersHorizontal" },
-  { id: "airial", label: "Airial", icon: "Shield", feature: "agentAirial" },
-  { id: "mcp", label: "MCP", icon: "Plug", feature: "mcpServers" },
-  { id: "telegram", label: "Telegram", icon: "Send", feature: "telegramBridge" },
-  { id: "fallback", label: "Lineup", icon: "ListOrdered", feature: "modelFallback" },
-  { id: "chime", label: "Chime", icon: "Bell", feature: "agentChime" },
-];
+import { DEFAULT_ESTIVE_FEATURES, ESTIVE_SETTINGS_SCREENS, estiveSettings } from "../../shared/features.ts";
 
 export default function contributeSidebarShortcuts(client: PluginClientContext) {
   function EstiveShortcutsPopover({ theme, close }: PluginPopoverProps) {
     const settings = useSettings(estiveSettings);
     const features = settings.status === "ready" ? settings.values : DEFAULT_ESTIVE_FEATURES;
-    const entries = ESTIVE_SETTINGS_SHORTCUTS.filter((entry) => !entry.feature || features[entry.feature]);
+    const entries = ESTIVE_SETTINGS_SCREENS.filter((entry) => !entry.feature || features[entry.feature]);
     const fontSize = 13;
 
     return (
@@ -56,7 +40,7 @@ export default function contributeSidebarShortcuts(client: PluginClientContext) 
             })}
           >
             <Icon name={entry.icon} size={14} color={theme.colors.foregroundMuted} />
-            <Text style={{ color: theme.colors.foreground, fontSize }}>{entry.label}</Text>
+            <Text style={{ color: theme.colors.foreground, fontSize }}>{entry.title}</Text>
           </Pressable>
         ))}
       </View>
