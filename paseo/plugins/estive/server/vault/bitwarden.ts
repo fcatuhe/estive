@@ -12,7 +12,7 @@ import {
   type ResolvedAirialBitwardenSelection,
   type ResolvedSshHost,
 } from "../../shared/agent-airial/settings.ts";
-import { canonicalizePath, isExecutable } from "./airial.ts";
+import { canonicalizePath, isExecutable } from "../agent-airial/airial.ts";
 
 export interface BwFolder {
   id: string | null;

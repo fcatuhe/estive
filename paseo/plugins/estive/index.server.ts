@@ -8,6 +8,7 @@ import { registerOmarchyThemeServer } from "./server/omarchy-theme/index.ts";
 import { registerTelegramBridgeServer } from "./server/telegram-bridge/index.ts";
 import { registerTokenRateServer } from "./server/token-rate/index.ts";
 import { registerUsagePaceServer } from "./server/usage-pace/index.ts";
+import { BitwardenVaultManager } from "./server/vault/bitwarden.ts";
 import {
   createFeatureController,
   DEFAULT_ESTIVE_FEATURES,
@@ -49,15 +50,17 @@ export default function contribute(server: PluginServerContext) {
 
   const ready = featuresReady.then(() => undefined);
 
-  const mcpServers = registerMcpServersServer(server, featuresReady);
+  const bitwarden = new BitwardenVaultManager();
+  const mcpServers = registerMcpServersServer(server, featuresReady, { bitwarden });
   const agentAirial = registerAgentAirialServer(server, featuresReady, {
     getMcpProxyPort: () => mcpServers.getProxyPort(),
+    bitwarden,
   });
   const stopAgentChime = registerAgentChimeServer(server);
   const modelFallback = registerModelFallbackServer(server, featuresReady);
   const telegramBridge = registerTelegramBridgeServer(server, {
     fallbackBridge: modelFallback.bridge,
-    bitwarden: agentAirial.bitwarden,
+    bitwarden,
   });
   const usagePace = registerUsagePaceServer(server);
 
@@ -100,6 +103,7 @@ export default function contribute(server: PluginServerContext) {
     controller.dispose();
     stopAgentChime();
     agentAirial.dispose();
+    bitwarden.dispose();
     await Promise.all([mcpServers.shutdown(), modelFallback.shutdown(), telegramBridge.shutdown(), usagePace.shutdown()]);
     subscribers.clear();
   };

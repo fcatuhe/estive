@@ -76,6 +76,6 @@ test("every Estive feature belongs to one of the Platform, Interface, or Worksta
 
   assert.deepEqual(
     ESTIVE_SETTINGS_SCREENS.map((screen) => screen.title),
-    ["Estive", "Lineup", "MCP", "Airial", "Telegram", "Chime"],
+    ["Estive", "Lineup", "MCP", "Airial", "Telegram"],
   );
 });

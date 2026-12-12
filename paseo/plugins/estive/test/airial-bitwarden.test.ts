@@ -13,7 +13,7 @@ import {
   type BwItem,
   classifyBitwardenItem,
   resolveAirialBitwardenSecrets,
-} from "../server/agent-airial/bitwarden.ts";
+} from "../server/vault/bitwarden.ts";
 import { isExecutable } from "../server/agent-airial/airial.ts";
 import { SshAgentManager } from "../server/agent-airial/ssh-agent.ts";
 import { resolveRouteBotToken } from "../server/telegram-bridge/telegram-api.ts";

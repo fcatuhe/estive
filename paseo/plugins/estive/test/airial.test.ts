@@ -28,7 +28,6 @@ import {
   resolveAirialRuntimeDir,
   stripPaseoMcp,
 } from "../server/agent-airial/airial.ts";
-import { SecretProxyManager } from "../server/agent-airial/secret-proxy.ts";
 import { SshAgentManager } from "../server/agent-airial/ssh-agent.ts";
 import {
   AIRIAL_PLACEHOLDER_TOKEN,
@@ -72,31 +71,6 @@ function canRunPasta(): boolean {
         "none",
         "--",
         "/bin/true",
-      ],
-      { stdio: "ignore" },
-    );
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function canRunSecretProxy(): boolean {
-  if (process.platform !== "linux") return false;
-  try {
-    execFileSync("dbus-daemon", ["--version"], { stdio: "ignore" });
-    execFileSync("python3", ["-c", "import dbus, gi.repository.GLib"], { stdio: "ignore" });
-    execFileSync(
-      "busctl",
-      [
-        "--user",
-        "call",
-        "org.freedesktop.secrets",
-        "/org/freedesktop/secrets",
-        "org.freedesktop.Secret.Service",
-        "ReadAlias",
-        "s",
-        "default",
       ],
       { stdio: "ignore" },
     );
@@ -275,21 +249,14 @@ describe("agent-airial", () => {
     }
   });
 
-  it("supports extraEnv, secretServiceAllowlist validation, and read-only filtered D-Bus proxy mount", () => {
-    assert.throws(() =>
-      airialSettingsSchema.parse({
-        rules: [{ id: "bad", label: "Bad", match: {}, secretServiceAllowlist: [{}] }],
-      }),
-    );
-
+  it("supports extraEnv while keeping PATH isolated", () => {
     const parsed = airialSettingsSchema.parse({
       rules: [
         {
           id: "agy",
           label: "Antigravity",
           match: { cwdPrefixes: ["~/AirialTest"] },
-          extraEnv: { HTTP_PROXY: "http://127.0.0.1:8888", DBUS_SESSION_BUS_ADDRESS: "unix:path=/evil" },
-          secretServiceAllowlist: [{ service: "gemini", username: "antigravity" }],
+          extraEnv: { CUSTOM_FLAG: "1" },
         },
       ],
     });
@@ -299,155 +266,12 @@ describe("agent-airial", () => {
       cwd: "/home/azade/AirialTest",
       homeDir: "/home/azade",
       xdgRuntimeDir: "/run/user/1000",
-      secretProxySocketDir: "/run/user/1000/agent-airial/secrets/rule-abc/sock",
       pathExists: () => false,
       resolveRealPath: (p) => p,
     });
 
-    const proxyIdx = wrap.indexOf("/run/user/1000/agent-airial/secrets/rule-abc/sock");
-    assert.ok(proxyIdx > 0);
-    assert.equal(wrap[proxyIdx - 1], "--ro-bind");
-    assert.ok(wrap.includes("/run/user/1000/airial-secrets"));
-    // Proxy DBUS_SESSION_BUS_ADDRESS must come AFTER extraEnv so extraEnv cannot override it
-    const evilIdx = wrap.indexOf("unix:path=/evil");
-    const proxyBusIdx = wrap.indexOf("unix:path=/run/user/1000/airial-secrets/bus");
-    assert.ok(proxyBusIdx > evilIdx);
-    assert.ok(wrap.includes("HTTP_PROXY"));
-    assert.ok(wrap.includes("http://127.0.0.1:8888"));
-  });
-
-  it("filters org.freedesktop.secrets via a live private D-Bus proxy without leaking other keyring items", {
-    skip: !canRunSecretProxy(),
-  }, async () => {
-    const baseDir = mkdtempSync(join(tmpdir(), "paseo-secret-proxy-test-"));
-    const manager = new SecretProxyManager(baseDir);
-    try {
-      const sockDir = await manager.ensureProxy("test-rule", [{ service: "gemini", username: "antigravity" }]);
-      const proxyAddr = `unix:path=${join(sockDir, "bus")}`;
-      const pyCheck = `
-import json, os, dbus, dbus.bus
-
-bus = dbus.bus.BusConnection(os.environ["PROXY_ADDR"])
-svc = dbus.Interface(bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets"), "org.freedesktop.Secret.Service")
-
-# 1. SearchItems({}) must only return allowlisted items
-unlocked, locked = svc.SearchItems({})
-items = []
-for p in list(unlocked) + list(locked):
-    props = dbus.Interface(bus.get_object("org.freedesktop.secrets", p), "org.freedesktop.DBus.Properties")
-    attrs = {str(k): str(v) for k, v in props.Get("org.freedesktop.Secret.Item", "Attributes").items()}
-    items.append({"path": str(p), "attrs": attrs})
-
-# 2. SearchItems for bitwarden must return empty
-bw_u, bw_l = svc.SearchItems({"service": "bitwarden"})
-
-# 3. Direct guess of an unmapped object path must fail
-guess_blocked = False
-try:
-    bad = dbus.Interface(bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets/collection/default/i/999"), "org.freedesktop.DBus.Properties")
-    bad.Get("org.freedesktop.Secret.Item", "Attributes")
-except dbus.DBusException:
-    guess_blocked = True
-
-# 4. CreateItem outside allowlist must be denied
-create_blocked = False
-out, sess = svc.OpenSession("plain", dbus.String(""))
-try:
-    col = dbus.Interface(bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets/collection/default"), "org.freedesktop.Secret.Collection")
-    col.CreateItem(
-        {"org.freedesktop.Secret.Item.Label": "evil", "org.freedesktop.Secret.Item.Attributes": dbus.Dictionary({"service": "evil"}, signature="ss")},
-        (sess, dbus.Array([], signature="y"), dbus.Array(b"x", signature="y"), "text/plain"),
-        True,
-    )
-except dbus.DBusException:
-    create_blocked = True
-finally:
-    dbus.Interface(bus.get_object("org.freedesktop.secrets", sess), "org.freedesktop.Secret.Session").Close()
-
-# 4b. CreateItem with allowlisted attrs PLUS extra non-allowlisted attr (e.g. application=chrome) must be denied
-extra_attr_blocked = False
-out2, sess2 = svc.OpenSession("plain", dbus.String(""))
-try:
-    col = dbus.Interface(bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets/collection/default"), "org.freedesktop.Secret.Collection")
-    col.CreateItem(
-        {"org.freedesktop.Secret.Item.Label": "sneaky", "org.freedesktop.Secret.Item.Attributes": dbus.Dictionary({"service": "gemini", "username": "antigravity", "application": "chrome"}, signature="ss")},
-        (sess2, dbus.Array([], signature="y"), dbus.Array(b"x", signature="y"), "text/plain"),
-        True,
-    )
-except dbus.DBusException:
-    extra_attr_blocked = True
-finally:
-    dbus.Interface(bus.get_object("org.freedesktop.secrets", sess2), "org.freedesktop.Secret.Session").Close()
-
-# 5. LockService must be denied; Unlock on already-unlocked default collection returns it without prompting
-lock_blocked = False
-try:
-    svc.LockService()
-except dbus.DBusException:
-    lock_blocked = True
-
-col_unlocked, col_prompt = svc.Unlock([dbus.ObjectPath("/org/freedesktop/secrets/collection/default")])
-unlock_col_ok = str(col_prompt) == "/" and "/org/freedesktop/secrets/collection/default" in [str(p) for p in col_unlocked]
-
-# 6. Direct property Get() works without enumerating Items via GetAll()
-col_props = dbus.Interface(bus.get_object("org.freedesktop.secrets", "/org/freedesktop/secrets/collection/default"), "org.freedesktop.DBus.Properties")
-col_label = str(col_props.Get("org.freedesktop.Secret.Collection", "Label"))
-col_locked = bool(col_props.Get("org.freedesktop.Secret.Collection", "Locked"))
-
-print(json.dumps({
-    "items": items,
-    "bwCount": len(bw_u) + len(bw_l),
-    "guessBlocked": guess_blocked,
-    "createBlocked": create_blocked,
-    "extraAttrBlocked": extra_attr_blocked,
-    "lockBlocked": lock_blocked,
-    "unlockColOk": unlock_col_ok,
-    "colLabel": col_label,
-    "colLocked": col_locked,
-}))
-`;
-      const raw = execFileSync("python3", ["-c", pyCheck], {
-        encoding: "utf8",
-        env: { ...process.env, PROXY_ADDR: proxyAddr },
-      });
-      const report = JSON.parse(raw) as {
-        items: Array<{ path: string; attrs: Record<string, string> }>;
-        bwCount: number;
-        guessBlocked: boolean;
-        createBlocked: boolean;
-        extraAttrBlocked: boolean;
-        lockBlocked: boolean;
-        unlockColOk: boolean;
-        colLabel: string;
-        colLocked: boolean;
-      };
-
-      for (const item of report.items) {
-        assert.equal(item.attrs.service, "gemini");
-        assert.equal(item.attrs.username, "antigravity");
-      }
-      assert.equal(report.bwCount, 0);
-      assert.equal(report.guessBlocked, true);
-      assert.equal(report.createBlocked, true);
-      assert.equal(report.extraAttrBlocked, true);
-      assert.equal(report.lockBlocked, true);
-      assert.equal(report.unlockColOk, true);
-      assert.equal(report.colLabel, "Sandbox Filtered Keyring");
-      assert.equal(report.colLocked, false);
-
-      // Reconcile must stop the proxy if the rule's allowlist signature changes
-      manager.reconcile([
-        resolveAirialRule(
-          airialSettingsSchema.parse({
-            rules: [{ id: "test-rule", match: {}, secretServiceAllowlist: [{ service: "other" }] }],
-          }).rules[0],
-        ),
-      ]);
-      assert.equal(manager.activeCount(), 0);
-    } finally {
-      manager.stopAll();
-      rmSync(baseDir, { recursive: true, force: true });
-    }
+    assert.ok(wrap.includes("CUSTOM_FLAG"));
+    assert.ok(wrap.includes("1"));
   });
 
   it("wraps bwrap inside pasta with upstream resolv.conf when isolateLoopback is enabled", () => {

@@ -1,7 +1,6 @@
 import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import { type ChimeSettings, chimeSettingsEvents, DEFAULT_CHIME_SETTINGS } from "../../shared/agent-chime/settings.ts";
 import { createChimePlayer } from "./player.ts";
-import { ChimeSettingsScreen } from "./settings.tsx";
 import {
   createAgentChimeTracker,
   createWorkspacePinChecker,
@@ -14,13 +13,6 @@ import { readWebFocusContext } from "./web.ts";
 const RECONNECT_MS = 2_000;
 
 export default function contribute(client: PluginClientContext) {
-  const stopSettingsScreen = client.addSettingsScreen({
-    id: "chime",
-    title: "Chime",
-    icon: "Bell",
-    Component: ChimeSettingsScreen,
-  });
-
   const play = createChimePlayer((source) => client.playAudio(source));
   const tracker = createAgentChimeTracker();
   let latestSettings: ChimeSettings = DEFAULT_CHIME_SETTINGS;
@@ -130,6 +122,5 @@ export default function contribute(client: PluginClientContext) {
     void settingsHandle?.release().catch(() => {});
     unsubscribe();
     void releaseSubscription?.().catch(() => {});
-    stopSettingsScreen();
   };
 }

@@ -143,18 +143,7 @@ export function resolveSecretSource(
     return value;
   }
 
-  const args: string[] = ["lookup"];
-  for (const [k, v] of Object.entries(source.secretService)) {
-    args.push(k, v);
-  }
-  const value = execFileSync("secret-tool", args, {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-  }).replace(/[\r\n]+$/, "");
-  if (!value) {
-    throw new Error("agent-airial: HTTP auth secretService lookup returned empty secret");
-  }
-  return value;
+  throw new Error("agent-airial: unsupported HTTP auth secret source");
 }
 
 export function matchesAllowedPath(rawUrl: string, allowedPathPrefixes: readonly string[]): boolean {

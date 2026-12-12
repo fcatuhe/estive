@@ -174,7 +174,6 @@ export interface BuildWrapOptions {
   homeDir?: string;
   xdgRuntimeDir?: string | null;
   newSession?: boolean;
-  secretProxySocketDir?: string | null;
   sshRuntime?: SshRuntimeMount | null;
   httpProxy?: HttpProxyRuntime | null;
   extraEnv?: Readonly<Record<string, string>>;
@@ -194,7 +193,6 @@ export function buildBwrapWrap({
   homeDir = homedir(),
   xdgRuntimeDir = process.env.XDG_RUNTIME_DIR ?? null,
   newSession = true,
-  secretProxySocketDir = null,
   sshRuntime = null,
   httpProxy = null,
   extraEnv = {},
@@ -411,13 +409,6 @@ export function buildBwrapWrap({
       "NODE_EXTRA_CA_CERTS",
       httpProxy.airialCaCertPath,
     );
-  }
-
-  // Expose ONLY the filtered Secret Service proxy bus (read-only mount; connect() works on RO dir).
-  if (secretProxySocketDir && isAbsolute(secretProxySocketDir)) {
-    const airialSecretDir = resolveAirialRuntimeDir(xdgRuntimeDir, airialHome, "secrets");
-    args.push("--ro-bind", secretProxySocketDir, airialSecretDir);
-    args.push("--setenv", "DBUS_SESSION_BUS_ADDRESS", `unix:path=${posix.join(airialSecretDir, "bus")}`);
   }
 
   // Lock down `/` and the masked host `$HOME` skeleton read-only so the agent can only write

@@ -1,5 +1,3 @@
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
 import type { TelegramRoute } from "../../shared/telegram-bridge/settings.ts";
 import {
   markdownToTelegramHtml,
@@ -11,8 +9,6 @@ import {
 } from "./format.ts";
 import type { TelegramUploadAttachment, TelegramUploadFile } from "./outbound-media.ts";
 import type { TelegramRichMessage } from "./rich.ts";
-
-const execFileAsync = promisify(execFile);
 
 export interface TelegramSendMediaOptions {
   caption?: string;
@@ -77,21 +73,6 @@ export async function resolveRouteBotToken(route: TelegramRoute, options: Resolv
   if (route.botTokenEnv) {
     const val = process.env[route.botTokenEnv]?.trim();
     if (val) return val;
-  }
-  if (route.botTokenSecretTool) {
-    try {
-      const { stdout } = await execFileAsync("secret-tool", [
-        "lookup",
-        "service",
-        route.botTokenSecretTool.service,
-        "type",
-        route.botTokenSecretTool.type,
-      ]);
-      const val = stdout.trim();
-      if (val) return val;
-    } catch {
-      return null;
-    }
   }
   return null;
 }

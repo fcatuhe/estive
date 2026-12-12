@@ -53,7 +53,7 @@ export interface CompleteAuthResult {
 export interface McpOAuthManagerOptions {
   fetchImpl?: typeof fetch;
   now?: () => number;
-  resolveSecret?: (value: NonNullable<McpOAuthConfig["clientSecret"]>) => string;
+  resolveSecret?: (value: NonNullable<McpOAuthConfig["clientSecret"]>) => string | Promise<string>;
 }
 
 export function isValidCimdClientIdUrl(raw: string): boolean {
@@ -372,7 +372,7 @@ export class McpOAuthManager {
   readonly #store: McpTokenStore;
   readonly #fetchImpl: typeof fetch;
   readonly #now: () => number;
-  readonly #resolveSecret?: (value: NonNullable<McpOAuthConfig["clientSecret"]>) => string;
+  readonly #resolveSecret?: (value: NonNullable<McpOAuthConfig["clientSecret"]>) => string | Promise<string>;
   readonly #pending = new Map<string, PendingAuthFlow>();
   readonly #refreshInFlight = new Map<string, Promise<StoredOAuthToken>>();
   readonly #lastErrors = new Map<string, string>();
@@ -440,7 +440,7 @@ export class McpOAuthManager {
         throw new Error(`Server "${serverName}" has registration="static" but no auth.clientId.`);
       }
       clientId = auth.clientId;
-      clientSecret = auth.clientSecret ? this.#resolveClientSecret(auth.clientSecret) : undefined;
+      clientSecret = auth.clientSecret ? await this.#resolveClientSecret(auth.clientSecret) : undefined;
       registrationUsed = "static";
     } else if (registrationMode === "cimd") {
       if (!isValidCimdClientIdUrl(configuredClientId)) {
@@ -478,7 +478,7 @@ export class McpOAuthManager {
         registrationUsed = "dcr";
       } else if (auth.clientId) {
         clientId = auth.clientId;
-        clientSecret = auth.clientSecret ? this.#resolveClientSecret(auth.clientSecret) : undefined;
+        clientSecret = auth.clientSecret ? await this.#resolveClientSecret(auth.clientSecret) : undefined;
         registrationUsed = isValidCimdClientIdUrl(auth.clientId) ? "cimd" : "static";
       } else {
         throw new Error(
@@ -735,12 +735,12 @@ export class McpOAuthManager {
     }
   }
 
-  #resolveClientSecret(value: NonNullable<McpOAuthConfig["clientSecret"]>): string {
+  async #resolveClientSecret(value: NonNullable<McpOAuthConfig["clientSecret"]>): Promise<string> {
     if (typeof value === "string") return value;
     if (!this.#resolveSecret) {
       throw new Error("Secret resolver is unavailable for OAuth clientSecret.");
     }
-    return this.#resolveSecret(value);
+    return await this.#resolveSecret(value);
   }
 
   dispose(): void {
