@@ -18,7 +18,7 @@ The MCP half reads pi 1.4.0's storage: the `mcp__<server>|<url>` keys, `tokensEx
 ## Enable
 
 ```bash
-cd ~/fcode/estive/pi-token-refresher
+cd ~/repos/estive/pi-token-refresher
 systemctl --user link "$PWD/pi-token-refresher.service" "$PWD/pi-token-refresher.timer"
 systemctl --user enable --now pi-token-refresher.timer
 ```

@@ -1,6 +1,6 @@
 {
   "modelsFromEnabledModels": true,
   "defaults": {
-    "extensions": ["~/fcode/estive/extensions/policies/subagent-policies"]
+    "extensions": ["~/repos/estive/extensions/policies/subagent-policies"]
   }
 }

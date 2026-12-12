@@ -5,8 +5,8 @@ Agent configuration, shared skills, Pi extensions, and Paseo plugins, deployed w
 ## Apply
 
 ```bash
-gh repo clone fcatuhe/estive ~/fcode/estive
-cd ~/fcode/estive
+gh repo clone fcatuhe/estive ~/repos/estive
+cd ~/repos/estive
 mise trust
 mise bootstrap
 ```
@@ -14,11 +14,11 @@ mise bootstrap
 To replace existing files in `$HOME` on first apply, pass `--force-dotfiles`. Afterwards:
 
 ```bash
-mise -C ~/fcode/estive dot status      # check which symlinks are out of sync
-mise -C ~/fcode/estive dot apply       # re-apply symlinks
-mise -C ~/fcode/estive run config:diff # inspect Pi and Paseo config changes
-mise -C ~/fcode/estive run config:apply
-mise -C ~/fcode/estive run paseo:tailscale # optional: set local Paseo listen/hostnames from live tailscale
+mise -C ~/repos/estive dot status      # check which symlinks are out of sync
+mise -C ~/repos/estive dot apply       # re-apply symlinks
+mise -C ~/repos/estive run config:diff # inspect Pi and Paseo config changes
+mise -C ~/repos/estive run config:apply
+mise -C ~/repos/estive run paseo:tailscale # optional: set local Paseo listen/hostnames from live tailscale
 ```
 
 ## Layout

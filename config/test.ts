@@ -106,7 +106,7 @@ describe("syncJsonFile", () => {
       symlinkSync(legacyTarget, targetPath);
 
       const result = syncJsonFile(targetPath, {
-        packages: ["~/fcode/estive"],
+        packages: ["~/repos/estive"],
         defaultModel: "claude-opus-5-5",
       });
 
@@ -122,13 +122,13 @@ describe("syncJsonFile", () => {
       assert.deepEqual(readJsonObject(targetPath), {
         deviceId: "host-uuid",
         theme: "omarchy-system",
-        packages: ["~/fcode/estive"],
+        packages: ["~/repos/estive"],
         defaultModel: "claude-opus-5-5",
       });
 
       // Second run is a clean no-op
       const second = syncJsonFile(targetPath, {
-        packages: ["~/fcode/estive"],
+        packages: ["~/repos/estive"],
         defaultModel: "claude-opus-5-5",
       });
       assert.equal(second.replacedSymlink, false);
