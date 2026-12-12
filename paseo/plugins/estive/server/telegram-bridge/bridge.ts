@@ -428,6 +428,7 @@ export interface TelegramBridgeManagerOptions {
   /** Optional persistent store for recovering in-flight replies across plugin reloads/restarts. */
   pendingStore?: PendingReplyStore;
   fallbackBridge?: FallbackChainBridge;
+  resolveBitwardenSecret?: (itemIdOrName: string) => Promise<string | null>;
   now?: () => Date;
 }
 
@@ -536,9 +537,7 @@ export class TelegramBridgeManager {
   }
 
   private computeModelShortcuts(): ResolvedTelegramModelShortcut[] {
-    const fallbackShortcuts: ResolvedTelegramModelShortcut[] = this.fallbackBridge
-      ? this.fallbackBridge.getShortcuts()
-      : [];
+    const fallbackShortcuts: ResolvedTelegramModelShortcut[] = this.fallbackBridge ? this.fallbackBridge.getShortcuts() : [];
 
     // Explicit `modelShortcuts: {}` in Telegram settings disables all shortcuts.
     if (this.rawTelegramShortcuts !== undefined) {
@@ -556,9 +555,7 @@ export class TelegramBridgeManager {
       return fallbackShortcuts;
     }
 
-    return Object.entries(DEFAULT_TELEGRAM_MODEL_SHORTCUTS).map(([name, entry]) =>
-      resolveTelegramModelShortcut(name, entry),
-    );
+    return Object.entries(DEFAULT_TELEGRAM_MODEL_SHORTCUTS).map(([name, entry]) => resolveTelegramModelShortcut(name, entry));
   }
 
   private syncCommandsForActiveBots(): void {
@@ -700,7 +697,9 @@ export class TelegramBridgeManager {
 
     for (const route of settings.routes) {
       if (!route.enabled) continue;
-      const token = await resolveRouteBotToken(route);
+      const token = await resolveRouteBotToken(route, {
+        resolveBitwardenSecret: this.options.resolveBitwardenSecret,
+      });
       if (!token) {
         const placeholder: RouteRuntime = {
           parentRouteId: route.id,
@@ -715,7 +714,7 @@ export class TelegramBridgeManager {
           agentId: route.agentId ?? null,
           agentVerifiedAt: 0,
           lastUsage: null,
-          lastError: "Bot token not configured or secret-tool lookup failed",
+          lastError: "Bot token not configured or secret lookup failed",
           recentGroupMessages: [],
           queuedPrompts: [],
           activeReply: null,

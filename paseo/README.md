@@ -1,42 +1,19 @@
 # Paseo
 
-What runs inside [Paseo](https://paseo.sh), the app that hosts these pi sessions. pi loads `extensions/` with the rest of the package. Paseo loads `plugins/` only once each plugin is installed on its daemon.
+Companion plugin and shortcuts CLI for [Paseo](https://paseo.sh).
 
-| Ware | Runs in | What it does |
+| Path | Runs in | What it does |
 |---|---|---|
-| [`extensions/loadout/`](./extensions/loadout/) | pi | Inside Paseo, declares Paseo's agent, workspace and browser tools, and drops the subagents, the worktree jump and the `agent-browser` skill they replace. |
-| [`plugins/estive/`](./plugins/estive/OVERVIEW.md) | Paseo app and daemon | Companion plugin with per-host live toggles under Settings → Estive for everyday chat, workstation, and VPS workflows. |
-| [`shortcuts/`](./shortcuts/) | CLI / `mise` tasks | Diff, dump, and apply Paseo desktop keyboard shortcut overrides (`../config/paseo/shortcuts.json`) against Paseo's Local Storage. |
+| [`plugins/estive/`](./plugins/estive/OVERVIEW.md) | Paseo app and daemon | Unified companion plugin with per-host live toggles under Settings → Estive for everyday chat, workstation, and VPS workflows. |
+| [`shortcuts/`](./shortcuts/) | CLI | Diff, dump, and apply Paseo desktop keyboard shortcut overrides (`--file <path>`) against Paseo's Local Storage. |
 
-## Keyboard shortcuts
-
-Paseo saves Settings → Shortcuts overrides in Electron's Local Storage (`@paseo:keyboard-shortcut-overrides`), outside `~/.paseo/config.json`. The tracked diff lives in [`../config/paseo/shortcuts.json`](../config/paseo/shortcuts.json):
+## Install the plugin
 
 ```bash
-mise run paseo:shortcuts:diff    # compare Paseo's live overrides against estive (works while Paseo is open)
-mise run paseo:shortcuts:dump    # snapshot Paseo's live overrides into config/paseo/shortcuts.json
-mise run paseo:shortcuts:apply   # quit Paseo first, then write config/paseo/shortcuts.json into Paseo
+paseo plugin add git:fcatuhe/estive:paseo/plugins/estive
 ```
 
-## Workarounds
-
-One ware only covers a bug that an upstream pull request fixes. Remove it once a release ships its fix.
-
-| Ware | Upstream fix | Remove when |
-|---|---|---|
-| [`../pi-token-refresher/`](../pi-token-refresher/) | [earendil-works/pi#11812](https://github.com/earendil-works/pi/pull/11812) and [#11752](https://github.com/earendil-works/pi/pull/11752), shipped in pi 1.5.1 | Paseo no longer kills pi two seconds after it asks it to stop |
-
-## Install a plugin
-
-Turn on plugins once, in Settings, Plugins. Then install each plugin from the pi package, so `pi update` brings its new versions:
-
-```bash
-paseo plugin install ~/repos/estive/paseo/plugins/estive
-```
-
-Paseo runs the plugin from that folder. After pulling updates, run `paseo plugin reload estive` to load the new version.
-
-## Develop a plugin
+## Develop the plugin
 
 Each plugin is its own npm project, as `paseo plugin init` makes it. Its `devDependencies` are only for type checking, since Paseo supplies the runtime modules. `OVERVIEW.md` describes the plugin to the people who would install it.
 

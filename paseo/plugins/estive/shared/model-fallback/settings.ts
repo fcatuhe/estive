@@ -147,15 +147,11 @@ export function resolveFallbackTarget(entry: FallbackTargetInput): ResolvedFallb
 
 export function getPrimaryFallbackRule(settings: ResolvedFallbackSettings): ResolvedFallbackRule | null {
   const enabledRules = settings.rules.filter((r) => r.enabled);
-  const catchAll = enabledRules.find(
-    (r) => r.match.providers.length === 0 && r.match.workspaceIds.length === 0 && !r.match.metadataKey,
-  );
+  const catchAll = enabledRules.find((r) => r.match.providers.length === 0 && r.match.workspaceIds.length === 0 && !r.match.metadataKey);
   return catchAll ?? enabledRules[0] ?? settings.rules[0] ?? null;
 }
 
-export function extractFallbackChainAliases(
-  settings: ResolvedFallbackSettings,
-): Array<ResolvedFallbackTarget & { alias: string }> {
+export function extractFallbackChainAliases(settings: ResolvedFallbackSettings): Array<ResolvedFallbackTarget & { alias: string }> {
   const primary = getPrimaryFallbackRule(settings);
   if (!primary) return [];
   const seen = new Set<string>();

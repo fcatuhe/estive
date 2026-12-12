@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 
+const cdpScript = join(import.meta.dirname, "cdp.sh");
 const leave = join(import.meta.dirname, "leave.sh");
 const tabs = join(import.meta.dirname, "tabs.sh");
 
@@ -156,4 +157,43 @@ test("listing tabs with the browser down fails without calling agent-browser, wh
   assert.equal(result.status, 1);
   assert.equal(result.stderr, "✗ The browser is not running\n");
   assert.deepEqual(calls(), []);
+});
+
+test("attached-CDP mode auto-detects config.json without profile, resolves ws url, lists tabs, and leaves cleanly", async () => {
+  const pages = [
+    { id: "T-user", type: "page", url: "https://hey.com/" },
+    { id: "T-agent", type: "page", url: "https://example.com/" },
+  ];
+  let wsUrl = "";
+  const server = createServer((request, response) => {
+    if (request.url === "/json/version") {
+      response.end(JSON.stringify({ webSocketDebuggerUrl: wsUrl }));
+      return;
+    }
+    assert.equal(request.url, "/json/list");
+    response.end(JSON.stringify(pages));
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const { port } = server.address() as { port: number };
+  wsUrl = `ws://127.0.0.1:${port}/devtools/browser/attached`;
+
+  const { root, state, env, session, calls } = machine({ browserUp: false, port });
+  mkdirSync(join(root, ".agent-browser"), { recursive: true });
+  writeFileSync(join(root, ".agent-browser", "config.json"), JSON.stringify({ pinTab: true }));
+  mkdirSync(join(root, ".config"), { recursive: true });
+  writeFileSync(join(root, ".config", "brave-origin-flags.conf"), `--remote-debugging-port=${port}\n`);
+  session("hey-check", "T-agent");
+
+  const { stdout: resolvedWs } = await promisify(execFile)("bash", [cdpScript], { env });
+  assert.equal(resolvedWs.trim(), wsUrl);
+
+  const { stdout: listed } = await promisify(execFile)("bash", [tabs], { env });
+  assert.equal(listed, ["(user)     https://hey.com/", "hey-check  https://example.com/", ""].join("\n"));
+
+  const { stdout: left } = await promisify(execFile)("bash", [leave, "hey-check"], { env });
+  server.close();
+
+  assert.equal(left, "✓ Left hey-check: tab closed, session cleared\n");
+  assert.deepEqual(calls(), [`--session hey-check --cdp ${wsUrl} tab close`, `--session hey-check --cdp ${wsUrl} close`]);
+  assert.equal(existsSync(join(state, "hey-check.target")), false);
 });

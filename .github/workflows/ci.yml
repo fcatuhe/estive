@@ -14,13 +14,11 @@ jobs:
         with:
           node-version: lts/*
           cache: npm
-      # bang-zsh's self-check runs its escaping through a real zsh, which the runner image lacks
-      - run: sudo apt-get install -y --no-install-recommends zsh
       # catches broken lockfiles and yanked packages in dependabot PRs
       - run: npm ci
       # two-space formatting, the one style every file shares
       - run: npx biome ci .
       # each Paseo plugin is its own npm project, installed and typechecked before npm test imports its dependencies
       - run: for plugin in paseo/plugins/*/; do (cd "$plugin" && npm ci && npm run typecheck) || exit 1; done
-      # the wares' self-checks; node strips the types, so the @earendil-works peers are not needed
+      # self-checks across skills, shortcuts CLI, and Paseo plugin
       - run: npm test

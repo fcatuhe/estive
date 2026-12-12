@@ -33,6 +33,7 @@ const AIRIAL_PROXY_IDLE_REAP_MS = 60_000;
 export interface AgentAirialServerHandle {
   start: () => () => void;
   dispose: () => void;
+  bitwarden: BitwardenVaultManager;
 }
 
 export interface AgentAirialServerOptions {
@@ -405,6 +406,7 @@ export function registerAgentAirialServer(
   });
 
   return {
+    bitwarden,
     start() {
       featureEnabled = true;
       const startGen = ++generation;
@@ -426,7 +428,6 @@ export function registerAgentAirialServer(
         activeAgentsByRule.clear();
         agentRuleById.clear();
         stopAllResources();
-        bitwarden.dispose();
       };
     },
 

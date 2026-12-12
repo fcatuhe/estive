@@ -162,10 +162,14 @@ function cleanSettingsForSave(draft: AirialSettings): AirialSettings {
         ? draft.bitwarden.passwordCommand.map((arg) => arg.trim()).filter(Boolean)
         : undefined;
   const hasBwPasswordCmd = typeof bwPasswordCmd === "string" ? bwPasswordCmd.length > 0 : Boolean(bwPasswordCmd && bwPasswordCmd.length > 0);
-  if (draft.bitwarden && (draft.bitwarden.bwPath?.trim() || draft.bitwarden.sessionFile?.trim() || hasBwPasswordCmd)) {
+  if (
+    draft.bitwarden &&
+    (draft.bitwarden.bwPath?.trim() || draft.bitwarden.sessionFile?.trim() || draft.bitwarden.passwordFile?.trim() || hasBwPasswordCmd)
+  ) {
     out.bitwarden = {
       ...(draft.bitwarden.bwPath?.trim() ? { bwPath: draft.bitwarden.bwPath.trim() } : {}),
       ...(draft.bitwarden.sessionFile?.trim() ? { sessionFile: draft.bitwarden.sessionFile.trim() } : {}),
+      ...(draft.bitwarden.passwordFile?.trim() ? { passwordFile: draft.bitwarden.passwordFile.trim() } : {}),
       ...(hasBwPasswordCmd ? { passwordCommand: bwPasswordCmd } : {}),
     };
   }
@@ -371,7 +375,7 @@ export function AirialSettingsScreen(surface: PluginSurfaceProps) {
                   ? `CLI not found (${bwData.bwPath}). Install bw on the host to pick folders and secrets per airial.`
                   : bwData.unlocked
                     ? `Unlocked (${bwData.sessionSource}) · ${bwSshItems.length} SSH key${bwSshItems.length === 1 ? "" : "s"} · ${bwSecretItems.length} secret${bwSecretItems.length === 1 ? "" : "s"} · ${bwFolders.length} folder${bwFolders.length === 1 ? "" : "s"}${bwData.syncedAt ? ` · synced ${bwData.syncedAt.slice(11, 19)}Z` : ""}`
-                    : "Locked — unlock below (RAM only), configure BW_PASSWORD_CMD / bitwarden.passwordCommand, or set BW_SESSION"
+                    : "Locked — unlock below (RAM only), mount $CREDENTIALS_DIRECTORY/bw-master, or configure passwordFile / passwordCommand"
             }
           />
           {bwData?.error ? (
