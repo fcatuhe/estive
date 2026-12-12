@@ -7,8 +7,7 @@ import {
   type BitwardenCatalogFolder,
   type BitwardenCatalogItem,
   type BitwardenCatalogOutput,
-  DEFAULT_BITWARDEN_CREDENTIAL_NAME,
-  DEFAULT_BITWARDEN_CRED_FILE,
+  DEFAULT_BITWARDEN_PASSWORD_CMD_ENV,
   type ResolvedAirialBitwardenSelection,
   type ResolvedSshHost,
 } from "../../shared/agent-airial/settings.ts";
@@ -409,22 +408,38 @@ function defaultExecBw(
   });
 }
 
-export type DecryptSystemdCredFn = (credPath: string, credentialName: string) => Promise<string>;
+export type RunPasswordCommandFn = (
+  command: string | readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+) => Promise<string>;
 
-function defaultDecryptSystemdCred(credPath: string, credentialName: string): Promise<string> {
+function defaultRunPasswordCommand(
+  command: string | readonly string[],
+  env: Readonly<Record<string, string | undefined>>,
+): Promise<string> {
+  const [file, args] =
+    typeof command === "string"
+      ? ["/bin/sh", ["-c", command]]
+      : [command[0] ?? "", command.slice(1)];
+
+  if (!file) {
+    return Promise.reject(new Error("Bitwarden passwordCommand is empty"));
+  }
+
   return new Promise((resolve, reject) => {
     execFile(
-      "systemd-creds",
-      ["decrypt", "--user", `--name=${credentialName}`, credPath, "-"],
+      file,
+      args,
       {
         encoding: "utf8",
         maxBuffer: 1024 * 1024,
         timeout: 10_000,
+        env,
       },
       (error, stdout, stderr) => {
         if (error) {
           const detail = stderr?.trim() || error.message;
-          reject(new Error(`systemd-creds decrypt failed for "${credPath}": ${detail}`));
+          reject(new Error(`Bitwarden passwordCommand failed: ${detail}`));
           return;
         }
         resolve(stdout.replace(/[\r\n]+$/, ""));
@@ -433,12 +448,32 @@ function defaultDecryptSystemdCred(credPath: string, credentialName: string): Pr
   });
 }
 
+function normalizePasswordCommand(command: string | readonly string[] | undefined): string | string[] | undefined {
+  if (!command) return undefined;
+  if (typeof command === "string") {
+    const trimmed = command.trim();
+    return trimmed ? trimmed : undefined;
+  }
+  const parts = command.map((part) => part.trim()).filter(Boolean);
+  return parts.length > 0 ? parts : undefined;
+}
+
+function passwordCommandsEqual(
+  a: string | readonly string[] | undefined,
+  b: string | readonly string[] | undefined,
+): boolean {
+  if (a === b) return true;
+  if (typeof a === "string" || typeof b === "string" || !a || !b) return false;
+  if (a.length !== b.length) return false;
+  return a.every((item, idx) => item === b[idx]);
+}
+
 export interface BitwardenVaultManagerOptions {
   homeDir?: string;
   hostEnv?: Readonly<Record<string, string | undefined>>;
   execBw?: ExecBwFn;
   resolveBwPath?: (configured: string) => string | null;
-  decryptSystemdCred?: DecryptSystemdCredFn;
+  runPasswordCommand?: RunPasswordCommandFn;
 }
 
 interface CachedVault {
@@ -451,8 +486,7 @@ interface CachedVault {
 export interface BitwardenManagerConfig {
   bwPath: string;
   sessionFile?: string;
-  masterPasswordCredential?: string;
-  masterPasswordCredFile?: string;
+  passwordCommand?: string | string[];
 }
 
 export class BitwardenVaultManager {
@@ -460,9 +494,9 @@ export class BitwardenVaultManager {
   private readonly hostEnv: Readonly<Record<string, string | undefined>>;
   private readonly execBw: ExecBwFn;
   private readonly findBwPath: (configured: string) => string | null;
-  private readonly decryptSystemdCred: DecryptSystemdCredFn;
+  private readonly runPasswordCommand: RunPasswordCommandFn;
   private memorySession: string | null = null;
-  private memorySessionSource: "memory" | "systemd-creds" = "memory";
+  private memorySessionSource: "memory" | "command" = "memory";
   private explicitlyLocked = false;
   private autoUnlockInFlight: Promise<string | null> | null = null;
   private cache: CachedVault | null = null;
@@ -470,12 +504,9 @@ export class BitwardenVaultManager {
   private config: {
     bwPath: string;
     sessionFile?: string;
-    masterPasswordCredential: string;
-    masterPasswordCredFile: string;
+    passwordCommand?: string | string[];
   } = {
     bwPath: "bw",
-    masterPasswordCredential: DEFAULT_BITWARDEN_CREDENTIAL_NAME,
-    masterPasswordCredFile: DEFAULT_BITWARDEN_CRED_FILE,
   };
 
   constructor(options: BitwardenVaultManagerOptions = {}) {
@@ -483,24 +514,23 @@ export class BitwardenVaultManager {
     this.hostEnv = options.hostEnv ?? process.env;
     this.execBw = options.execBw ?? defaultExecBw;
     this.findBwPath = options.resolveBwPath ?? ((configured) => resolveBwBinaryPath(configured, this.homeDir, this.hostEnv));
-    this.decryptSystemdCred = options.decryptSystemdCred ?? defaultDecryptSystemdCred;
+    this.runPasswordCommand = options.runPasswordCommand ?? defaultRunPasswordCommand;
   }
 
   configure(config: BitwardenManagerConfig): void {
+    const passwordCommand = normalizePasswordCommand(config.passwordCommand);
     const next = {
       bwPath: config.bwPath?.trim() || "bw",
       ...(config.sessionFile?.trim() ? { sessionFile: config.sessionFile.trim() } : {}),
-      masterPasswordCredential: config.masterPasswordCredential?.trim() || DEFAULT_BITWARDEN_CREDENTIAL_NAME,
-      masterPasswordCredFile: config.masterPasswordCredFile?.trim() || DEFAULT_BITWARDEN_CRED_FILE,
+      ...(passwordCommand ? { passwordCommand } : {}),
     };
     const changed =
       this.config.bwPath !== next.bwPath ||
       this.config.sessionFile !== next.sessionFile ||
-      this.config.masterPasswordCredential !== next.masterPasswordCredential ||
-      this.config.masterPasswordCredFile !== next.masterPasswordCredFile;
+      !passwordCommandsEqual(this.config.passwordCommand, next.passwordCommand);
     this.config = next;
     if (changed) {
-      if (this.memorySessionSource === "systemd-creds") {
+      if (this.memorySessionSource === "command") {
         this.memorySession = null;
       }
       this.cache = null;
@@ -530,32 +560,25 @@ export class BitwardenVaultManager {
     return { session: null, source: "none" };
   }
 
-  private async readSealedMasterPassword(): Promise<string | null> {
-    const credDir = this.hostEnv.CREDENTIALS_DIRECTORY?.trim();
-    if (credDir) {
-      const credPath = join(credDir, this.config.masterPasswordCredential);
-      if (existsSync(credPath)) {
-        const value = readFileSync(credPath, "utf8").replace(/[\r\n]+$/, "");
-        if (value) return value;
-      }
+  private resolvePasswordCommand(): string | string[] | null {
+    if (this.config.passwordCommand) {
+      return this.config.passwordCommand;
     }
-
-    const credFilePath = canonicalizePath(this.config.masterPasswordCredFile, this.homeDir);
-    if (existsSync(credFilePath)) {
-      const value = await this.decryptSystemdCred(credFilePath, this.config.masterPasswordCredential);
-      if (value) return value;
-    }
-
-    return null;
+    const envCmd = this.hostEnv[DEFAULT_BITWARDEN_PASSWORD_CMD_ENV]?.trim();
+    return envCmd ? envCmd : null;
   }
 
-  private async tryAutoUnlockFromSystemdCreds(bwPath: string): Promise<string | null> {
+  private async tryAutoUnlockFromPasswordCommand(bwPath: string): Promise<string | null> {
     if (this.explicitlyLocked) return null;
+    const command = this.resolvePasswordCommand();
+    if (!command) return null;
     if (this.autoUnlockInFlight) return this.autoUnlockInFlight;
 
     const task = (async () => {
-      const password = await this.readSealedMasterPassword();
-      if (!password) return null;
+      const password = await this.runPasswordCommand(command, this.hostEnv);
+      if (!password) {
+        throw new Error("Bitwarden passwordCommand returned an empty password");
+      }
       const rawSession = await this.execBw(bwPath, ["unlock", "--raw", "--nointeraction"], {
         env: this.buildBwEnv(null),
         input: `${password}\n`,
@@ -566,7 +589,7 @@ export class BitwardenVaultManager {
         throw new Error("bw unlock returned an empty session token");
       }
       this.memorySession = session;
-      this.memorySessionSource = "systemd-creds";
+      this.memorySessionSource = "command";
       this.lastError = null;
       return session;
     })().finally(() => {
@@ -680,10 +703,10 @@ export class BitwardenVaultManager {
 
     let { session, source } = this.resolveSession();
     if (!session) {
-      const unlocked = await this.tryAutoUnlockFromSystemdCreds(bwPath);
+      const unlocked = await this.tryAutoUnlockFromPasswordCommand(bwPath);
       if (unlocked) {
         session = unlocked;
-        source = "systemd-creds";
+        source = "command";
       } else {
         this.cache = null;
         return { bwPath, source: "none", vault: null };
@@ -707,11 +730,11 @@ export class BitwardenVaultManager {
     try {
       [foldersRaw, itemsRaw] = await fetchWithSession(session);
     } catch (firstError) {
-      // If a cached systemd-creds session went stale, re-unlock once automatically.
-      if (source !== "systemd-creds") throw firstError;
+      // If a cached command-unlocked session went stale, re-unlock once automatically.
+      if (source !== "command") throw firstError;
       this.memorySession = null;
       this.cache = null;
-      const refreshed = await this.tryAutoUnlockFromSystemdCreds(bwPath);
+      const refreshed = await this.tryAutoUnlockFromPasswordCommand(bwPath);
       if (!refreshed) throw firstError;
       session = refreshed;
       [foldersRaw, itemsRaw] = await fetchWithSession(session);
@@ -752,10 +775,10 @@ export class BitwardenVaultManager {
     let { session, source } = this.resolveSession();
     if (!session) {
       try {
-        const unlocked = await this.tryAutoUnlockFromSystemdCreds(bwPath);
+        const unlocked = await this.tryAutoUnlockFromPasswordCommand(bwPath);
         if (unlocked) {
           session = unlocked;
-          source = "systemd-creds";
+          source = "command";
         }
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -764,7 +787,7 @@ export class BitwardenVaultManager {
       }
     }
     if (!session) {
-      return this.toCatalogOutput(bwPath, "none", null, "Bitwarden vault is locked (set BW_SESSION, seal bw-master.cred, or unlock first)");
+      return this.toCatalogOutput(bwPath, "none", null, "Bitwarden vault is locked (set BW_SESSION, BW_PASSWORD_CMD, or unlock first)");
     }
     try {
       await this.execBw(bwPath, ["sync", "--nointeraction"], { env: this.buildBwEnv(session), timeoutMs: 30_000 });
