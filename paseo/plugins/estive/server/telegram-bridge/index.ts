@@ -12,6 +12,7 @@ import type { BitwardenVaultManager } from "../vault/bitwarden.ts";
 import type { FallbackChainBridge } from "../model-fallback/index.ts";
 import { TelegramBridgeManager } from "./bridge.ts";
 import { FilePendingReplyStore, defaultPendingRepliesPath } from "./pending-store.ts";
+import { FileTopicNameStore, defaultTopicNamesPath } from "./topic-store.ts";
 import { type LocalDaemonConnection, connectLocalPaseo } from "../local-paseo.ts";
 
 export interface TelegramBridgeServerHandle {
@@ -85,6 +86,7 @@ export function registerTelegramBridgeServer(
 
   const manager = new TelegramBridgeManager(getPaseo, getDaemonActions, {
     pendingStore: new FilePendingReplyStore(defaultPendingRepliesPath()),
+    topicStore: new FileTopicNameStore(defaultTopicNamesPath()),
     ...(options.fallbackBridge ? { fallbackBridge: options.fallbackBridge } : {}),
     ...(options.bitwarden ? { resolveBitwardenSecret: (ref) => options.bitwarden!.resolveSecretValue(ref) } : {}),
   });
