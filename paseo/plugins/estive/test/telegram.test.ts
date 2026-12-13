@@ -5,8 +5,10 @@ import {
   appendAssistantChunk,
   computePollRetryDelayMs,
   deliverTelegramReply,
+  extractLatestTurnReplies,
   extractLatestTurnReply,
   resolveRouteAgentConfig,
+  selectUndeliveredReplies,
   type TelegramReplyDeliveryClient,
 } from "../server/telegram-bridge/bridge.ts";
 import {
@@ -214,35 +216,65 @@ describe("telegram-bridge", () => {
     assert.equal(resolveRouteAgentConfig(fallbackRoute, []).title, "huttix-dm");
   });
 
-  it("accumulates streamed assistant chunks and extracts the full multi-block turn reply", () => {
+  it("accumulates streamed assistant chunks and extracts separate bubbles across tool, reasoning, steer, and messageId boundaries", () => {
     let acc = "";
     acc = appendAssistantChunk(acc, "Ligne 1.\n", false);
     acc = appendAssistantChunk(acc, "Ligne 2.", false);
     acc = appendAssistantChunk(acc, "Après outil.", true);
     assert.equal(acc, "Ligne 1.\nLigne 2.\n\nAprès outil.");
 
-    const full = extractLatestTurnReply([
-      { type: "user_message", text: "old" },
-      { type: "assistant_message", text: "old reply" },
-      { type: "user_message", text: "new" },
-      { type: "assistant_message", text: "Premier " },
-      { type: "assistant_message", text: "paragraphe." },
-      { type: "tool_call", callId: "1", name: "run_command", status: "completed", error: null },
-      { type: "assistant_message", text: "Deuxième paragraphe." },
-    ]);
-    assert.equal(full, "Premier paragraphe.\n\nDeuxième paragraphe.");
+    // Tool call separates assistant messages into distinct bubbles while adjacent deltas stay merged
+    const toolItems = [
+      { type: "user_message" as const, text: "old" },
+      { type: "assistant_message" as const, text: "old reply" },
+      { type: "user_message" as const, text: "new" },
+      { type: "assistant_message" as const, text: "Premier " },
+      { type: "assistant_message" as const, text: "paragraphe." },
+      { type: "tool_call" as const, callId: "1", name: "run_command", status: "completed" as const, error: null },
+      { type: "assistant_message" as const, text: "\n\nDeuxième paragraphe." },
+    ];
+    assert.deepEqual(extractLatestTurnReplies(toolItems), ["Premier paragraphe.", "Deuxième paragraphe."]);
+    assert.equal(extractLatestTurnReply(toolItems), "Premier paragraphe.\n\nDeuxième paragraphe.");
 
-    // When a turn was steered mid-flight, includePriorUserTurns preserves text produced before the steer
-    const steered = extractLatestTurnReply(
-      [
-        { type: "user_message", text: "initial" },
-        { type: "assistant_message", text: "Avant steer." },
-        { type: "user_message", text: "steer" },
-        { type: "assistant_message", text: " Après steer." },
-      ],
-      1,
+    // Reasoning-only break (e.g. subagent wakeup without an intermediate tool call) splits cleanly
+    assert.deepEqual(
+      extractLatestTurnReplies([
+        { type: "user_message", text: "Lance un sous-agent" },
+        { type: "tool_call", callId: "sub1", name: "invoke_subagent", status: "completed", error: null },
+        { type: "assistant_message", messageId: "step-13", text: "Je lance un sous-agent." },
+        { type: "reasoning", text: "Subagent replied." },
+        { type: "assistant_message", messageId: "step-15", text: "\n\nConfirmé — le sous-agent a répondu." },
+      ]),
+      ["Je lance un sous-agent.", "Confirmé — le sous-agent a répondu."],
     );
-    assert.equal(steered, "Avant steer. Après steer.");
+
+    // Back-to-back assistant messages with distinct messageIds (Codex / Antigravity) split even with no item in between
+    assert.deepEqual(
+      extractLatestTurnReplies([
+        { type: "user_message", text: "Alors" },
+        { type: "assistant_message", messageId: "msg-1", text: "En attente." },
+        { type: "assistant_message", messageId: "msg-1", text: " Toujours." },
+        { type: "assistant_message", messageId: "msg-2", text: "\n\nTerminé." },
+      ]),
+      ["En attente. Toujours.", "Terminé."],
+    );
+
+    // When a turn was steered mid-flight, includePriorUserTurns preserves both bubbles separately
+    const steeredItems = [
+      { type: "user_message" as const, text: "initial" },
+      { type: "assistant_message" as const, text: "Avant steer." },
+      { type: "user_message" as const, text: "steer" },
+      { type: "assistant_message" as const, text: " Après steer." },
+    ];
+    assert.deepEqual(extractLatestTurnReplies(steeredItems, 1), ["Avant steer.", "Après steer."]);
+    assert.equal(extractLatestTurnReply(steeredItems, 1), "Avant steer.\n\nAprès steer.");
+
+    // Undelivered tail reconciliation handles normal counts, identical consecutive texts, and truncated timelines
+    assert.deepEqual(selectUndeliveredReplies(["A", "B"], { deliveredCount: 0 }), ["A", "B"]);
+    assert.deepEqual(selectUndeliveredReplies(["A", "B"], { deliveredCount: 1, lastDeliveredText: "A" }), ["B"]);
+    assert.deepEqual(selectUndeliveredReplies(["OK", "OK"], { deliveredCount: 1, lastDeliveredText: "OK" }), ["OK"]);
+    assert.deepEqual(selectUndeliveredReplies(["B", "C"], { deliveredCount: 2, lastDeliveredText: "B" }), ["C"]);
+    assert.deepEqual(selectUndeliveredReplies(["A"], { deliveredCount: 1, lastDeliveredText: "A" }), []);
   });
 
   it("streams PCM16 chunks through Paseo's native dictation client", async () => {

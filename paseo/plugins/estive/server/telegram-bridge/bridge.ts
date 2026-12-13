@@ -72,6 +72,8 @@ export function resolveRouteAgentConfig(
   };
 }
 
+const TIMELINE_REFETCH_LIMIT = 200;
+
 export function appendAssistantChunk(current: string, chunk: string, hadToolBreak: boolean): string {
   if (!chunk) return current;
   if (!current) return chunk;
@@ -81,7 +83,17 @@ export function appendAssistantChunk(current: string, chunk: string, hadToolBrea
   return `${current}${chunk}`;
 }
 
-export function extractLatestTurnReply(items: readonly AgentTimelineItem[], includePriorUserTurns = 0): string {
+function normalizeAssistantMessageId(item: AgentTimelineItem): string | null {
+  if (item.type !== "assistant_message") return null;
+  return typeof item.messageId === "string" && item.messageId.length > 0 ? item.messageId : null;
+}
+
+/**
+ * Extracts distinct assistant message bubbles from the latest Paseo turn.
+ * Adjacent streaming deltas for the same message are concatenated, while tool calls,
+ * reasoning blocks, steered user messages, or a new `messageId` open a fresh bubble.
+ */
+export function extractLatestTurnReplies(items: readonly AgentTimelineItem[], includePriorUserTurns = 0): string[] {
   let startIndex = 0;
   let remainingUserTurns = Math.max(0, includePriorUserTurns) + 1;
   for (let i = items.length - 1; i >= 0; i--) {
@@ -94,18 +106,88 @@ export function extractLatestTurnReply(items: readonly AgentTimelineItem[], incl
     }
   }
 
-  let acc = "";
-  let sawNonAssistantSinceText = false;
+  const segments: string[] = [];
+  let current = "";
+  let currentMessageId: string | null = null;
+  let sawBreakSinceText = false;
+
+  const flushCurrent = () => {
+    const trimmed = current.trim();
+    if (trimmed.length > 0) {
+      segments.push(trimmed);
+    }
+    current = "";
+    currentMessageId = null;
+    sawBreakSinceText = false;
+  };
+
   for (let i = startIndex; i < items.length; i++) {
     const item = items[i];
     if (item.type === "assistant_message" && typeof item.text === "string") {
-      acc = appendAssistantChunk(acc, item.text, sawNonAssistantSinceText);
-      sawNonAssistantSinceText = false;
-    } else if (acc.length > 0 && item.type === "tool_call") {
-      sawNonAssistantSinceText = true;
+      const nextId = normalizeAssistantMessageId(item);
+      const hasContent = current.trim().length > 0;
+      const messageIdChanged = hasContent && currentMessageId !== null && nextId !== null && nextId !== currentMessageId;
+      if (hasContent && (sawBreakSinceText || messageIdChanged)) {
+        flushCurrent();
+      }
+      current = current.length === 0 ? item.text : `${current}${item.text}`;
+      if (currentMessageId === null && nextId !== null) {
+        currentMessageId = nextId;
+      }
+      sawBreakSinceText = false;
+    } else if (item.type === "tool_call" || item.type === "reasoning" || item.type === "user_message") {
+      if (current.trim().length > 0) {
+        sawBreakSinceText = true;
+      }
     }
   }
-  return acc.trim();
+  flushCurrent();
+  return segments;
+}
+
+export function extractLatestTurnReply(items: readonly AgentTimelineItem[], includePriorUserTurns = 0): string {
+  return extractLatestTurnReplies(items, includePriorUserTurns).join("\n\n");
+}
+
+/**
+ * Reconciles authoritative timeline segments against segments already delivered live
+ * (or prior to a bridge reload/restart) so only the undelivered tail is sent to Telegram.
+ */
+export function selectUndeliveredReplies(
+  extracted: readonly string[],
+  options: {
+    deliveredCount: number;
+    lastDeliveredText?: string | null;
+    fallbackPartialText?: string;
+  },
+): string[] {
+  const deliveredCount = Math.max(0, options.deliveredCount);
+  const lastDeliveredText = options.lastDeliveredText?.trim() || null;
+  const fallbackPartial = options.fallbackPartialText?.trim() || "";
+
+  if (extracted.length > 0) {
+    if (deliveredCount === 0) {
+      return [...extracted];
+    }
+    if (deliveredCount <= extracted.length && (!lastDeliveredText || extracted[deliveredCount - 1] === lastDeliveredText)) {
+      return extracted.slice(deliveredCount);
+    }
+    if (lastDeliveredText) {
+      const anchorIndex = extracted.lastIndexOf(lastDeliveredText);
+      if (anchorIndex !== -1) {
+        return extracted.slice(anchorIndex + 1);
+      }
+    }
+    if (deliveredCount < extracted.length) {
+      return extracted.slice(deliveredCount);
+    }
+    if (fallbackPartial.length > 0 && fallbackPartial !== lastDeliveredText) {
+      return [fallbackPartial];
+    }
+    return [];
+  }
+
+  return fallbackPartial.length > 0 ? [fallbackPartial] : [];
 }
 import {
   buildBotCommands,
@@ -472,12 +554,27 @@ interface RouteRuntime {
   dispatchChain: Promise<void>;
 }
 
+interface SegmentDraft {
+  draftMessageId: number | null;
+  sealed: boolean;
+}
+
 interface ActiveTurnReply {
   agentId: string;
   replyToMessageId?: number;
-  draftMessageId: number | null;
+  /** Draft state for the currently streaming segment; swapped atomically on seal so previews never race finalization. */
+  currentDraft: SegmentDraft;
   partialText: string;
-  hadToolBreak: boolean;
+  currentMessageId: string | null;
+  /** Number of segments sealed (synchronized with timeline events; determines first-bubble reply quoting). */
+  sealedCount: number;
+  /** Number of segments whose Telegram delivery actually succeeded (persisted for crash recovery). */
+  deliveredCount: number;
+  /** Trimmed text of the most recently delivered segment (persisted to anchor recovery on long timelines). */
+  lastDeliveredText: string | null;
+  /** Strict FIFO delivery chain so sealed bubbles always finalize before subsequent bubbles preview/send. */
+  deliveryChain: Promise<void>;
+  previewInFlight: boolean;
   activeTool: string | null;
   thinkingShown: boolean;
   steerCount: number;
@@ -486,7 +583,7 @@ interface ActiveTurnReply {
   typingTimer: ReturnType<typeof setInterval>;
   thinkingTimer: ReturnType<typeof setTimeout> | null;
   flushTimer: ReturnType<typeof setTimeout> | null;
-  flushInFlight: Promise<void> | null;
+  schedulePreviewFlush: () => void;
   unsubscribeTimeline: () => void;
   startedAt: number;
   finished: boolean;
@@ -1676,6 +1773,9 @@ export class TelegramBridgeManager {
         return;
       }
       if (rt.route.activeTurnBehavior === "steer") {
+        if (rt.activeReply.partialText.trim().length > 0) {
+          this.sealCurrentSegment(rt, rt.activeReply);
+        }
         rt.activeReply.steerCount += 1;
         await agent.send(prompt, { activeTurnBehavior: "steer", ...extras });
         this.persistPendingReply(rt, rt.activeReply);
@@ -1798,6 +1898,8 @@ export class TelegramBridgeManager {
       replyToMessageId?: number;
       draftMessageId?: number | null;
       steerCount?: number;
+      deliveredCount?: number;
+      lastDeliveredText?: string | null;
       startedAt?: number;
     } = {},
   ): { replyState: ActiveTurnReply; ready: Promise<void> } {
@@ -1805,14 +1907,23 @@ export class TelegramBridgeManager {
 
     const typingTopicId = this.getChatActionTopicId(rt);
     const shouldKeepTyping = (state: ActiveTurnReply) =>
-      !state.finished && (state.draftMessageId === null || state.partialText.length === 0 || state.activeTool !== null);
+      !state.finished && (state.currentDraft.draftMessageId === null || state.partialText.length === 0 || state.activeTool !== null);
 
+    const initialDelivered = Math.max(0, options.deliveredCount ?? 0);
     const replyState: ActiveTurnReply = {
       agentId,
       replyToMessageId: options.replyToMessageId,
-      draftMessageId: options.draftMessageId ?? null,
+      currentDraft: {
+        draftMessageId: options.draftMessageId ?? null,
+        sealed: false,
+      },
       partialText: "",
-      hadToolBreak: false,
+      currentMessageId: null,
+      sealedCount: initialDelivered,
+      deliveredCount: initialDelivered,
+      lastDeliveredText: options.lastDeliveredText ?? null,
+      deliveryChain: Promise.resolve(),
+      previewInFlight: false,
       activeTool: null,
       thinkingShown: false,
       steerCount: options.steerCount ?? 0,
@@ -1825,7 +1936,7 @@ export class TelegramBridgeManager {
       }, 4000),
       thinkingTimer: null,
       flushTimer: null,
-      flushInFlight: null,
+      schedulePreviewFlush: () => {},
       unsubscribeTimeline: () => {},
       startedAt: options.startedAt ?? (this.options.now?.() ?? new Date()).getTime(),
       finished: false,
@@ -1843,6 +1954,7 @@ export class TelegramBridgeManager {
         void this.flushPreview(rt, replyState);
       }, delay);
     };
+    replyState.schedulePreviewFlush = schedulePreviewFlush;
 
     const subscription = agent.timeline.subscribe((event) => {
       if (replyState.finished) return;
@@ -1850,11 +1962,11 @@ export class TelegramBridgeManager {
 
       if (inner.type === "timeline") {
         const hadTool = replyState.activeTool !== null;
-        const shouldFlushNow = this.applyTimelineItem(replyState, inner.item, () => {
+        const shouldFlushNow = this.applyTimelineItem(rt, replyState, inner.item, () => {
           replyState.thinkingShown = true;
           schedulePreviewFlush();
         });
-        if (!hadTool && replyState.activeTool !== null && replyState.partialText.length > 0 && !replyState.finished) {
+        if (!hadTool && replyState.activeTool !== null && !replyState.finished) {
           void rt.client.sendChatAction(rt.route.chatId, "typing", typingTopicId).catch(() => {});
         }
         if (shouldFlushNow) {
@@ -1885,6 +1997,64 @@ export class TelegramBridgeManager {
     return { replyState, ready: subscription.ready };
   }
 
+  private enqueueDelivery(state: ActiveTurnReply, task: () => Promise<void>): Promise<void> {
+    const next = state.deliveryChain.then(task, task);
+    state.deliveryChain = next.catch(() => {});
+    return next;
+  }
+
+  /**
+   * Freezes the current assistant segment and queues its final HTML/rich delivery immediately
+   * when a turn-internal boundary occurs (tool call, reasoning, steer, or new `messageId`),
+   * resetting live draft state so the next assistant text lands in a fresh Telegram bubble.
+   */
+  private sealCurrentSegment(rt: RouteRuntime, state: ActiveTurnReply): void {
+    const text = state.partialText.trim();
+    if (text.length === 0 || state.finished) return;
+
+    if (state.flushTimer) {
+      clearTimeout(state.flushTimer);
+      state.flushTimer = null;
+    }
+
+    const draft = state.currentDraft;
+    draft.sealed = true;
+    const isFirstBubble = state.sealedCount === 0;
+    const replyToMessageId = isFirstBubble ? state.replyToMessageId : undefined;
+    state.sealedCount += 1;
+
+    // Immediately isolate state for the next bubble before any async Telegram call resolves.
+    state.partialText = "";
+    state.currentMessageId = null;
+    state.currentDraft = { draftMessageId: null, sealed: false };
+    state.lastRenderedText = "";
+    state.thinkingShown = false;
+
+    void this.enqueueDelivery(state, async () => {
+      try {
+        await deliverTelegramReply({
+          client: rt.client,
+          chatId: rt.route.chatId,
+          text,
+          topicId: rt.route.topicId,
+          replyToMessageId,
+          draftMessageId: draft.draftMessageId,
+          allowRich: true,
+          workspaceCwd: rt.route.workspaceCwd,
+        });
+        state.deliveredCount += 1;
+        state.lastDeliveredText = text;
+        if (!state.finished) {
+          this.persistPendingReply(rt, state);
+        }
+      } catch (error) {
+        if (this.abortController.signal.aborted) return;
+        const message = error instanceof Error ? error.message : String(error);
+        console.error("[telegram-bridge] intermediate bubble delivery failed:", message);
+      }
+    });
+  }
+
   private persistPendingReply(rt: RouteRuntime, state: ActiveTurnReply): void {
     if (!this.pendingStore || state.finished) return;
     const entry: PendingTurnReply = {
@@ -1896,8 +2066,10 @@ export class TelegramBridgeManager {
       isForum: rt.isForum,
       topicLabel: rt.topicLabel,
       ...(state.replyToMessageId !== undefined ? { replyToMessageId: state.replyToMessageId } : {}),
-      draftMessageId: state.draftMessageId,
+      draftMessageId: state.currentDraft.draftMessageId,
       steerCount: state.steerCount,
+      ...(state.deliveredCount > 0 ? { deliveredCount: state.deliveredCount } : {}),
+      ...(state.lastDeliveredText ? { lastDeliveredText: state.lastDeliveredText } : {}),
       startedAt: state.startedAt,
     };
     void this.pendingStore.upsert(entry);
@@ -1979,6 +2151,8 @@ export class TelegramBridgeManager {
         replyToMessageId: entry.replyToMessageId,
         draftMessageId: entry.draftMessageId,
         steerCount: entry.steerCount,
+        deliveredCount: entry.deliveredCount,
+        lastDeliveredText: entry.lastDeliveredText,
         startedAt: entry.startedAt,
       });
       try {
@@ -2012,26 +2186,50 @@ export class TelegramBridgeManager {
       return;
     }
 
-    // Turn already ended while the bridge was offline: refetch the authoritative reply and deliver it.
-    const tl = await agentRef.timeline.refetch({ limit: 30 });
+    // Turn already ended while the bridge was offline: refetch the authoritative replies and deliver the undelivered tail.
+    const tl = await agentRef.timeline.refetch({ limit: TIMELINE_REFETCH_LIMIT });
     if (signal.aborted) return;
-    const extracted = extractLatestTurnReply(
+    const extracted = extractLatestTurnReplies(
       tl.entries.map((itemEntry) => itemEntry.item),
       entry.steerCount,
     );
-    const finalBody = extracted || (snapshot.status === "error" ? "⚠️ L’agent a rencontré une erreur pendant le traitement." : "");
+    const deliveredCount = entry.deliveredCount ?? 0;
+    const remaining = selectUndeliveredReplies(extracted, {
+      deliveredCount,
+      lastDeliveredText: entry.lastDeliveredText ?? null,
+    });
+    const fallbackError =
+      remaining.length === 0 && deliveredCount === 0 && snapshot.status === "error"
+        ? "⚠️ L’agent a rencontré une erreur pendant le traitement."
+        : null;
     try {
-      if (finalBody) {
+      if (remaining.length > 0) {
+        for (let i = 0; i < remaining.length; i++) {
+          const isFirstBubble = deliveredCount === 0 && i === 0;
+          await deliverTelegramReply({
+            client: rt.client,
+            chatId: rt.route.chatId,
+            text: remaining[i],
+            topicId: rt.route.topicId,
+            replyToMessageId: isFirstBubble ? entry.replyToMessageId : undefined,
+            draftMessageId: i === 0 ? entry.draftMessageId : null,
+            allowRich: true,
+            workspaceCwd: rt.route.workspaceCwd,
+          });
+        }
+      } else if (fallbackError) {
         await deliverTelegramReply({
           client: rt.client,
           chatId: rt.route.chatId,
-          text: finalBody,
+          text: fallbackError,
           topicId: rt.route.topicId,
           replyToMessageId: entry.replyToMessageId,
           draftMessageId: entry.draftMessageId,
-          allowRich: Boolean(extracted),
+          allowRich: false,
           workspaceCwd: rt.route.workspaceCwd,
         });
+      } else if (entry.draftMessageId !== null) {
+        await rt.client.deleteMessage(rt.route.chatId, entry.draftMessageId).catch(() => {});
       }
       this.clearPendingReply(entry.effectiveRouteId);
     } catch (error) {
@@ -2045,17 +2243,24 @@ export class TelegramBridgeManager {
     this.scheduleIdleClose(rt);
   }
 
-  private applyTimelineItem(state: ActiveTurnReply, item: AgentTimelineItem, onLongThinking: () => void): boolean {
+  private applyTimelineItem(rt: RouteRuntime, state: ActiveTurnReply, item: AgentTimelineItem, onLongThinking: () => void): boolean {
     if (item.type === "assistant_message") {
       if (state.thinkingTimer) {
         clearTimeout(state.thinkingTimer);
         state.thinkingTimer = null;
       }
+      const nextId = normalizeAssistantMessageId(item);
+      const hasContent = state.partialText.trim().length > 0;
+      if (hasContent && state.currentMessageId !== null && nextId !== null && nextId !== state.currentMessageId) {
+        this.sealCurrentSegment(rt, state);
+      }
       state.thinkingShown = false;
-      state.partialText = appendAssistantChunk(state.partialText, item.text, state.hadToolBreak);
-      state.hadToolBreak = false;
+      state.partialText = state.partialText.length === 0 ? item.text : `${state.partialText}${item.text}`;
+      if (state.currentMessageId === null && nextId !== null) {
+        state.currentMessageId = nextId;
+      }
       state.activeTool = null;
-      return true;
+      return state.partialText.trim().length > 0;
     }
     if (item.type === "tool_call") {
       if (state.thinkingTimer) {
@@ -2063,56 +2268,81 @@ export class TelegramBridgeManager {
         state.thinkingTimer = null;
       }
       state.thinkingShown = false;
-      if (state.partialText.length > 0) {
-        state.hadToolBreak = true;
+      if (state.partialText.trim().length > 0) {
+        this.sealCurrentSegment(rt, state);
       }
       if (item.status === "running") {
         state.activeTool = item.name;
-        return true;
+        return state.sealedCount === 0;
       }
       state.activeTool = null;
-      return state.partialText.length > 0;
+      return false;
     }
-    if (item.type === "reasoning" && state.partialText.length === 0 && !state.activeTool && !state.thinkingShown && !state.thinkingTimer) {
-      // Only show the thinking indicator if reasoning runs for more than 2s before any text or tool call.
-      state.thinkingTimer = setTimeout(() => {
-        state.thinkingTimer = null;
-        if (!state.finished && state.partialText.length === 0 && !state.activeTool) {
-          onLongThinking();
-        }
-      }, 2000);
+    if (item.type === "user_message") {
+      if (state.partialText.trim().length > 0) {
+        this.sealCurrentSegment(rt, state);
+      }
+      return false;
+    }
+    if (item.type === "reasoning") {
+      if (state.partialText.trim().length > 0) {
+        this.sealCurrentSegment(rt, state);
+        return false;
+      }
+      if (state.sealedCount === 0 && !state.activeTool && !state.thinkingShown && !state.thinkingTimer) {
+        // Only show the thinking indicator before the first bubble if reasoning runs for >2s.
+        state.thinkingTimer = setTimeout(() => {
+          state.thinkingTimer = null;
+          if (!state.finished && state.sealedCount === 0 && state.partialText.trim().length === 0 && !state.activeTool) {
+            onLongThinking();
+          }
+        }, 2000);
+      }
+      return false;
     }
     return false;
   }
 
   private async flushPreview(rt: RouteRuntime, state: ActiveTurnReply): Promise<void> {
-    if (state.finished || state.flushInFlight) return;
-    const preview = formatProgressPreview({
-      partialText: state.partialText,
-      activeTool: state.activeTool,
-      thinking: state.thinkingShown,
-    });
-    if (!preview || preview === state.lastRenderedText) return;
+    if (state.finished || state.previewInFlight) return;
+    const draft = state.currentDraft;
+    if (draft.sealed) return;
+    const sealedBeforeThis = state.sealedCount;
 
-    state.lastEditAt = Date.now();
-    state.lastRenderedText = preview;
-
-    let run: Promise<void> | null = null;
-    run = (async () => {
+    state.previewInFlight = true;
+    await this.enqueueDelivery(state, async () => {
       try {
-        if (state.draftMessageId === null) {
+        if (state.finished || draft.sealed || state.currentDraft !== draft) return;
+        const previewText = state.partialText.trimStart();
+        // After at least one real bubble is already sent, keep typing silently instead of
+        // spawning a tool/thinking status-only bubble that triggers extra push notifications.
+        if (sealedBeforeThis > 0 && previewText.length === 0) return;
+
+        const preview = formatProgressPreview({
+          partialText: previewText,
+          activeTool: sealedBeforeThis === 0 ? state.activeTool : null,
+          thinking: sealedBeforeThis === 0 && state.thinkingShown,
+        });
+        if (!preview || preview === state.lastRenderedText) return;
+
+        state.lastEditAt = Date.now();
+        state.lastRenderedText = preview;
+
+        if (draft.draftMessageId === null) {
           const sent = await rt.client.sendMessage(rt.route.chatId, preview, {
             topicId: rt.route.topicId,
-            replyToMessageId: state.replyToMessageId,
+            replyToMessageId: sealedBeforeThis === 0 ? state.replyToMessageId : undefined,
             html: false,
           });
-          state.draftMessageId = sent.message_id;
-          this.persistPendingReply(rt, state);
-          if (!state.finished && (state.partialText.length === 0 || state.activeTool !== null)) {
+          draft.draftMessageId = sent.message_id;
+          if (!state.finished && state.currentDraft === draft && !draft.sealed) {
+            this.persistPendingReply(rt, state);
+          }
+          if (!state.finished && (previewText.length === 0 || state.activeTool !== null)) {
             void rt.client.sendChatAction(rt.route.chatId, "typing", this.getChatActionTopicId(rt)).catch(() => {});
           }
         } else {
-          await rt.client.editMessageText(rt.route.chatId, state.draftMessageId, preview, { html: false });
+          await rt.client.editMessageText(rt.route.chatId, draft.draftMessageId, preview, { html: false });
         }
       } catch (error) {
         if (error instanceof TelegramApiError && error.retryAfterSeconds) {
@@ -2121,13 +2351,23 @@ export class TelegramBridgeManager {
         }
         // Best-effort partial preview; final message will still be delivered cleanly.
       } finally {
-        if (state.flushInFlight === run) {
-          state.flushInFlight = null;
+        state.previewInFlight = false;
+        if (!state.finished && !draft.sealed && state.currentDraft === draft) {
+          const latestPreviewText = state.partialText.trimStart();
+          const latestPreview =
+            sealedBeforeThis > 0 && latestPreviewText.length === 0
+              ? null
+              : formatProgressPreview({
+                  partialText: latestPreviewText,
+                  activeTool: sealedBeforeThis === 0 ? state.activeTool : null,
+                  thinking: sealedBeforeThis === 0 && state.thinkingShown,
+                });
+          if (latestPreview && latestPreview !== state.lastRenderedText) {
+            state.schedulePreviewFlush();
+          }
         }
       }
-    })();
-    state.flushInFlight = run;
-    await run;
+    });
   }
 
   private async finalizeReply(
@@ -2152,42 +2392,74 @@ export class TelegramBridgeManager {
       rt.activeReply = null;
     }
 
-    // Wait for any in-flight preview sendMessage/editMessageText so we edit the existing draft
-    // instead of sending a duplicate bubble when turn_completed races with flushPreview.
-    if (state.flushInFlight) {
-      await state.flushInFlight.catch(() => {});
-    }
+    // Wait for all sealed intermediate bubbles and any in-flight preview so bubble order is
+    // strictly preserved and we edit the existing draft instead of sending a duplicate bubble.
+    await state.deliveryChain.catch(() => {});
 
-    let authoritativeText = state.partialText.trim();
+    let extracted: string[] = [];
     if (!errorText) {
       try {
         const paseo = await this.getPaseo();
-        const tl = await paseo.agents.ref(state.agentId).timeline.refetch({ limit: 30 });
-        const extracted = extractLatestTurnReply(
+        const tl = await paseo.agents.ref(state.agentId).timeline.refetch({ limit: TIMELINE_REFETCH_LIMIT });
+        extracted = extractLatestTurnReplies(
           tl.entries.map((entry) => entry.item),
           state.steerCount,
         );
-        if (extracted.length > 0) {
-          authoritativeText = extracted;
-        }
       } catch {
         // Fall back to accumulated streaming text if refetch fails.
       }
     }
 
-    const finalBody = errorText ?? (authoritativeText || fallbackErrorText || "");
+    const remainingSegments = errorText
+      ? []
+      : selectUndeliveredReplies(extracted, {
+          deliveredCount: state.deliveredCount,
+          lastDeliveredText: state.lastDeliveredText,
+          fallbackPartialText: state.partialText,
+        });
+
     try {
-      if (finalBody) {
+      if (errorText) {
         await deliverTelegramReply({
           client: rt.client,
           chatId: rt.route.chatId,
-          text: finalBody,
+          text: errorText,
           topicId: rt.route.topicId,
-          replyToMessageId: state.replyToMessageId,
-          draftMessageId: state.draftMessageId,
-          allowRich: !errorText && Boolean(authoritativeText),
+          replyToMessageId: state.deliveredCount === 0 ? state.replyToMessageId : undefined,
+          draftMessageId: state.currentDraft.draftMessageId,
+          allowRich: false,
           workspaceCwd: rt.route.workspaceCwd,
         });
+      } else if (remainingSegments.length > 0) {
+        for (let i = 0; i < remainingSegments.length; i++) {
+          const isFirstBubble = state.deliveredCount === 0 && i === 0;
+          await deliverTelegramReply({
+            client: rt.client,
+            chatId: rt.route.chatId,
+            text: remainingSegments[i],
+            topicId: rt.route.topicId,
+            replyToMessageId: isFirstBubble ? state.replyToMessageId : undefined,
+            draftMessageId: i === 0 ? state.currentDraft.draftMessageId : null,
+            allowRich: true,
+            workspaceCwd: rt.route.workspaceCwd,
+          });
+          state.deliveredCount += 1;
+          state.lastDeliveredText = remainingSegments[i];
+        }
+      } else if (fallbackErrorText && state.deliveredCount === 0) {
+        await deliverTelegramReply({
+          client: rt.client,
+          chatId: rt.route.chatId,
+          text: fallbackErrorText,
+          topicId: rt.route.topicId,
+          replyToMessageId: state.replyToMessageId,
+          draftMessageId: state.currentDraft.draftMessageId,
+          allowRich: false,
+          workspaceCwd: rt.route.workspaceCwd,
+        });
+      } else if (state.currentDraft.draftMessageId !== null) {
+        // Remove any leftover status-only preview (e.g. canceled or empty turn) instead of leaving it stranded.
+        await rt.client.deleteMessage(rt.route.chatId, state.currentDraft.draftMessageId).catch(() => {});
       }
       this.clearPendingReply(rt.route.id);
     } catch (error) {
