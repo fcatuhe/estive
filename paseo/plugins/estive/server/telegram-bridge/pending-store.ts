@@ -25,8 +25,12 @@ export interface PendingTurnReply {
   replyToMessageId?: number;
   /** Existing streaming preview bubble ID to edit (or replace with a rich message). */
   draftMessageId: number | null;
-  /** Number of steers merged into this turn, passed to `extractLatestTurnReply`. */
+  /** Number of steers merged into this turn, passed to `extractLatestTurnReplies`. */
   steerCount: number;
+  /** Number of logical assistant segments already delivered to Telegram in this turn. */
+  deliveredCount?: number;
+  /** Trimmed text of the most recently delivered segment, used to anchor recovery on long timelines. */
+  lastDeliveredText?: string | null;
   /** Unix timestamp (ms) when the turn was accepted by Paseo. */
   startedAt: number;
 }
@@ -68,6 +72,15 @@ function isValidPendingEntry(raw: unknown): raw is PendingTurnReply {
     return false;
   }
   if (typeof e.steerCount !== "number" || !Number.isInteger(e.steerCount) || e.steerCount < 0) return false;
+  if (
+    e.deliveredCount !== undefined &&
+    (typeof e.deliveredCount !== "number" || !Number.isInteger(e.deliveredCount) || e.deliveredCount < 0)
+  ) {
+    return false;
+  }
+  if (e.lastDeliveredText !== undefined && e.lastDeliveredText !== null && typeof e.lastDeliveredText !== "string") {
+    return false;
+  }
   if (typeof e.startedAt !== "number" || !Number.isFinite(e.startedAt) || e.startedAt <= 0) return false;
   return true;
 }

@@ -441,10 +441,13 @@ describe("telegram-bridge restart recovery", () => {
     h.agentState.status = "idle";
 
     const { manager: m2 } = await h.spawnManager();
-    await waitFor(() => h.sentMessages.length === 1);
+    await waitFor(() => h.sentMessages.length === 2);
     assert.equal(h.sentMessages[0].chatId, "-1003430407760");
     assert.equal(h.sentMessages[0].topicId, 879);
-    assert.equal(h.sentMessages[0].text, "Partie 1.Partie 2.");
+    assert.equal(h.sentMessages[0].text, "Partie 1.");
+    assert.equal(h.sentMessages[1].chatId, "-1003430407760");
+    assert.equal(h.sentMessages[1].topicId, 879);
+    assert.equal(h.sentMessages[1].text, "Partie 2.");
     await waitFor(() => !existsSync(h.stateFile));
     await m2.stop();
   });
@@ -493,6 +496,121 @@ describe("telegram-bridge restart recovery", () => {
     await waitFor(() => h.sentMessages.length === 1);
     assert.equal(h.sentMessages[0].text, "Réponse livrée malgré le reload settings.");
     await waitFor(() => !existsSync(h.stateFile));
+    await manager.stop();
+  });
+
+  it("streams multi-message turns as separate Telegram bubbles across tool, reasoning, and messageId breaks without status spam", async () => {
+    const h = createHarness("multi-bubble-live", {
+      partialUpdates: true,
+      editThrottleMs: 400,
+      replyToMessageInPrivate: true,
+    });
+    const { manager } = await h.spawnManager();
+
+    h.push({ message_id: 88, date: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "Dessine ton avatar" });
+    await waitFor(() => h.sends.length === 1);
+
+    // Bubble #1 streams in a draft citing message 88.
+    h.emitTimeline({ type: "assistant_message", messageId: "step-12", text: "Je m'en occupe 🐐" } as AgentTimelineItem);
+    await waitFor(() => h.sentMessages.length === 1);
+    const bubble1Id = h.sentMessages[0].messageId;
+    assert.equal(h.sentMessages[0].replyToMessageId, 88);
+
+    // Tool call seals bubble #1 immediately into final HTML and does NOT spawn a status-only draft bubble.
+    h.emitTimeline({ type: "tool_call", callId: "t1", name: "read_file", status: "running" } as AgentTimelineItem);
+    await waitFor(() => h.editedMessages.some((m) => m.messageId === bubble1Id && m.html === true));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(h.sentMessages.length, 1);
+
+    // Bubble #2 arrives after tool completion in a brand-new bubble without repeating replyToMessageId.
+    h.emitTimeline({ type: "tool_call", callId: "t1", name: "read_file", status: "completed", error: null } as AgentTimelineItem);
+    h.emitTimeline({ type: "assistant_message", messageId: "step-15", text: "\n\nVoilà le premier jet !" } as AgentTimelineItem);
+    await waitFor(() => h.sentMessages.length === 2);
+    const bubble2Id = h.sentMessages[1].messageId;
+    assert.notEqual(bubble2Id, bubble1Id);
+    assert.equal(h.sentMessages[1].replyToMessageId, undefined);
+    assert.equal(h.sentMessages[1].text, "Voilà le premier jet !");
+
+    // Reasoning-only wakeup (no tool_call) seals bubble #2 and opens bubble #3 cleanly.
+    h.emitTimeline({ type: "reasoning", text: "Subagent finished." } as AgentTimelineItem);
+    await waitFor(() => h.editedMessages.some((m) => m.messageId === bubble2Id && m.html === true));
+
+    h.emitTimeline({ type: "assistant_message", messageId: "step-18", text: "\n\nEt la confirmation finale." } as AgentTimelineItem);
+    // Back-to-back assistant message with a new messageId seals bubble #3 and opens bubble #4.
+    h.emitTimeline({ type: "assistant_message", messageId: "step-19", text: "\n\nDis-moi ce que tu en penses !" } as AgentTimelineItem);
+    h.completeTurn();
+
+    await waitFor(() => !existsSync(h.stateFile));
+    assert.equal(h.sentMessages.length, 4);
+    assert.equal(h.sentMessages[0].replyToMessageId, 88);
+    assert.equal(h.sentMessages[1].replyToMessageId, undefined);
+    assert.equal(h.sentMessages[2].replyToMessageId, undefined);
+    assert.equal(h.sentMessages[3].replyToMessageId, undefined);
+    assert.equal(h.sentMessages[2].text, "Et la confirmation finale.");
+    assert.equal(h.sentMessages[3].text, "Dis-moi ce que tu en penses !");
+    await manager.stop();
+  });
+
+  it("does not duplicate already-delivered intermediate bubbles across a plugin reload", async () => {
+    const h = createHarness("multi-bubble-reload", {
+      partialUpdates: true,
+      editThrottleMs: 400,
+      replyToMessageInPrivate: true,
+    });
+    const { manager: m1 } = await h.spawnManager();
+
+    h.push({ message_id: 91, date: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "Lance le sous-agent" });
+    await waitFor(() => h.sends.length === 1);
+
+    // Bubble #1 is emitted and sealed by reasoning before plugin reload.
+    h.emitTimeline({ type: "assistant_message", messageId: "step-1", text: "Sous-agent lancé." } as AgentTimelineItem);
+    h.emitTimeline({ type: "reasoning", text: "Waiting for subagent." } as AgentTimelineItem);
+    await waitFor(() => h.sentMessages.length === 1);
+    assert.equal(h.sentMessages[0].text, "Sous-agent lancé.");
+    assert.equal(h.sentMessages[0].replyToMessageId, 91);
+
+    // Give persistPendingReply a tick to flush deliveredCount: 1 to disk, then reload.
+    await new Promise((r) => setTimeout(r, 40));
+    await m1.stop();
+    assert.equal(existsSync(h.stateFile), true);
+
+    // Bubble #2 finishes while bridge is down.
+    h.agentState.timeline.push({
+      type: "assistant_message",
+      messageId: "step-3",
+      text: "\n\nLe sous-agent a terminé.",
+    } as AgentTimelineItem);
+    h.agentState.status = "idle";
+
+    // Restart bridge: must deliver ONLY bubble #2, without duplicating bubble #1 or repeating replyToMessageId.
+    const { manager: m2 } = await h.spawnManager();
+    await waitFor(() => h.sentMessages.length === 2);
+    await waitFor(() => !existsSync(h.stateFile));
+    assert.equal(h.sentMessages.length, 2);
+    assert.equal(h.sentMessages[1].text, "Le sous-agent a terminé.");
+    assert.equal(h.sentMessages[1].replyToMessageId, undefined);
+    await m2.stop();
+  });
+
+  it("leaves no duplicate or orphan bubble when a turn finishes silently after a sealed bubble and tool call", async () => {
+    const h = createHarness("multi-bubble-silent-tail", {
+      partialUpdates: true,
+      editThrottleMs: 400,
+    });
+    const { manager } = await h.spawnManager();
+
+    h.push({ message_id: 95, date: 1, from: { id: 42 }, chat: { id: 42, type: "private" }, text: "Nettoie" });
+    await waitFor(() => h.sends.length === 1);
+
+    h.emitTimeline({ type: "assistant_message", messageId: "step-1", text: "Je nettoie ça." } as AgentTimelineItem);
+    h.emitTimeline({ type: "tool_call", callId: "t1", name: "run_command", status: "running" } as AgentTimelineItem);
+    await waitFor(() => h.sentMessages.length === 1);
+    h.emitTimeline({ type: "tool_call", callId: "t1", name: "run_command", status: "completed", error: null } as AgentTimelineItem);
+    h.completeTurn();
+
+    await waitFor(() => !existsSync(h.stateFile));
+    assert.equal(h.sentMessages.length, 1);
+    assert.equal(h.sentMessages[0].text, "Je nettoie ça.");
     await manager.stop();
   });
 });
