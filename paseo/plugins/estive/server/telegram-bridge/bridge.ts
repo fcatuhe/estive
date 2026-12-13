@@ -111,6 +111,8 @@ import {
   buildBotCommands,
   describeInboundMediaShort,
   escapeHtml,
+  extractCreatedTopicName,
+  extractEditedTopicName,
   extractInboundMedia,
   extractTopicName,
   formatInboundPrompt,
@@ -167,6 +169,7 @@ import {
   type TelegramRichMessage,
 } from "./rich.ts";
 import { type PendingReplyStore, type PendingTurnReply } from "./pending-store.ts";
+import { type TopicNameStore } from "./topic-store.ts";
 import { type PaseoDictationClient, transcribeAudioViaPaseo } from "./speech.ts";
 import {
   TelegramApiClient,
@@ -385,6 +388,7 @@ export interface TelegramDaemonActions extends PaseoDictationClient {
       activeTurnBehavior?: "queue";
     },
   ): Promise<unknown>;
+  updateAgent?(agentId: string, updates: { name?: string }): Promise<void>;
 }
 
 const MAX_TOPIC_CACHE_SIZE = 200;
@@ -427,6 +431,8 @@ export interface TelegramBridgeManagerOptions {
   inlineImageMaxTotalBytes?: number;
   /** Optional persistent store for recovering in-flight replies across plugin reloads/restarts. */
   pendingStore?: PendingReplyStore;
+  /** Optional persistent store for discovered and renamed Telegram forum topic names. */
+  topicStore?: TopicNameStore;
   fallbackBridge?: FallbackChainBridge;
   resolveBitwardenSecret?: (itemIdOrName: string) => Promise<string | null>;
   now?: () => Date;
@@ -514,6 +520,7 @@ export class TelegramBridgeManager {
   private readonly activeBotClients = new Map<string, TelegramBridgeClient>();
   private readonly options: TelegramBridgeManagerOptions;
   private readonly pendingStore?: PendingReplyStore;
+  private readonly topicStore?: TopicNameStore;
   private readonly fallbackBridge?: FallbackChainBridge;
   private readonly mediaGroups: MediaGroupBuffer<MediaGroupItem>;
   private readonly inflightMediaTasks = new Set<Promise<void>>();
@@ -528,6 +535,7 @@ export class TelegramBridgeManager {
     this.getDaemonActions = getDaemonActions;
     this.options = options;
     this.pendingStore = options.pendingStore;
+    this.topicStore = options.topicStore;
     this.fallbackBridge = options.fallbackBridge;
     this.mediaGroups = new MediaGroupBuffer<MediaGroupItem>({
       quietMs: options.mediaGroupQuietMs ?? MEDIA_GROUP_QUIET_MS,
@@ -672,13 +680,20 @@ export class TelegramBridgeManager {
     this.stopFallbackWatch = null;
     this.modelShortcuts = [];
     this.rawTelegramShortcuts = undefined;
-    await this.pendingStore?.flush();
+    await Promise.all([this.pendingStore?.flush(), this.topicStore?.flush()]);
   }
 
   async applySettings(rawSettings: TelegramSettings | ResolvedTelegramSettings): Promise<void> {
     await this.stop();
     const settings = resolveTelegramSettings(rawSettings);
     if (!settings.enabled) return;
+
+    if (this.topicStore) {
+      const savedTopics = await this.topicStore.load().catch(() => ({}));
+      for (const [k, v] of Object.entries(savedTopics)) {
+        this.topicNames.set(k, v);
+      }
+    }
 
     this.rawTelegramShortcuts = "modelShortcuts" in rawSettings ? rawSettings.modelShortcuts : undefined;
     await this.fallbackBridge?.ensureLoaded();
@@ -925,29 +940,55 @@ export class TelegramBridgeManager {
       let rt = parentRt;
       const msgIsForum = Boolean(msg.chat.is_forum || msg.is_topic_message);
       if (msgIsForum) parentRt.isForum = true;
-      if (parentRt.route.perTopicSessions && parentRt.route.topicId === undefined) {
+      const isTopicRoute = parentRt.route.perTopicSessions && parentRt.route.topicId === undefined;
+      const editedTopicName = isTopicRoute ? extractEditedTopicName(msg) : null;
+      const createdTopicName = isTopicRoute ? extractCreatedTopicName(msg) : null;
+      let topicCacheKey: string | null = null;
+      let effectiveTopicLabel: string | null = null;
+      if (isTopicRoute) {
         const outboundTopicId = normalizeOutboundTopicId(getForumThreadId(msg));
-        const topicCacheKey = `${parentRt.route.id}:${outboundTopicId ?? "general"}`;
-        const discoveredName = extractTopicName(msg);
-        if (discoveredName) {
-          this.topicNames.set(topicCacheKey, discoveredName);
-          if (this.topicNames.size > MAX_TOPIC_CACHE_SIZE) {
-            const oldestKey = this.topicNames.keys().next().value;
-            if (oldestKey !== undefined) this.topicNames.delete(oldestKey);
-          }
-        }
+        topicCacheKey = `${parentRt.route.id}:${outboundTopicId ?? "general"}`;
         const topicKey = outboundTopicId !== undefined ? String(outboundTopicId) : "general";
         const override =
           parentRt.route.topicOverrides[topicKey] ?? (topicKey === "general" ? parentRt.route.topicOverrides["1"] : undefined);
         const cachedName = this.topicNames.get(topicCacheKey);
         const effectiveRoute = resolveEffectiveRouteForTopic(parentRt.route, msg, cachedName);
         if (!effectiveRoute) continue;
-        const topicLabel = override?.topicName ?? resolveTopicLabel(msg, cachedName);
-        rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum, topicLabel);
+        // Drop unauthorized senders BEFORE touching runtime state, topic cache, or lifecycle handlers.
+        if (!isSenderAllowed(effectiveRoute, msg)) continue;
+        effectiveTopicLabel = override?.topicName ?? resolveTopicLabel(msg, cachedName);
+        rt = this.getOrCreateTopicRuntime(parentRt, effectiveRoute, msgIsForum, effectiveTopicLabel);
+      } else {
+        if (!isSenderAllowed(rt.route, msg)) continue;
       }
 
-      // Drop messages from unauthorized senders BEFORE buffering group context to prevent prompt injection.
-      if (!isSenderAllowed(rt.route, msg)) continue;
+      if (isTopicRoute && topicCacheKey) {
+        const nextNameToCache = editedTopicName ?? (!this.topicNames.has(topicCacheKey) ? createdTopicName : null);
+        if (nextNameToCache) {
+          this.topicNames.set(topicCacheKey, nextNameToCache);
+          if (this.topicNames.size > MAX_TOPIC_CACHE_SIZE) {
+            const oldestKey = this.topicNames.keys().next().value;
+            if (oldestKey !== undefined) this.topicNames.delete(oldestKey);
+          }
+          void this.topicStore?.set(topicCacheKey, nextNameToCache).catch(() => {});
+        }
+      }
+
+      if (isTopicRoute && (msg.forum_topic_closed || msg.general_forum_topic_hidden)) {
+        await this.runSerial(rt, () => this.handleTopicClosed(rt));
+        continue;
+      }
+
+      if (isTopicRoute && (msg.forum_topic_reopened || msg.general_forum_topic_unhidden)) {
+        rt.agentVerifiedAt = 0;
+        continue;
+      }
+
+      if (isTopicRoute && editedTopicName) {
+        const nextLabel = effectiveTopicLabel ?? editedTopicName;
+        await this.runSerial(rt, () => this.handleTopicRenamed(rt, nextLabel));
+        continue;
+      }
 
       const rawText = (msg.text ?? msg.caption ?? "").trim();
       const canTranscribeAudio = Boolean(audioAttachment && rt.route.transcribeVoice && this.getDaemonActions);
@@ -1462,6 +1503,57 @@ export class TelegramBridgeManager {
           replyToMessageId,
         })
         .catch(() => {});
+    }
+  }
+
+  private async handleTopicClosed(rt: RouteRuntime): Promise<void> {
+    if (this.abortController.signal.aborted) return;
+    try {
+      if (rt.activeReply && !rt.activeReply.finished && this.getDaemonActions) {
+        const daemon = await this.getDaemonActions().catch(() => null);
+        await daemon?.cancelAgent(rt.activeReply.agentId).catch(() => {});
+      }
+      this.clearIdleCloseTimer(rt);
+      this.cleanupActiveReply(rt, { clearPending: true });
+      this.clearPendingReply(rt.route.id);
+      rt.queuedPrompts.length = 0;
+      rt.pendingModelSwitch = null;
+
+      const agentId = await this.resolveOrFindAgentId(rt, false);
+      if (agentId) {
+        const paseo = await this.getPaseo();
+        await paseo.agents.ref(agentId).archive();
+      }
+      rt.agentId = null;
+      rt.agentVerifiedAt = 0;
+      rt.lastUsage = null;
+      rt.lastError = null;
+    } catch (error) {
+      if (this.abortController.signal.aborted) return;
+      const message = error instanceof Error ? error.message : String(error);
+      rt.lastError = message;
+      console.error(`[telegram-bridge] failed to archive closed topic ${rt.route.id}:`, message);
+    }
+  }
+
+  private async handleTopicRenamed(rt: RouteRuntime, newTopicName: string): Promise<void> {
+    if (this.abortController.signal.aborted) return;
+    rt.topicLabel = newTopicName;
+    if (!this.getDaemonActions) return;
+    try {
+      const agentId = await this.resolveOrFindAgentId(rt, false);
+      if (!agentId) return;
+      const paseo = await this.getPaseo();
+      const profiles = rt.route.profileId ? ((await paseo.config.get()).config.agentProfiles ?? []) : [];
+      const resolved = resolveRouteAgentConfig(rt.route, profiles, newTopicName);
+      const daemon = await this.getDaemonActions();
+      if (daemon.updateAgent) {
+        await daemon.updateAgent(agentId, { name: resolved.title });
+      }
+    } catch (error) {
+      if (this.abortController.signal.aborted) return;
+      const message = error instanceof Error ? error.message : String(error);
+      console.error(`[telegram-bridge] failed to rename agent for topic ${rt.route.id}:`, message);
     }
   }
 

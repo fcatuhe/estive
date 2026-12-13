@@ -92,6 +92,10 @@ export interface TelegramMessage {
   media_group_id?: string;
   forum_topic_created?: { name?: string };
   forum_topic_edited?: { name?: string };
+  forum_topic_closed?: Record<string, never>;
+  forum_topic_reopened?: Record<string, never>;
+  general_forum_topic_hidden?: Record<string, never>;
+  general_forum_topic_unhidden?: Record<string, never>;
   reply_to_message?: TelegramMessage;
 }
 
@@ -427,12 +431,20 @@ export function normalizeChatActionTopicId(topicId?: number | null, isForum = fa
   return isForum ? 1 : undefined;
 }
 
-export function extractTopicName(msg: TelegramMessage): string | null {
-  const created = msg.reply_to_message?.forum_topic_created?.name?.trim();
-  if (created) return created;
+export function extractEditedTopicName(msg: TelegramMessage): string | null {
   const edited = msg.forum_topic_edited?.name?.trim();
-  if (edited) return edited;
-  return null;
+  return edited || null;
+}
+
+export function extractCreatedTopicName(msg: TelegramMessage): string | null {
+  const direct = msg.forum_topic_created?.name?.trim();
+  if (direct) return direct;
+  const replyCreated = msg.reply_to_message?.forum_topic_created?.name?.trim();
+  return replyCreated || null;
+}
+
+export function extractTopicName(msg: TelegramMessage): string | null {
+  return extractEditedTopicName(msg) ?? extractCreatedTopicName(msg);
 }
 
 /**
@@ -449,7 +461,9 @@ export function getForumThreadId(msg: TelegramMessage): number | undefined {
 
 export function resolveTopicLabel(msg: TelegramMessage, knownTopicName?: string | null): string {
   const outboundTopicId = normalizeOutboundTopicId(getForumThreadId(msg));
-  const topicName = extractTopicName(msg) ?? knownTopicName ?? null;
+  // Prefer an explicit rename (`forum_topic_edited`), then our cached/persisted name (so Telegram's
+  // stale `reply_to_message.forum_topic_created.name` never overwrites a renamed topic), then creation name.
+  const topicName = extractEditedTopicName(msg) ?? (knownTopicName?.trim() || null) ?? extractCreatedTopicName(msg) ?? null;
   return topicName ?? (outboundTopicId !== undefined ? `Topic #${outboundTopicId}` : "Général");
 }
 
