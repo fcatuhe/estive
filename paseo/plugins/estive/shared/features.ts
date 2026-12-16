@@ -98,7 +98,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "hostMonitor",
     group: "interface",
     label: "Host monitor",
-    hint: "Sidebar CPU, RAM, disk, and latency monitor for this host (VPS shows before local when both are enabled)",
+    hint: "Sidebar CPU, RAM, disk, and latency monitor for this host (automatically follows the active workspace's host)",
   },
   {
     key: "autoTabName",

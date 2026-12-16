@@ -36,15 +36,16 @@ export default function contribute(client: PluginClientContext) {
     Component: EstiveSettingsScreen,
   });
 
-  // Registration order matches ESTIVE_FEATURE_ITEMS so Settings tabs follow the exact same order.
+  // Registration order matches ESTIVE_FEATURE_ITEMS for Settings tabs, and places sidebar
+  // footer items in order: Host monitor, Usage pace, then Estive (started after first sync).
   const controller = createFeatureController({
     modelFallback: () => contributeModelFallback(client),
     mcpServers: () => contributeMcpServers(client),
     agentAirial: () => contributeAgentAirial(client),
     telegramBridge: () => contributeTelegramBridge(client),
+    hostMonitor: () => contributeHostMonitor(client),
     usagePace: () => contributeUsagePace(client),
     tokenRate: () => contributeTokenRate(client),
-    hostMonitor: () => contributeHostMonitor(client),
     autoTabName: () => contributeAutoTabName(client),
   });
 
@@ -60,9 +61,7 @@ export default function contribute(client: PluginClientContext) {
   const stopAgentChime = bindDeviceFeature(chimeDevice, () => contributeAgentChime(client));
   const stopPageScroll = bindDeviceFeature(pageScrollDevice, () => contributePageScroll(client));
   const stopOmarchyTheme = bindDeviceFeature(omarchyThemeDevice, () => contributeOmarchyTheme(client));
-  const stopSidebarShortcuts = bindDeviceFeature(sidebarShortcutsDevice, () =>
-    contributeSidebarShortcuts(client, { getFeatures: () => latestFeatures, subscribeFeatures }),
-  );
+  let stopSidebarShortcuts: (() => void) | null = null;
 
   let stopped = false;
   let handle: PluginSubscriptionHandle | null = null;
@@ -78,6 +77,11 @@ export default function contribute(client: PluginClientContext) {
         if (!stopped) {
           latestFeatures = features;
           controller.apply(features);
+          if (!stopSidebarShortcuts) {
+            stopSidebarShortcuts = bindDeviceFeature(sidebarShortcutsDevice, () =>
+              contributeSidebarShortcuts(client, { getFeatures: () => latestFeatures, subscribeFeatures }),
+            );
+          }
           for (const listener of featureListeners) listener(features);
         }
       },
@@ -101,7 +105,8 @@ export default function contribute(client: PluginClientContext) {
     stopAgentChime();
     stopPageScroll();
     stopOmarchyTheme();
-    stopSidebarShortcuts();
+    stopSidebarShortcuts?.();
+    stopSidebarShortcuts = null;
     featureListeners.clear();
     stopSettings();
   };

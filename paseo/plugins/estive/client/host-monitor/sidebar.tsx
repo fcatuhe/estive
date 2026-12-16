@@ -25,7 +25,7 @@ import {
   swapPercent,
 } from "../../shared/host-monitor/stats.ts";
 import { type UsagePalette, usagePalette } from "../usage-pace/palette.ts";
-import { type HostMonitorPeerOption, useHostMonitorStats } from "./use-host-stats.ts";
+import { useHostMonitorStats } from "./use-host-stats.ts";
 
 const ICON_SIZE = 14;
 const FONT_SIZE = 12;
@@ -256,7 +256,7 @@ function HostMonitorSkeleton({ palette }: { palette: UsagePalette }) {
 
 export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) {
   const palette = useMemo(() => usagePalette(theme), [theme]);
-  const { data, isError } = useHostMonitorStats();
+  const { data, isError, hasPeer } = useHostMonitorStats();
   const [available, setAvailable] = useState<number | null>(null);
   const [pctSlot, setPctSlot] = useState<number | null>(null);
   const [diskSlot, setDiskSlot] = useState<number | null>(null);
@@ -265,6 +265,8 @@ export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) 
   const onPctTemplate = useCallback((e: LayoutChangeEvent) => setPctSlot(Math.ceil(layoutWidth(e))), []);
   const onDiskTemplate = useCallback((e: LayoutChangeEvent) => setDiskSlot(Math.ceil(layoutWidth(e))), []);
   const onRttTemplate = useCallback((e: LayoutChangeEvent) => setRttSlot(Math.ceil(layoutWidth(e))), []);
+
+  if (!hasPeer) return null;
 
   if (isError) {
     const ageLabel = data ? ` · ${formatAge(Date.now() - data.measuredAt)}` : "";
@@ -535,66 +537,9 @@ function DiskSection({ palette, disks }: { palette: UsagePalette; disks: HostSta
   );
 }
 
-function HostSwitcher({
-  palette,
-  peers,
-  activeServerId,
-  onSelect,
-}: {
-  palette: UsagePalette;
-  peers: readonly HostMonitorPeerOption[];
-  activeServerId: string | null;
-  onSelect: (serverId: string) => void;
-}) {
-  if (peers.length <= 1) return null;
-  return (
-    <View
-      style={{
-        flexDirection: "row",
-        flexWrap: "wrap",
-        gap: 4,
-        padding: 3,
-        borderRadius: 6,
-        backgroundColor: palette.surface2,
-      }}
-    >
-      {peers.map((peer) => {
-        const active = peer.serverId === activeServerId;
-        return (
-          <Pressable
-            key={peer.serverId}
-            accessibilityRole="button"
-            accessibilityState={{ selected: active }}
-            onPress={() => onSelect(peer.serverId)}
-            style={{
-              flexGrow: 1,
-              paddingHorizontal: 8,
-              paddingVertical: 4,
-              borderRadius: 4,
-              alignItems: "center",
-              backgroundColor: active ? palette.surface1 : "transparent",
-            }}
-          >
-            <Text
-              numberOfLines={1}
-              style={{
-                fontSize: SMALL_FONT,
-                fontWeight: active ? "600" : "400",
-                color: active ? palette.foreground : palette.foregroundMuted,
-              }}
-            >
-              {peer.label}
-            </Text>
-          </Pressable>
-        );
-      })}
-    </View>
-  );
-}
-
 function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
   const palette = useMemo(() => usagePalette(theme), [theme]);
-  const { data, isError, peers, activeServerId, selectServerId } = useHostMonitorStats();
+  const { data, isError, hasPeer } = useHostMonitorStats();
   const rootStyle = {
     gap: 10,
     padding: layout.compact ? 16 : 14,
@@ -602,12 +547,11 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
     backgroundColor: palette.surface1,
   };
 
-  if (!data?.stats) {
+  if (!hasPeer || !data?.stats) {
     return (
       <View style={rootStyle}>
-        <HostSwitcher palette={palette} peers={peers} activeServerId={activeServerId} onSelect={selectServerId} />
         <Text style={{ color: isError ? palette.statusDanger : palette.foregroundMuted, fontSize: FONT_SIZE }}>
-          {isError ? "Host unreachable" : "Loading..."}
+          {isError ? "Host unreachable" : hasPeer ? "Loading..." : "No monitored host"}
         </Text>
       </View>
     );
@@ -631,7 +575,6 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
 
   return (
     <View style={rootStyle}>
-      <HostSwitcher palette={palette} peers={peers} activeServerId={activeServerId} onSelect={selectServerId} />
       <View style={{ gap: 2 }}>
         <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
           <Text numberOfLines={1} style={{ flex: 1, color: palette.foreground, fontSize: FONT_SIZE + 1, fontWeight: "600" }}>
