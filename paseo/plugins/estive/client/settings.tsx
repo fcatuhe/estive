@@ -14,6 +14,7 @@ import {
   type DeviceSwitch,
   omarchyThemeDevice,
   pageScrollDevice,
+  sidebarShortcutsDevice,
 } from "./device-settings.ts";
 import { BitwardenVaultSection } from "./ui.tsx";
 
@@ -32,6 +33,7 @@ export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps
   const [pinnedOnlyOnDevice, setPinnedOnlyOnDevice] = useDeviceSwitch(chimePinnedOnlyDevice);
   const [pageScrollOnDevice, setPageScrollOnDevice] = useDeviceSwitch(pageScrollDevice);
   const [omarchyThemeOnDevice, setOmarchyThemeOnDevice] = useDeviceSwitch(omarchyThemeDevice);
+  const [sidebarShortcutsOnDevice, setSidebarShortcutsOnDevice] = useDeviceSwitch(sidebarShortcutsDevice);
   const pad = layout.compact ? 14 : 20;
 
   if (settings.status === "loading") {
@@ -135,6 +137,13 @@ export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps
             value={omarchyThemeOnDevice}
             onValueChange={setOmarchyThemeOnDevice}
             testID="estive-device-omarchyTheme"
+          />
+          <SettingsSwitch
+            label="Sidebar shortcut"
+            hint="Shows an Estive footer menu targeting the current workspace's host"
+            value={sidebarShortcutsOnDevice}
+            onValueChange={setSidebarShortcutsOnDevice}
+            testID="estive-device-sidebarShortcuts"
           />
         </SettingsCard>
       </SettingsSection>

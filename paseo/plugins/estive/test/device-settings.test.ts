@@ -12,6 +12,8 @@ import {
   omarchyThemeDevice,
   PAGE_SCROLL_DEVICE_STORAGE_KEY,
   pageScrollDevice,
+  SIDEBAR_SHORTCUTS_DEVICE_STORAGE_KEY,
+  sidebarShortcutsDevice,
 } from "../client/device-settings.ts";
 
 test("device switches default on", () => {
@@ -19,7 +21,9 @@ test("device switches default on", () => {
   assert.equal(chimePinnedOnlyDevice.enabled(), true);
   assert.equal(pageScrollDevice.enabled(), true);
   assert.equal(omarchyThemeDevice.enabled(), true);
+  assert.equal(sidebarShortcutsDevice.enabled(), true);
   assert.equal(CHIME_PINNED_ONLY_STORAGE_KEY, "estive.chime.device.pinnedWorkspacesOnly");
+  assert.equal(SIDEBAR_SHORTCUTS_DEVICE_STORAGE_KEY, "estive.sidebarShortcuts.device.enabled");
 });
 
 test("device switches share notifications across host instances via the shared bus", () => {
