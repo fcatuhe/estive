@@ -15,13 +15,7 @@ export default function contribute(client: PluginClientContext) {
     .list()
     .then((directory) => {
       if (stopped) return;
-      const { serverId, label } = directory.self;
-      unregister = registry.register({ serverId, label, role: null, fetchStats });
-      void fetchStats()
-        .then((stats) => {
-          if (!stopped && stats?.role) registry.setRole(serverId, stats.role);
-        })
-        .catch(() => {});
+      unregister = registry.register({ serverId: directory.self.serverId, fetchStats });
     })
     .catch(() => {});
 

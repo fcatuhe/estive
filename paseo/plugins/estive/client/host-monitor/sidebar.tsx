@@ -256,7 +256,7 @@ function HostMonitorSkeleton({ palette }: { palette: UsagePalette }) {
 
 export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) {
   const palette = useMemo(() => usagePalette(theme), [theme]);
-  const { data, isError } = useHostMonitorStats();
+  const { data, isError, hasPeer } = useHostMonitorStats();
   const [available, setAvailable] = useState<number | null>(null);
   const [pctSlot, setPctSlot] = useState<number | null>(null);
   const [diskSlot, setDiskSlot] = useState<number | null>(null);
@@ -265,6 +265,8 @@ export function HostMonitorItem({ theme, openPopover }: PluginSidebarItemProps) 
   const onPctTemplate = useCallback((e: LayoutChangeEvent) => setPctSlot(Math.ceil(layoutWidth(e))), []);
   const onDiskTemplate = useCallback((e: LayoutChangeEvent) => setDiskSlot(Math.ceil(layoutWidth(e))), []);
   const onRttTemplate = useCallback((e: LayoutChangeEvent) => setRttSlot(Math.ceil(layoutWidth(e))), []);
+
+  if (!hasPeer) return null;
 
   if (isError) {
     const ageLabel = data ? ` · ${formatAge(Date.now() - data.measuredAt)}` : "";
@@ -537,7 +539,7 @@ function DiskSection({ palette, disks }: { palette: UsagePalette; disks: HostSta
 
 function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
   const palette = useMemo(() => usagePalette(theme), [theme]);
-  const { data, isError } = useHostMonitorStats();
+  const { data, isError, hasPeer } = useHostMonitorStats();
   const rootStyle = {
     gap: 10,
     padding: layout.compact ? 16 : 14,
@@ -545,11 +547,11 @@ function HostMonitorPopover({ theme, layout }: PluginPopoverProps) {
     backgroundColor: palette.surface1,
   };
 
-  if (!data?.stats) {
+  if (!hasPeer || !data?.stats) {
     return (
       <View style={rootStyle}>
         <Text style={{ color: isError ? palette.statusDanger : palette.foregroundMuted, fontSize: FONT_SIZE }}>
-          {isError ? "Host unreachable" : "Loading..."}
+          {isError ? "Host unreachable" : hasPeer ? "Loading..." : "No monitored host"}
         </Text>
       </View>
     );

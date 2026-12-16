@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { createHostMonitorRegistry, type HostMonitorPeer, resolveMonitorPeer, sortMonitorPeers } from "../client/host-monitor/registry.ts";
+import { createHostMonitorRegistry, type HostMonitorPeer, resolveMonitorPeer } from "../client/host-monitor/registry.ts";
 import { parseActiveServerId } from "../client/sidebar-shortcuts/registry.ts";
 import {
   detectHostRole,
@@ -210,29 +210,22 @@ describe("host-monitor system parsers", () => {
     assert.equal(detectHostRole("win32", {}), "workstation");
   });
 
-  it("orders VPS hosts before local workstations and honors explicit host selection", () => {
+  it("matches only the active workspace host with no fallback", () => {
     const noop = async () => null;
-    const local: HostMonitorPeer = { serverId: "srv_local", label: "azade-thinkpad", role: "workstation", fetchStats: noop };
-    const vps: HostMonitorPeer = { serverId: "srv_vps", label: "fc-agents", role: "vps", fetchStats: noop };
-    const unknown: HostMonitorPeer = { serverId: "srv_mid", label: "mid-host", role: null, fetchStats: noop };
+    const local: HostMonitorPeer = { serverId: "srv_local", fetchStats: noop };
+    const vps: HostMonitorPeer = { serverId: "srv_vps", fetchStats: noop };
 
-    assert.deepEqual(
-      sortMonitorPeers([local, unknown, vps]).map((peer) => peer.serverId),
-      ["srv_vps", "srv_mid", "srv_local"],
-    );
-    assert.equal(resolveMonitorPeer([local, vps], null)?.serverId, "srv_vps");
+    assert.equal(resolveMonitorPeer([local, vps], null), null);
     assert.equal(resolveMonitorPeer([local, vps], parseActiveServerId("/h/srv_local/workspace/wks_1"))?.serverId, "srv_local");
     assert.equal(resolveMonitorPeer([local, vps], parseActiveServerId("/h/srv_vps/agent/agt_2"))?.serverId, "srv_vps");
-    assert.equal(resolveMonitorPeer([local, vps], "srv_gone")?.serverId, "srv_vps");
+    assert.equal(resolveMonitorPeer([local, vps], "srv_gone"), null);
 
     const registry = createHostMonitorRegistry();
-    const offLocal = registry.register({ ...local, role: null });
-    const offVps = registry.register({ ...vps, role: null });
-    registry.setRole("srv_local", "workstation");
-    registry.setRole("srv_vps", "vps");
+    const offLocal = registry.register(local);
+    const offVps = registry.register(vps);
     assert.deepEqual(
       registry.snapshot().map((peer) => peer.serverId),
-      ["srv_vps", "srv_local"],
+      ["srv_local", "srv_vps"],
     );
     offVps();
     assert.deepEqual(
