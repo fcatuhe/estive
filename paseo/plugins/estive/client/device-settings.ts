@@ -6,6 +6,7 @@ export const CHIME_DEVICE_STORAGE_KEY = "estive.chime.device.enabled";
 export const CHIME_PINNED_ONLY_STORAGE_KEY = "estive.chime.device.pinnedWorkspacesOnly";
 export const PAGE_SCROLL_DEVICE_STORAGE_KEY = "estive.pageScroll.device.enabled";
 export const OMARCHY_THEME_DEVICE_STORAGE_KEY = "estive.omarchyTheme.device.enabled";
+export const SIDEBAR_SHORTCUTS_DEVICE_STORAGE_KEY = "estive.sidebarShortcuts.device.enabled";
 
 export interface KeyValueStorage {
   getItem(key: string): string | null;
@@ -140,5 +141,10 @@ export const pageScrollDevice = createDeviceSwitch({
 
 export const omarchyThemeDevice = createDeviceSwitch({
   key: OMARCHY_THEME_DEVICE_STORAGE_KEY,
+  defaultValue: true,
+});
+
+export const sidebarShortcutsDevice = createDeviceSwitch({
+  key: SIDEBAR_SHORTCUTS_DEVICE_STORAGE_KEY,
   defaultValue: true,
 });

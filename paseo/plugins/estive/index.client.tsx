@@ -2,7 +2,13 @@ import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/pl
 import contributeAgentChime from "./client/agent-chime/index.ts";
 import contributeAgentAirial from "./client/agent-airial/index.ts";
 import contributeAutoTabName from "./client/auto-tab-name/index.ts";
-import { bindDeviceFeature, chimeDevice, omarchyThemeDevice, pageScrollDevice } from "./client/device-settings.ts";
+import {
+  bindDeviceFeature,
+  chimeDevice,
+  omarchyThemeDevice,
+  pageScrollDevice,
+  sidebarShortcutsDevice,
+} from "./client/device-settings.ts";
 import contributeHostMonitor from "./client/host-monitor/index.tsx";
 import contributeMcpServers from "./client/mcp-servers/index.ts";
 import contributeModelFallback from "./client/model-fallback/index.ts";
@@ -13,7 +19,12 @@ import contributeSidebarShortcuts from "./client/sidebar-shortcuts/index.tsx";
 import contributeTelegramBridge from "./client/telegram-bridge/index.ts";
 import contributeTokenRate from "./client/token-rate/index.tsx";
 import contributeUsagePace from "./client/usage-pace/index.tsx";
-import { createFeatureController, estiveFeatureEvents } from "./shared/features.ts";
+import {
+  createFeatureController,
+  DEFAULT_ESTIVE_FEATURES,
+  type EstiveFeatures,
+  estiveFeatureEvents,
+} from "./shared/features.ts";
 
 const RECONNECT_MS = 2_000;
 
@@ -34,13 +45,24 @@ export default function contribute(client: PluginClientContext) {
     usagePace: () => contributeUsagePace(client),
     tokenRate: () => contributeTokenRate(client),
     hostMonitor: () => contributeHostMonitor(client),
-    sidebarShortcuts: () => contributeSidebarShortcuts(client),
     autoTabName: () => contributeAutoTabName(client),
   });
+
+  let latestFeatures: EstiveFeatures = DEFAULT_ESTIVE_FEATURES;
+  const featureListeners = new Set<(features: EstiveFeatures) => void>();
+  const subscribeFeatures = (listener: (features: EstiveFeatures) => void) => {
+    featureListeners.add(listener);
+    return () => {
+      featureListeners.delete(listener);
+    };
+  };
 
   const stopAgentChime = bindDeviceFeature(chimeDevice, () => contributeAgentChime(client));
   const stopPageScroll = bindDeviceFeature(pageScrollDevice, () => contributePageScroll(client));
   const stopOmarchyTheme = bindDeviceFeature(omarchyThemeDevice, () => contributeOmarchyTheme(client));
+  const stopSidebarShortcuts = bindDeviceFeature(sidebarShortcutsDevice, () =>
+    contributeSidebarShortcuts(client, { getFeatures: () => latestFeatures, subscribeFeatures }),
+  );
 
   let stopped = false;
   let handle: PluginSubscriptionHandle | null = null;
@@ -53,7 +75,11 @@ export default function contribute(client: PluginClientContext) {
       estiveFeatureEvents,
       {},
       (features) => {
-        if (!stopped) controller.apply(features);
+        if (!stopped) {
+          latestFeatures = features;
+          controller.apply(features);
+          for (const listener of featureListeners) listener(features);
+        }
       },
       {
         onClosed() {
@@ -75,6 +101,8 @@ export default function contribute(client: PluginClientContext) {
     stopAgentChime();
     stopPageScroll();
     stopOmarchyTheme();
+    stopSidebarShortcuts();
+    featureListeners.clear();
     stopSettings();
   };
 }

@@ -9,7 +9,6 @@ export const estiveFeaturesSchema = z.object({
   hostMonitor: z.boolean().default(false),
   agentAirial: z.boolean().default(false),
   telegramBridge: z.boolean().default(false),
-  sidebarShortcuts: z.boolean().default(false),
   autoTabName: z.boolean().default(false),
 });
 
@@ -100,12 +99,6 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "interface",
     label: "Host monitor",
     hint: "Sidebar CPU, RAM, disk, and latency monitor for this host (VPS shows before local when both are enabled)",
-  },
-  {
-    key: "sidebarShortcuts",
-    group: "interface",
-    label: "Sidebar shortcut",
-    hint: "Shows an Estive footer menu in the sidebar with one-click shortcuts to active Estive settings screens",
   },
   {
     key: "autoTabName",

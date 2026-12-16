@@ -18,12 +18,14 @@ test("General defaults match expectations while opt-in features default to disab
     hostMonitor: false,
     agentAirial: false,
     telegramBridge: false,
-    sidebarShortcuts: false,
     autoTabName: false,
   });
 
   // Legacy host configs with former device-moved toggles still parse cleanly.
-  assert.deepEqual(estiveFeaturesSchema.parse({ agentChime: true, omarchyTheme: true, pageScroll: true }), DEFAULT_ESTIVE_FEATURES);
+  assert.deepEqual(
+    estiveFeaturesSchema.parse({ agentChime: true, omarchyTheme: true, pageScroll: true, sidebarShortcuts: true }),
+    DEFAULT_ESTIVE_FEATURES,
+  );
 });
 
 test("feature controller starts, stops, and restarts modules idempotently and cleans up on dispose", () => {
@@ -33,28 +35,28 @@ test("feature controller starts, stops, and restarts modules idempotently and cl
       events.push("start:monitor");
       return () => events.push("stop:monitor");
     },
-    sidebarShortcuts: () => {
-      events.push("start:shortcuts");
-      return () => events.push("stop:shortcuts");
+    autoTabName: () => {
+      events.push("start:tabname");
+      return () => events.push("stop:tabname");
     },
   });
 
-  const withBoth = { ...DEFAULT_ESTIVE_FEATURES, hostMonitor: true, sidebarShortcuts: true };
+  const withBoth = { ...DEFAULT_ESTIVE_FEATURES, hostMonitor: true, autoTabName: true };
   controller.apply(withBoth);
   controller.apply(withBoth);
-  assert.deepEqual(events, ["start:monitor", "start:shortcuts"]);
-  assert.deepEqual(controller.activeKeys, ["hostMonitor", "sidebarShortcuts"]);
+  assert.deepEqual(events, ["start:monitor", "start:tabname"]);
+  assert.deepEqual(controller.activeKeys, ["hostMonitor", "autoTabName"]);
 
-  controller.apply({ ...DEFAULT_ESTIVE_FEATURES, sidebarShortcuts: true });
-  assert.deepEqual(events, ["start:monitor", "start:shortcuts", "stop:monitor"]);
-  assert.deepEqual(controller.activeKeys, ["sidebarShortcuts"]);
+  controller.apply({ ...DEFAULT_ESTIVE_FEATURES, autoTabName: true });
+  assert.deepEqual(events, ["start:monitor", "start:tabname", "stop:monitor"]);
+  assert.deepEqual(controller.activeKeys, ["autoTabName"]);
 
   controller.apply(withBoth);
-  assert.deepEqual(events, ["start:monitor", "start:shortcuts", "stop:monitor", "start:monitor"]);
+  assert.deepEqual(events, ["start:monitor", "start:tabname", "stop:monitor", "start:monitor"]);
 
   controller.dispose();
   controller.apply(withBoth);
-  assert.deepEqual(events, ["start:monitor", "start:shortcuts", "stop:monitor", "start:monitor", "stop:shortcuts", "stop:monitor"]);
+  assert.deepEqual(events, ["start:monitor", "start:tabname", "stop:monitor", "start:monitor", "stop:tabname", "stop:monitor"]);
   assert.deepEqual(controller.activeKeys, []);
 });
 
@@ -70,7 +72,7 @@ test("every Estive feature belongs to one of the Platform or Interface settings 
     ]),
     [
       ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge"]],
-      ["interface", ["usagePace", "tokenRate", "hostMonitor", "sidebarShortcuts", "autoTabName"]],
+      ["interface", ["usagePace", "tokenRate", "hostMonitor", "autoTabName"]],
     ],
   );
 
