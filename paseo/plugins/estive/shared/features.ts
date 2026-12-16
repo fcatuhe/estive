@@ -90,7 +90,7 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     key: "agentChime",
     group: "interface",
     label: "Chime",
-    hint: "Short chimes when a foreground agent finishes a turn or requests permission",
+    hint: "Short chimes when a foreground agent on this host finishes a turn or requests permission",
   },
   {
     key: "usagePace",

@@ -1,5 +1,6 @@
 import { type PluginSurfaceProps, useSettings } from "@getpaseo/plugin/client";
 import { Loading, SettingsAction, SettingsCard, SettingsSection, SettingsSwitch } from "@getpaseo/plugin/client/ui";
+import { useEffect, useState } from "react";
 import { Text, View } from "react-native";
 import { chimeSettings } from "../shared/agent-chime/settings.ts";
 import {
@@ -8,11 +9,14 @@ import {
   type EstiveFeatureKey,
   estiveSettings,
 } from "../shared/features.ts";
+import { chimeDevice } from "./agent-chime/device.ts";
 import { BitwardenVaultSection } from "./ui.tsx";
 
 export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps) {
   const settings = useSettings(estiveSettings);
   const chime = useSettings(chimeSettings);
+  const [chimeOnDevice, setChimeOnDevice] = useState(chimeDevice.enabled);
+  useEffect(() => chimeDevice.subscribe(setChimeOnDevice), []);
   const pad = layout.compact ? 14 : 20;
 
   if (settings.status === "loading") {
@@ -95,6 +99,19 @@ export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps
           </SettingsCard>
         </SettingsSection>
       ))}
+
+      <SettingsSection title="This device" testID="estive-group-device">
+        <SettingsCard>
+          <SettingsSwitch
+            label="Play chimes on this device"
+            hint="Applies across all hosts; saved in this app only"
+            value={chimeOnDevice}
+            onValueChange={(value) => chimeDevice.setEnabled(value)}
+            testID="estive-chime-deviceEnabled"
+          />
+        </SettingsCard>
+      </SettingsSection>
+
       {settings.saveError ? <Text style={{ color: theme.colors.statusDanger }}>{settings.saveError}</Text> : null}
       {chime.status === "ready" && chime.saveError ? (
         <Text style={{ color: theme.colors.statusDanger }}>{chime.saveError}</Text>

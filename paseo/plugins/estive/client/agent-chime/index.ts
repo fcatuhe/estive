@@ -1,5 +1,6 @@
 import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import { type ChimeSettings, chimeSettingsEvents, DEFAULT_CHIME_SETTINGS } from "../../shared/agent-chime/settings.ts";
+import { chimeDevice } from "./device.ts";
 import { createChimePlayer } from "./player.ts";
 import {
   createAgentChimeTracker,
@@ -62,7 +63,7 @@ export default function contribute(client: PluginClientContext) {
       return;
     }
     const kind = tracker.onUpsert(update.agent);
-    if (!kind) return;
+    if (!kind || !chimeDevice.enabled()) return;
 
     const web = readWebFocusContext();
     if (web && kind === "done" && web.focused) {
