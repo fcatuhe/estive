@@ -11,54 +11,54 @@ import {
 
 test("General defaults match expectations while opt-in features default to disabled", () => {
   assert.deepEqual(estiveFeaturesSchema.parse({}), {
-    omarchyTheme: false,
     tokenRate: true,
     usagePace: true,
-    agentChime: true,
     modelFallback: false,
     mcpServers: false,
-    pageScroll: false,
     hostMonitor: false,
     agentAirial: false,
     telegramBridge: false,
     sidebarShortcuts: false,
     autoTabName: false,
   });
+
+  // Legacy host configs with former device-moved toggles still parse cleanly.
+  assert.deepEqual(estiveFeaturesSchema.parse({ agentChime: true, omarchyTheme: true, pageScroll: true }), DEFAULT_ESTIVE_FEATURES);
 });
 
 test("feature controller starts, stops, and restarts modules idempotently and cleans up on dispose", () => {
   const events: string[] = [];
   const controller = createFeatureController({
-    omarchyTheme: () => {
-      events.push("start:theme");
-      return () => events.push("stop:theme");
+    hostMonitor: () => {
+      events.push("start:monitor");
+      return () => events.push("stop:monitor");
     },
-    pageScroll: () => {
-      events.push("start:scroll");
-      return () => events.push("stop:scroll");
+    sidebarShortcuts: () => {
+      events.push("start:shortcuts");
+      return () => events.push("stop:shortcuts");
     },
   });
 
-  const withTheme = { ...DEFAULT_ESTIVE_FEATURES, omarchyTheme: true, pageScroll: true };
-  controller.apply(withTheme);
-  controller.apply(withTheme);
-  assert.deepEqual(events, ["start:theme", "start:scroll"]);
-  assert.deepEqual(controller.activeKeys, ["omarchyTheme", "pageScroll"]);
+  const withBoth = { ...DEFAULT_ESTIVE_FEATURES, hostMonitor: true, sidebarShortcuts: true };
+  controller.apply(withBoth);
+  controller.apply(withBoth);
+  assert.deepEqual(events, ["start:monitor", "start:shortcuts"]);
+  assert.deepEqual(controller.activeKeys, ["hostMonitor", "sidebarShortcuts"]);
 
-  controller.apply({ ...DEFAULT_ESTIVE_FEATURES, pageScroll: true });
-  assert.deepEqual(events, ["start:theme", "start:scroll", "stop:theme"]);
-  assert.deepEqual(controller.activeKeys, ["pageScroll"]);
+  controller.apply({ ...DEFAULT_ESTIVE_FEATURES, sidebarShortcuts: true });
+  assert.deepEqual(events, ["start:monitor", "start:shortcuts", "stop:monitor"]);
+  assert.deepEqual(controller.activeKeys, ["sidebarShortcuts"]);
 
-  controller.apply(withTheme);
-  assert.deepEqual(events, ["start:theme", "start:scroll", "stop:theme", "start:theme"]);
+  controller.apply(withBoth);
+  assert.deepEqual(events, ["start:monitor", "start:shortcuts", "stop:monitor", "start:monitor"]);
 
   controller.dispose();
-  controller.apply(withTheme);
-  assert.deepEqual(events, ["start:theme", "start:scroll", "stop:theme", "start:theme", "stop:scroll", "stop:theme"]);
+  controller.apply(withBoth);
+  assert.deepEqual(events, ["start:monitor", "start:shortcuts", "stop:monitor", "start:monitor", "stop:shortcuts", "stop:monitor"]);
   assert.deepEqual(controller.activeKeys, []);
 });
 
-test("every Estive feature belongs to one of the Platform, Interface, or Workstation settings groups in canonical menu order", () => {
+test("every Estive feature belongs to one of the Platform or Interface settings groups in canonical menu order", () => {
   const schemaKeys = Object.keys(estiveFeaturesSchema.shape).sort();
   const itemKeys = ESTIVE_FEATURE_ITEMS.map((item) => item.key).sort();
   assert.deepEqual(itemKeys, schemaKeys);
@@ -70,8 +70,7 @@ test("every Estive feature belongs to one of the Platform, Interface, or Worksta
     ]),
     [
       ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge"]],
-      ["interface", ["agentChime", "usagePace", "tokenRate", "hostMonitor", "sidebarShortcuts", "autoTabName"]],
-      ["workstation", ["pageScroll", "omarchyTheme"]],
+      ["interface", ["usagePace", "tokenRate", "hostMonitor", "sidebarShortcuts", "autoTabName"]],
     ],
   );
 

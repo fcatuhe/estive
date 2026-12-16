@@ -2,54 +2,60 @@ import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { type OmarchyThemeSnapshot, omarchyThemeEvents } from "../../shared/omarchy-theme/theme.ts";
 import { createThemeWatcher } from "./watcher.ts";
 
-const UNAVAILABLE_SNAPSHOT: OmarchyThemeSnapshot = {
-  available: false,
-  themeName: null,
-  generation: null,
-  appearance: null,
-  colors: null,
-};
+export interface ThemeWatcherLike {
+  current(): OmarchyThemeSnapshot;
+  subscribe(listener: (snapshot: OmarchyThemeSnapshot) => void): () => void;
+  start(): void;
+  stop(): void;
+}
 
-export function registerOmarchyThemeServer(server: PluginServerContext, ready: Promise<void>): () => () => void {
-  const watcher = createThemeWatcher();
+export function registerOmarchyThemeServer(server: PluginServerContext, watcher: ThemeWatcherLike = createThemeWatcher()): () => void {
   const subscribers = new Set<(snapshot: OmarchyThemeSnapshot) => void>();
-  let enabled = false;
   let unwatch: (() => void) | null = null;
+  let stopped = false;
 
   const pushAll = (snapshot: OmarchyThemeSnapshot) => {
+    if (stopped) return;
     for (const send of subscribers) {
       send(snapshot);
     }
   };
 
+  const startWatching = () => {
+    if (unwatch || stopped) return;
+    watcher.start();
+    unwatch = watcher.subscribe(pushAll);
+  };
+
+  const stopWatching = () => {
+    unwatch?.();
+    unwatch = null;
+    watcher.stop();
+  };
+
   server.handle(omarchyThemeEvents, (_input, { push, signal }) => {
+    if (stopped || signal.aborted) return;
     const send = (snapshot: OmarchyThemeSnapshot) => {
-      if (signal.aborted) return;
+      if (stopped || signal.aborted) return;
       void push(snapshot).catch(() => {});
     };
+    const wasEmpty = subscribers.size === 0;
     subscribers.add(send);
-    void ready.then(() => send(enabled ? watcher.current() : UNAVAILABLE_SNAPSHOT));
+    if (wasEmpty) startWatching();
+    send(watcher.current());
     signal.addEventListener(
       "abort",
       () => {
         subscribers.delete(send);
+        if (subscribers.size === 0) stopWatching();
       },
       { once: true },
     );
   });
 
   return () => {
-    enabled = true;
-    watcher.start();
-    unwatch = watcher.subscribe(pushAll);
-    pushAll(watcher.current());
-
-    return () => {
-      enabled = false;
-      unwatch?.();
-      unwatch = null;
-      watcher.stop();
-      pushAll(UNAVAILABLE_SNAPSHOT);
-    };
+    stopped = true;
+    stopWatching();
+    subscribers.clear();
   };
 }

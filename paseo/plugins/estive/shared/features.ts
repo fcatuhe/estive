@@ -2,13 +2,10 @@ import { defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const estiveFeaturesSchema = z.object({
-  omarchyTheme: z.boolean().default(false),
   tokenRate: z.boolean().default(true),
   usagePace: z.boolean().default(true),
-  agentChime: z.boolean().default(true),
   modelFallback: z.boolean().default(false),
   mcpServers: z.boolean().default(false),
-  pageScroll: z.boolean().default(false),
   hostMonitor: z.boolean().default(false),
   agentAirial: z.boolean().default(false),
   telegramBridge: z.boolean().default(false),
@@ -34,7 +31,7 @@ export const estiveFeatureEvents = defineSubscription({
   event: estiveFeaturesSchema,
 });
 
-export type EstiveFeatureGroup = "platform" | "interface" | "workstation";
+export type EstiveFeatureGroup = "platform" | "interface";
 
 export const ESTIVE_FEATURE_GROUPS: readonly {
   id: EstiveFeatureGroup;
@@ -42,7 +39,6 @@ export const ESTIVE_FEATURE_GROUPS: readonly {
 }[] = [
   { id: "platform", title: "Agents & Platform" },
   { id: "interface", title: "Interface & Telemetry" },
-  { id: "workstation", title: "Workstation" },
 ];
 
 export interface EstiveSettingsScreenMeta {
@@ -88,12 +84,6 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     settingsScreen: { id: "telegram", title: "Telegram", icon: "Send" },
   },
   {
-    key: "agentChime",
-    group: "interface",
-    label: "Chime",
-    hint: "Short chimes when a foreground agent on this host finishes a turn or requests permission",
-  },
-  {
     key: "usagePace",
     group: "interface",
     label: "Usage pace",
@@ -122,18 +112,6 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "interface",
     label: "Auto tab name",
     hint: "Auto-names untitled agent tabs to a compact 2–3 word sentence-case title using Paseo's metadata generation model",
-  },
-  {
-    key: "pageScroll",
-    group: "workstation",
-    label: "Page scroll",
-    hint: "Page Up and Page Down scroll the agent chat even while the message box has focus (shared across connected hosts)",
-  },
-  {
-    key: "omarchyTheme",
-    group: "workstation",
-    label: "Omarchy theme",
-    hint: "Follows the active Omarchy desktop theme live on this workstation with readable contrast",
   },
 ];
 
