@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createHostMonitorRegistry, type HostMonitorPeer, resolveMonitorPeer, sortMonitorPeers } from "../client/host-monitor/registry.ts";
+import { parseActiveServerId } from "../client/sidebar-shortcuts/registry.ts";
 import {
   detectHostRole,
   macMemoryFromVmStat,
@@ -220,7 +221,8 @@ describe("host-monitor system parsers", () => {
       ["srv_vps", "srv_mid", "srv_local"],
     );
     assert.equal(resolveMonitorPeer([local, vps], null)?.serverId, "srv_vps");
-    assert.equal(resolveMonitorPeer([local, vps], "srv_local")?.serverId, "srv_local");
+    assert.equal(resolveMonitorPeer([local, vps], parseActiveServerId("/h/srv_local/workspace/wks_1"))?.serverId, "srv_local");
+    assert.equal(resolveMonitorPeer([local, vps], parseActiveServerId("/h/srv_vps/agent/agt_2"))?.serverId, "srv_vps");
     assert.equal(resolveMonitorPeer([local, vps], "srv_gone")?.serverId, "srv_vps");
 
     const registry = createHostMonitorRegistry();

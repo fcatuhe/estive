@@ -1,25 +1,16 @@
-import { useHosts, useRpc, useSettings } from "@getpaseo/plugin/client";
+import { useRpc } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useMemo, useSyncExternalStore } from "react";
-import {
-  HISTORY_LENGTH,
-  type HostStats,
-  hostMonitorPreferences,
-  hostMonitorStatsRpc,
-  SAMPLE_INTERVAL_MS,
-} from "../../shared/host-monitor/stats.ts";
+import { useMemo, useSyncExternalStore } from "react";
+import { HISTORY_LENGTH, type HostStats, hostMonitorStatsRpc, SAMPLE_INTERVAL_MS } from "../../shared/host-monitor/stats.ts";
+import { parseActiveServerId } from "../sidebar-shortcuts/registry.ts";
 import { getSharedHostMonitorRegistry, type HostMonitorPeer, resolveMonitorPeer } from "./registry.ts";
+import { readWebPathname, subscribeWebPathname } from "./web.ts";
 
 export interface HostMonitorSnapshot {
   stats: HostStats | null;
   rttMs: number;
   measuredAt: number;
   rttHistory: readonly number[];
-}
-
-export interface HostMonitorPeerOption {
-  serverId: string;
-  label: string;
 }
 
 const rttHistoryByHost = new Map<string, number[]>();
@@ -35,30 +26,13 @@ function recordRtt(hostKey: string, rttMs: number): number[] {
 export function useHostMonitorStats() {
   const registry = getSharedHostMonitorRegistry();
   const peers = useSyncExternalStore(registry.subscribe, registry.snapshot, registry.snapshot);
-  const appHosts = useHosts();
-  const preferences = useSettings(hostMonitorPreferences);
+  const pathname = useSyncExternalStore(subscribeWebPathname, readWebPathname, () => null);
   const ownGetStats = useRpc(hostMonitorStatsRpc);
 
-  const pickedServerId = preferences.status === "ready" ? preferences.values.serverId : null;
-  const activePeer: HostMonitorPeer | null = useMemo(() => resolveMonitorPeer(peers, pickedServerId), [peers, pickedServerId]);
+  const activeRouteServerId = useMemo(() => (pathname ? parseActiveServerId(pathname) : null), [pathname]);
+  const activePeer: HostMonitorPeer | null = useMemo(() => resolveMonitorPeer(peers, activeRouteServerId), [peers, activeRouteServerId]);
 
-  const peerOptions: readonly HostMonitorPeerOption[] = useMemo(() => {
-    const labelById = new Map(appHosts.map((host) => [host.serverId, host.label]));
-    return peers.map((peer) => ({
-      serverId: peer.serverId,
-      label: labelById.get(peer.serverId) ?? peer.label,
-    }));
-  }, [appHosts, peers]);
-
-  const selectServerId = useCallback(
-    (serverId: string) => {
-      if (preferences.status !== "ready") return;
-      void preferences.save({ ...preferences.values, serverId }, preferences.revision);
-    },
-    [preferences],
-  );
-
-  const query = useQuery<HostMonitorSnapshot>({
+  return useQuery<HostMonitorSnapshot>({
     queryKey: ["estive", "host-monitor", activePeer?.serverId ?? "own"],
     queryFn: async () => {
       const started = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -76,11 +50,4 @@ export function useHostMonitorStats() {
     refetchInterval: SAMPLE_INTERVAL_MS,
     retry: false,
   });
-
-  return {
-    ...query,
-    peers: peerOptions,
-    activeServerId: activePeer?.serverId ?? null,
-    selectServerId,
-  };
 }
