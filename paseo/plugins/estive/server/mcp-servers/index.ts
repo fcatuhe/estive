@@ -1,6 +1,7 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { PluginServerContext, PluginSessionOpenRequest } from "@getpaseo/plugin/server";
+import { AUTO_TAB_NAME_HELPER_KEY } from "../../shared/auto-tab-name/index.ts";
 
 type InjectedMcpServerMap = PluginSessionOpenRequest["mcpServers"];
 type InjectedMcpServerConfig = InjectedMcpServerMap[string];
@@ -411,6 +412,7 @@ export function registerMcpServersServer(
   });
 
   const stopAgentOpen = server.addHook("agent.open.before", async ({ request }) => {
+    if (request.metadata?.[AUTO_TAB_NAME_HELPER_KEY] === true) return;
     const current = await ensureReadySettings();
     if (!current) return;
     const nextServers = await buildInjectedMcpServers({

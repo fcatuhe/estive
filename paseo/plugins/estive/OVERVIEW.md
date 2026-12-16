@@ -6,6 +6,7 @@ Unified Paseo companion plugin that bundles ten features inside one plugin proce
 - **Agent chime**: short herdr chimes when a foreground agent finishes a turn or asks for permission (configured under Settings → Chime).
 - **Model fallback** *(opt-in)*: switches model or provider on quota failures and skips exhausted targets on new agents (configured under Settings → Fallback).
 - **MCP servers** *(opt-in)*: injects MCP servers across Antigravity, Claude, Codex, and Pi (codemode) from one host config with OAuth 2.1 CIMD (paste-URL or loopback callback) and a blind localhost refresh proxy (configured under Settings → MCP).
+- **Auto tab name** *(opt-in)*: auto-names untitled agent tabs to a compact 2–3 word sentence-case title right on the first prompt (falling back to the first reply for vague prompts) using Paseo's configured metadata generation model, plus an "Auto-rename tab" Command Center action.
 
 **Workstation** *(opt-in)*
 - **Page scroll**: Page Up and Page Down scroll the agent chat even while the message box has focus.

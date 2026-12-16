@@ -22,6 +22,7 @@ test("General defaults match expectations while opt-in features default to disab
     agentAirial: false,
     telegramBridge: false,
     sidebarShortcuts: false,
+    autoTabName: false,
   });
 });
 
@@ -69,7 +70,7 @@ test("every Estive feature belongs to one of the Platform, Interface, or Worksta
     ]),
     [
       ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge"]],
-      ["interface", ["agentChime", "usagePace", "tokenRate", "hostMonitor", "sidebarShortcuts"]],
+      ["interface", ["agentChime", "usagePace", "tokenRate", "hostMonitor", "sidebarShortcuts", "autoTabName"]],
       ["workstation", ["pageScroll", "omarchyTheme"]],
     ],
   );

@@ -1,6 +1,7 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerAgentAirialServer } from "./server/agent-airial/index.ts";
 import { registerAgentChimeServer } from "./server/agent-chime/index.ts";
+import { registerAutoTabNameServer } from "./server/auto-tab-name/index.ts";
 import { registerHostMonitorServer } from "./server/host-monitor/index.ts";
 import { registerMcpServersServer } from "./server/mcp-servers/index.ts";
 import { registerModelFallbackServer } from "./server/model-fallback/index.ts";
@@ -63,6 +64,7 @@ export default function contribute(server: PluginServerContext) {
     bitwarden,
   });
   const usagePace = registerUsagePaceServer(server);
+  const autoTabName = registerAutoTabNameServer(server);
 
   const controller = createFeatureController({
     omarchyTheme: registerOmarchyThemeServer(server, ready),
@@ -73,6 +75,7 @@ export default function contribute(server: PluginServerContext) {
     hostMonitor: registerHostMonitorServer(server),
     agentAirial: agentAirial.start,
     telegramBridge: telegramBridge.start,
+    autoTabName: autoTabName.start,
   });
 
   const stopSettings = settings.subscribe((state) => {
@@ -104,7 +107,13 @@ export default function contribute(server: PluginServerContext) {
     stopAgentChime();
     agentAirial.dispose();
     bitwarden.dispose();
-    await Promise.all([mcpServers.shutdown(), modelFallback.shutdown(), telegramBridge.shutdown(), usagePace.shutdown()]);
+    await Promise.all([
+      mcpServers.shutdown(),
+      modelFallback.shutdown(),
+      telegramBridge.shutdown(),
+      usagePace.shutdown(),
+      autoTabName.shutdown(),
+    ]);
     subscribers.clear();
   };
 }
