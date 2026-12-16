@@ -13,6 +13,7 @@ export const estiveFeaturesSchema = z.object({
   agentAirial: z.boolean().default(false),
   telegramBridge: z.boolean().default(false),
   sidebarShortcuts: z.boolean().default(false),
+  autoTabName: z.boolean().default(false),
 });
 
 export type EstiveFeatures = z.infer<typeof estiveFeaturesSchema>;
@@ -115,6 +116,12 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "interface",
     label: "Sidebar shortcut",
     hint: "Shows an Estive footer menu in the sidebar with one-click shortcuts to active Estive settings screens",
+  },
+  {
+    key: "autoTabName",
+    group: "interface",
+    label: "Auto tab name",
+    hint: "Auto-names untitled agent tabs to a compact 2–3 word sentence-case title using Paseo's metadata generation model",
   },
   {
     key: "pageScroll",

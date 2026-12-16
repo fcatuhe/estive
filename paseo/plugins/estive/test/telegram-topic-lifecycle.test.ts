@@ -4,11 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import type { PaseoApi } from "@getpaseo/client";
-import {
-  type TelegramBridgeClient,
-  TelegramBridgeManager,
-  type TelegramDaemonActions,
-} from "../server/telegram-bridge/bridge.ts";
+import { type TelegramBridgeClient, TelegramBridgeManager, type TelegramDaemonActions } from "../server/telegram-bridge/bridge.ts";
 import {
   type TelegramMessage,
   type TelegramUpdate,

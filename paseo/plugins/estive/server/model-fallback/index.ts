@@ -1,4 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { AUTO_TAB_NAME_HELPER_KEY } from "../../shared/auto-tab-name/index.ts";
 import {
   type ResolvedFallbackSettings,
   type ResolvedFallbackTarget,
@@ -202,6 +203,7 @@ export function registerModelFallbackServer(
   });
 
   const stopAgentCreate = server.addHook("agent.create.before", async ({ request }) => {
+    if (request.metadata?.[AUTO_TAB_NAME_HELPER_KEY] === true) return;
     const current = await getActiveSettings();
     if (!current) return;
 
@@ -238,6 +240,7 @@ export function registerModelFallbackServer(
   });
 
   const stopTurnAfter = server.addHook("agent.turn.after", async ({ agent, turnId, outcome }, { paseo }) => {
+    if (agent.metadata?.[AUTO_TAB_NAME_HELPER_KEY] === true) return;
     if (outcome.kind !== "failed") return;
     if (inFlight.has(agent.id)) return;
 

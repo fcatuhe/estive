@@ -20,10 +20,7 @@ export const airialMatchSchema = z.object({
   cwdPrefixes: z.array(z.string().min(1)).optional(),
 });
 
-export const secretSourceSchema = z.union([
-  z.object({ file: z.string().min(1) }).strict(),
-  z.object({ env: z.string().min(1) }).strict(),
-]);
+export const secretSourceSchema = z.union([z.object({ file: z.string().min(1) }).strict(), z.object({ env: z.string().min(1) }).strict()]);
 
 export const sshHostSchema = z.object({
   host: z.string().min(1),

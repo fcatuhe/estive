@@ -1,6 +1,7 @@
 import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
 import contributeAgentChime from "./client/agent-chime/index.ts";
 import contributeAgentAirial from "./client/agent-airial/index.ts";
+import contributeAutoTabName from "./client/auto-tab-name/index.ts";
 import contributeHostMonitor from "./client/host-monitor/index.tsx";
 import contributeMcpServers from "./client/mcp-servers/index.ts";
 import contributeModelFallback from "./client/model-fallback/index.ts";
@@ -34,6 +35,7 @@ export default function contribute(client: PluginClientContext) {
     tokenRate: () => contributeTokenRate(client),
     hostMonitor: () => contributeHostMonitor(client),
     sidebarShortcuts: () => contributeSidebarShortcuts(client),
+    autoTabName: () => contributeAutoTabName(client),
     pageScroll: () => contributePageScroll(client),
     omarchyTheme: () => contributeOmarchyTheme(client),
   });

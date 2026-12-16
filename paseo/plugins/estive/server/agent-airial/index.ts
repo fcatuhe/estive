@@ -12,6 +12,7 @@ import {
   airialStatusRpc,
   resolveAirialSettings,
 } from "../../shared/agent-airial/settings.ts";
+import { AUTO_TAB_NAME_HELPER_KEY } from "../../shared/auto-tab-name/index.ts";
 import {
   AIRIAL_METADATA_KEY,
   buildBwrapWrap,
@@ -263,6 +264,7 @@ export function registerAgentAirialServer(
   // Register hooks synchronously at plugin load time and await `featuresReady` inside each hook,
   // so agents resumed during daemon startup cannot slip past before Estive settings finish loading.
   const stopAgentCreate = server.addHook("agent.create.before", async ({ request }) => {
+    if (request.metadata?.[AUTO_TAB_NAME_HELPER_KEY] === true) return;
     const current = await ensureReadySettings();
     if (!current) return;
     const rule = matchAirialRule(current, {
@@ -282,6 +284,7 @@ export function registerAgentAirialServer(
   });
 
   const stopAgentOpen = server.addHook("agent.open.before", async ({ request }) => {
+    if (request.metadata?.[AUTO_TAB_NAME_HELPER_KEY] === true) return;
     const current = await ensureReadySettings();
     if (!current) return;
     const rule = matchAirialRule(current, {
