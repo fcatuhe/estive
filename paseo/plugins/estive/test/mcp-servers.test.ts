@@ -622,11 +622,7 @@ test("resolveMcpSecretValueAsync resolves Bitwarden secrets with optional prefix
   assert.equal(val, "Bearer lin_secret_xyz");
 
   await assert.rejects(
-    () =>
-      resolveMcpSecretValueAsync(
-        { bitwarden: "missing-key" },
-        { resolveBitwardenSecret: async () => null },
-      ),
+    () => resolveMcpSecretValueAsync({ bitwarden: "missing-key" }, { resolveBitwardenSecret: async () => null }),
     /not found or vault is locked/,
   );
 });
