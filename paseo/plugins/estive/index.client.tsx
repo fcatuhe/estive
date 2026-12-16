@@ -2,7 +2,7 @@ import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/pl
 import contributeAgentChime from "./client/agent-chime/index.ts";
 import contributeAgentAirial from "./client/agent-airial/index.ts";
 import contributeAutoTabName from "./client/auto-tab-name/index.ts";
-import { bindDeviceFeature, omarchyThemeDevice, pageScrollDevice } from "./client/device-settings.ts";
+import { bindDeviceFeature, chimeDevice, omarchyThemeDevice, pageScrollDevice } from "./client/device-settings.ts";
 import contributeHostMonitor from "./client/host-monitor/index.tsx";
 import contributeMcpServers from "./client/mcp-servers/index.ts";
 import contributeModelFallback from "./client/model-fallback/index.ts";
@@ -31,7 +31,6 @@ export default function contribute(client: PluginClientContext) {
     mcpServers: () => contributeMcpServers(client),
     agentAirial: () => contributeAgentAirial(client),
     telegramBridge: () => contributeTelegramBridge(client),
-    agentChime: () => contributeAgentChime(client),
     usagePace: () => contributeUsagePace(client),
     tokenRate: () => contributeTokenRate(client),
     hostMonitor: () => contributeHostMonitor(client),
@@ -39,6 +38,7 @@ export default function contribute(client: PluginClientContext) {
     autoTabName: () => contributeAutoTabName(client),
   });
 
+  const stopAgentChime = bindDeviceFeature(chimeDevice, () => contributeAgentChime(client));
   const stopPageScroll = bindDeviceFeature(pageScrollDevice, () => contributePageScroll(client));
   const stopOmarchyTheme = bindDeviceFeature(omarchyThemeDevice, () => contributeOmarchyTheme(client));
 
@@ -72,6 +72,7 @@ export default function contribute(client: PluginClientContext) {
     if (timer !== null) clearTimeout(timer);
     void handle?.release().catch(() => {});
     controller.dispose();
+    stopAgentChime();
     stopPageScroll();
     stopOmarchyTheme();
     stopSettings();

@@ -3,7 +3,9 @@ import { test } from "node:test";
 import {
   bindDeviceFeature,
   CHIME_DEVICE_STORAGE_KEY,
+  CHIME_PINNED_ONLY_STORAGE_KEY,
   chimeDevice,
+  chimePinnedOnlyDevice,
   createDeviceSwitch,
   createDeviceSwitchBus,
   OMARCHY_THEME_DEVICE_STORAGE_KEY,
@@ -12,10 +14,12 @@ import {
   pageScrollDevice,
 } from "../client/device-settings.ts";
 
-test("device switches have expected defaults", () => {
+test("device switches default on", () => {
   assert.equal(chimeDevice.enabled(), true);
-  assert.equal(pageScrollDevice.enabled(), false);
-  assert.equal(omarchyThemeDevice.enabled(), false);
+  assert.equal(chimePinnedOnlyDevice.enabled(), true);
+  assert.equal(pageScrollDevice.enabled(), true);
+  assert.equal(omarchyThemeDevice.enabled(), true);
+  assert.equal(CHIME_PINNED_ONLY_STORAGE_KEY, "estive.chime.device.pinnedWorkspacesOnly");
 });
 
 test("device switches share notifications across host instances via the shared bus", () => {

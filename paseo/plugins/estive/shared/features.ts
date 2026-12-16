@@ -4,7 +4,6 @@ import { z } from "zod";
 export const estiveFeaturesSchema = z.object({
   tokenRate: z.boolean().default(true),
   usagePace: z.boolean().default(true),
-  agentChime: z.boolean().default(true),
   modelFallback: z.boolean().default(false),
   mcpServers: z.boolean().default(false),
   hostMonitor: z.boolean().default(false),
@@ -83,12 +82,6 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     label: "Telegram",
     hint: "Bridge Telegram DMs, groups, and Forum topics to persistent Paseo agents on this host (Settings → Telegram)",
     settingsScreen: { id: "telegram", title: "Telegram", icon: "Send" },
-  },
-  {
-    key: "agentChime",
-    group: "interface",
-    label: "Chime",
-    hint: "Short chimes when a foreground agent on this host finishes a turn or requests permission",
   },
   {
     key: "usagePace",

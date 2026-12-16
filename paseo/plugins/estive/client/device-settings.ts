@@ -3,6 +3,7 @@
 // Settings screen immediately updates every connected Estive instance in this app.
 
 export const CHIME_DEVICE_STORAGE_KEY = "estive.chime.device.enabled";
+export const CHIME_PINNED_ONLY_STORAGE_KEY = "estive.chime.device.pinnedWorkspacesOnly";
 export const PAGE_SCROLL_DEVICE_STORAGE_KEY = "estive.pageScroll.device.enabled";
 export const OMARCHY_THEME_DEVICE_STORAGE_KEY = "estive.omarchyTheme.device.enabled";
 
@@ -127,12 +128,17 @@ export const chimeDevice = createDeviceSwitch({
   defaultValue: true,
 });
 
+export const chimePinnedOnlyDevice = createDeviceSwitch({
+  key: CHIME_PINNED_ONLY_STORAGE_KEY,
+  defaultValue: true,
+});
+
 export const pageScrollDevice = createDeviceSwitch({
   key: PAGE_SCROLL_DEVICE_STORAGE_KEY,
-  defaultValue: false,
+  defaultValue: true,
 });
 
 export const omarchyThemeDevice = createDeviceSwitch({
   key: OMARCHY_THEME_DEVICE_STORAGE_KEY,
-  defaultValue: false,
+  defaultValue: true,
 });

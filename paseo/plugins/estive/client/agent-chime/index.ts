@@ -1,6 +1,5 @@
-import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/plugin/client";
-import { type ChimeSettings, chimeSettingsEvents, DEFAULT_CHIME_SETTINGS } from "../../shared/agent-chime/settings.ts";
-import { chimeDevice } from "./device.ts";
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import { chimeDevice, chimePinnedOnlyDevice } from "../device-settings.ts";
 import { createChimePlayer } from "./player.ts";
 import {
   createAgentChimeTracker,
@@ -11,13 +10,10 @@ import {
 } from "./tracker.ts";
 import { readWebFocusContext } from "./web.ts";
 
-const RECONNECT_MS = 2_000;
-
 export default function contribute(client: PluginClientContext) {
   const play = createChimePlayer((source) => client.playAudio(source));
   const tracker = createAgentChimeTracker();
-  let latestSettings: ChimeSettings = DEFAULT_CHIME_SETTINGS;
-  const pinnedOnly = () => latestSettings.pinnedWorkspacesOnly;
+  const pinnedOnly = () => chimePinnedOnlyDevice.enabled();
   const isWorkspacePinned = createWorkspacePinChecker(async (workspaceId) => {
     const workspace = await client.paseo.workspaces.ref(workspaceId).refresh();
     return workspace?.pinnedAt != null;
@@ -25,29 +21,6 @@ export default function contribute(client: PluginClientContext) {
   let stopped = false;
   let selfServerId: string | null = null;
   let releaseSubscription: (() => Promise<void>) | null = null;
-  let settingsHandle: PluginSubscriptionHandle | null = null;
-  let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function connectSettings() {
-    reconnectTimer = null;
-    if (stopped) return;
-    settingsHandle = client.subscribe(
-      chimeSettingsEvents,
-      {},
-      (next) => {
-        if (!stopped) latestSettings = next;
-      },
-      {
-        onClosed() {
-          settingsHandle = null;
-          if (stopped) return;
-          reconnectTimer = setTimeout(connectSettings, RECONNECT_MS);
-        },
-      },
-    );
-  }
-
-  connectSettings();
 
   void client.paseo.hosts
     .list()
@@ -101,7 +74,7 @@ export default function contribute(client: PluginClientContext) {
       isStopped: () => stopped,
       isWorkspacePinned,
     }).then((allowed) => {
-      if (allowed && !stopped) play(kind);
+      if (allowed && !stopped && chimeDevice.enabled()) play(kind);
     });
   });
 
@@ -119,8 +92,6 @@ export default function contribute(client: PluginClientContext) {
 
   return () => {
     stopped = true;
-    if (reconnectTimer !== null) clearTimeout(reconnectTimer);
-    void settingsHandle?.release().catch(() => {});
     unsubscribe();
     void releaseSubscription?.().catch(() => {});
   };

@@ -1,6 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerAgentAirialServer } from "./server/agent-airial/index.ts";
-import { registerAgentChimeServer } from "./server/agent-chime/index.ts";
 import { registerAutoTabNameServer } from "./server/auto-tab-name/index.ts";
 import { registerHostMonitorServer } from "./server/host-monitor/index.ts";
 import { registerMcpServersServer } from "./server/mcp-servers/index.ts";
@@ -57,7 +56,6 @@ export default function contribute(server: PluginServerContext) {
     getMcpProxyPort: () => mcpServers.getProxyPort(),
     bitwarden,
   });
-  const stopAgentChime = registerAgentChimeServer(server);
   const stopOmarchyTheme = registerOmarchyThemeServer(server);
   const modelFallback = registerModelFallbackServer(server, featuresReady);
   const telegramBridge = registerTelegramBridgeServer(server, {
@@ -104,7 +102,6 @@ export default function contribute(server: PluginServerContext) {
     stopped = true;
     stopSettings();
     controller.dispose();
-    stopAgentChime();
     stopOmarchyTheme();
     agentAirial.dispose();
     bitwarden.dispose();

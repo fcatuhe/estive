@@ -13,7 +13,6 @@ test("General defaults match expectations while opt-in features default to disab
   assert.deepEqual(estiveFeaturesSchema.parse({}), {
     tokenRate: true,
     usagePace: true,
-    agentChime: true,
     modelFallback: false,
     mcpServers: false,
     hostMonitor: false,
@@ -23,8 +22,8 @@ test("General defaults match expectations while opt-in features default to disab
     autoTabName: false,
   });
 
-  // Legacy host configs with former Workstation toggles still parse cleanly.
-  assert.deepEqual(estiveFeaturesSchema.parse({ omarchyTheme: true, pageScroll: true }), DEFAULT_ESTIVE_FEATURES);
+  // Legacy host configs with former device-moved toggles still parse cleanly.
+  assert.deepEqual(estiveFeaturesSchema.parse({ agentChime: true, omarchyTheme: true, pageScroll: true }), DEFAULT_ESTIVE_FEATURES);
 });
 
 test("feature controller starts, stops, and restarts modules idempotently and cleans up on dispose", () => {
@@ -71,7 +70,7 @@ test("every Estive feature belongs to one of the Platform or Interface settings 
     ]),
     [
       ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge"]],
-      ["interface", ["agentChime", "usagePace", "tokenRate", "hostMonitor", "sidebarShortcuts", "autoTabName"]],
+      ["interface", ["usagePace", "tokenRate", "hostMonitor", "sidebarShortcuts", "autoTabName"]],
     ],
   );
 
