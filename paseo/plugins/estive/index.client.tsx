@@ -2,6 +2,7 @@ import type { PluginClientContext, PluginSubscriptionHandle } from "@getpaseo/pl
 import contributeAgentChime from "./client/agent-chime/index.ts";
 import contributeAgentAirial from "./client/agent-airial/index.ts";
 import contributeAutoTabName from "./client/auto-tab-name/index.ts";
+import { bindDeviceFeature, omarchyThemeDevice, pageScrollDevice } from "./client/device-settings.ts";
 import contributeHostMonitor from "./client/host-monitor/index.tsx";
 import contributeMcpServers from "./client/mcp-servers/index.ts";
 import contributeModelFallback from "./client/model-fallback/index.ts";
@@ -36,9 +37,10 @@ export default function contribute(client: PluginClientContext) {
     hostMonitor: () => contributeHostMonitor(client),
     sidebarShortcuts: () => contributeSidebarShortcuts(client),
     autoTabName: () => contributeAutoTabName(client),
-    pageScroll: () => contributePageScroll(client),
-    omarchyTheme: () => contributeOmarchyTheme(client),
   });
+
+  const stopPageScroll = bindDeviceFeature(pageScrollDevice, () => contributePageScroll(client));
+  const stopOmarchyTheme = bindDeviceFeature(omarchyThemeDevice, () => contributeOmarchyTheme(client));
 
   let stopped = false;
   let handle: PluginSubscriptionHandle | null = null;
@@ -70,6 +72,8 @@ export default function contribute(client: PluginClientContext) {
     if (timer !== null) clearTimeout(timer);
     void handle?.release().catch(() => {});
     controller.dispose();
+    stopPageScroll();
+    stopOmarchyTheme();
     stopSettings();
   };
 }

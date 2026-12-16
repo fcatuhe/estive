@@ -58,6 +58,7 @@ export default function contribute(server: PluginServerContext) {
     bitwarden,
   });
   const stopAgentChime = registerAgentChimeServer(server);
+  const stopOmarchyTheme = registerOmarchyThemeServer(server);
   const modelFallback = registerModelFallbackServer(server, featuresReady);
   const telegramBridge = registerTelegramBridgeServer(server, {
     fallbackBridge: modelFallback.bridge,
@@ -67,7 +68,6 @@ export default function contribute(server: PluginServerContext) {
   const autoTabName = registerAutoTabNameServer(server);
 
   const controller = createFeatureController({
-    omarchyTheme: registerOmarchyThemeServer(server, ready),
     tokenRate: registerTokenRateServer(server),
     usagePace: usagePace.start,
     modelFallback: modelFallback.start,
@@ -105,6 +105,7 @@ export default function contribute(server: PluginServerContext) {
     stopSettings();
     controller.dispose();
     stopAgentChime();
+    stopOmarchyTheme();
     agentAirial.dispose();
     bitwarden.dispose();
     await Promise.all([

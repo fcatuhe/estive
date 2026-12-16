@@ -9,14 +9,24 @@ import {
   type EstiveFeatureKey,
   estiveSettings,
 } from "../shared/features.ts";
-import { chimeDevice } from "./agent-chime/device.ts";
+import { chimeDevice, type DeviceSwitch, omarchyThemeDevice, pageScrollDevice } from "./device-settings.ts";
 import { BitwardenVaultSection } from "./ui.tsx";
+
+function useDeviceSwitch(sw: DeviceSwitch): [boolean, (value: boolean) => void] {
+  const [value, setValue] = useState(sw.enabled);
+  useEffect(() => {
+    setValue(sw.enabled());
+    return sw.subscribe(setValue);
+  }, [sw]);
+  return [value, (next) => sw.setEnabled(next)];
+}
 
 export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps) {
   const settings = useSettings(estiveSettings);
   const chime = useSettings(chimeSettings);
-  const [chimeOnDevice, setChimeOnDevice] = useState(chimeDevice.enabled);
-  useEffect(() => chimeDevice.subscribe(setChimeOnDevice), []);
+  const [chimeOnDevice, setChimeOnDevice] = useDeviceSwitch(chimeDevice);
+  const [pageScrollOnDevice, setPageScrollOnDevice] = useDeviceSwitch(pageScrollDevice);
+  const [omarchyThemeOnDevice, setOmarchyThemeOnDevice] = useDeviceSwitch(omarchyThemeDevice);
   const pad = layout.compact ? 14 : 20;
 
   if (settings.status === "loading") {
@@ -106,8 +116,22 @@ export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps
             label="Play chimes on this device"
             hint="Applies across all hosts; saved in this app only"
             value={chimeOnDevice}
-            onValueChange={(value) => chimeDevice.setEnabled(value)}
+            onValueChange={setChimeOnDevice}
             testID="estive-chime-deviceEnabled"
+          />
+          <SettingsSwitch
+            label="Page scroll"
+            hint="Page Up and Page Down scroll the agent chat even while the message box has focus"
+            value={pageScrollOnDevice}
+            onValueChange={setPageScrollOnDevice}
+            testID="estive-device-pageScroll"
+          />
+          <SettingsSwitch
+            label="Omarchy theme"
+            hint="Follows the active Omarchy desktop theme live with readable contrast (needs a connected Omarchy host)"
+            value={omarchyThemeOnDevice}
+            onValueChange={setOmarchyThemeOnDevice}
+            testID="estive-device-omarchyTheme"
           />
         </SettingsCard>
       </SettingsSection>

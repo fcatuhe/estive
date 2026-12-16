@@ -4,7 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { contrastRatio, parseColorsToml, parseHex, resolvePalette } from "../server/omarchy-theme/palette.ts";
+import { registerOmarchyThemeServer, type ThemeWatcherLike } from "../server/omarchy-theme/index.ts";
 import { createThemeWatcher, readOmarchyTheme } from "../server/omarchy-theme/watcher.ts";
+import { type OmarchyThemeSnapshot, omarchyThemeEvents } from "../shared/omarchy-theme/theme.ts";
 
 const TOKYO_NIGHT = `
 mode = "dark"
@@ -156,4 +158,77 @@ test("createThemeWatcher detects an atomic swap of the current theme directory w
     watcher.stop();
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+test("registerOmarchyThemeServer starts watching lazily on first subscriber and stops when all disconnect", () => {
+  const unavailable: OmarchyThemeSnapshot = {
+    available: false,
+    themeName: null,
+    generation: null,
+    appearance: null,
+    colors: null,
+  };
+  let starts = 0;
+  let stops = 0;
+  let current: OmarchyThemeSnapshot = unavailable;
+  const listeners = new Set<(snapshot: OmarchyThemeSnapshot) => void>();
+  const watcher: ThemeWatcherLike = {
+    current: () => current,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    start() {
+      starts += 1;
+    },
+    stop() {
+      stops += 1;
+    },
+  };
+
+  let handler: ((input: unknown, ctx: { push: (value: OmarchyThemeSnapshot) => Promise<void>; signal: AbortSignal }) => void) | null = null;
+  const fakeServer = {
+    handle(contract: unknown, fn: typeof handler) {
+      assert.equal(contract, omarchyThemeEvents);
+      handler = fn;
+    },
+  };
+
+  const dispose = registerOmarchyThemeServer(fakeServer as never, watcher);
+  assert.equal(starts, 0);
+  assert.equal(stops, 0);
+  assert.ok(handler);
+
+  const ac1 = new AbortController();
+  const seen1: OmarchyThemeSnapshot[] = [];
+  handler({}, { push: async (v) => void seen1.push(v), signal: ac1.signal });
+  assert.equal(starts, 1);
+  assert.equal(stops, 0);
+  assert.equal(seen1.length, 1);
+
+  const ac2 = new AbortController();
+  const seen2: OmarchyThemeSnapshot[] = [];
+  handler({}, { push: async (v) => void seen2.push(v), signal: ac2.signal });
+  assert.equal(starts, 1);
+  assert.equal(seen2.length, 1);
+
+  const resolved = resolvePalette(parseColorsToml(TOKYO_NIGHT));
+  assert.ok(resolved);
+  current = {
+    available: true,
+    themeName: "tokyo-night",
+    generation: "1",
+    appearance: resolved.appearance,
+    colors: resolved.colors,
+  };
+  for (const listener of listeners) listener(current);
+  assert.equal(seen1.length, 2);
+  assert.equal(seen2.length, 2);
+
+  ac1.abort();
+  assert.equal(stops, 0);
+  ac2.abort();
+  assert.equal(stops, 1);
+
+  dispose();
 });
