@@ -18,6 +18,7 @@ test("General defaults match expectations while opt-in features default to disab
     hostMonitor: false,
     agentAirial: false,
     telegramBridge: false,
+    agentPolicy: false,
     autoTabName: false,
   });
 
@@ -71,7 +72,7 @@ test("every Estive feature belongs to one of the Platform or Interface settings 
       ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => item.key),
     ]),
     [
-      ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge"]],
+      ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge", "agentPolicy"]],
       ["interface", ["usagePace", "tokenRate", "hostMonitor", "autoTabName"]],
     ],
   );

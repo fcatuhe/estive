@@ -8,6 +8,7 @@ import {
   type EstiveFeatureKey,
   estiveSettings,
 } from "../shared/features.ts";
+import { AgentPolicySettingsItem } from "./agent-policy/section.tsx";
 import {
   chimeDevice,
   chimePinnedOnlyDevice,
@@ -87,17 +88,29 @@ export function EstiveSettingsScreen({ theme, host, layout }: PluginSurfaceProps
       {ESTIVE_FEATURE_GROUPS.map((group) => (
         <SettingsSection key={group.id} title={group.title} testID={`estive-group-${group.id}`}>
           <SettingsCard>
-            {ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) => (
-              <SettingsSwitch
-                key={item.key}
-                label={item.label}
-                hint={item.hint}
-                value={settings.values[item.key]}
-                disabled={settings.saving}
-                onValueChange={(value) => toggle(item.key, value)}
-                testID={`estive-feature-${item.key}`}
-              />
-            ))}
+            {ESTIVE_FEATURE_ITEMS.filter((item) => item.group === group.id).map((item) =>
+              item.key === "agentPolicy" ? (
+                <AgentPolicySettingsItem
+                  key={item.key}
+                  label={item.label}
+                  hint={item.hint}
+                  enabled={settings.values.agentPolicy}
+                  disabled={settings.saving}
+                  onToggle={(value) => toggle("agentPolicy", value)}
+                  theme={theme}
+                />
+              ) : (
+                <SettingsSwitch
+                  key={item.key}
+                  label={item.label}
+                  hint={item.hint}
+                  value={settings.values[item.key]}
+                  disabled={settings.saving}
+                  onValueChange={(value) => toggle(item.key, value)}
+                  testID={`estive-feature-${item.key}`}
+                />
+              ),
+            )}
           </SettingsCard>
         </SettingsSection>
       ))}

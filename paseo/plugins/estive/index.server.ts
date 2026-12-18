@@ -1,5 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { registerAgentAirialServer } from "./server/agent-airial/index.ts";
+import { registerAgentPolicyServer } from "./server/agent-policy/index.ts";
 import { registerAutoTabNameServer } from "./server/auto-tab-name/index.ts";
 import { registerHostMonitorServer } from "./server/host-monitor/index.ts";
 import { registerMcpServersServer } from "./server/mcp-servers/index.ts";
@@ -63,6 +64,7 @@ export default function contribute(server: PluginServerContext) {
     bitwarden,
   });
   const usagePace = registerUsagePaceServer(server);
+  const agentPolicy = registerAgentPolicyServer(server, featuresReady);
   const autoTabName = registerAutoTabNameServer(server);
 
   const controller = createFeatureController({
@@ -73,6 +75,7 @@ export default function contribute(server: PluginServerContext) {
     hostMonitor: registerHostMonitorServer(server),
     agentAirial: agentAirial.start,
     telegramBridge: telegramBridge.start,
+    agentPolicy: agentPolicy.start,
     autoTabName: autoTabName.start,
   });
 
@@ -110,6 +113,7 @@ export default function contribute(server: PluginServerContext) {
       modelFallback.shutdown(),
       telegramBridge.shutdown(),
       usagePace.shutdown(),
+      agentPolicy.shutdown(),
       autoTabName.shutdown(),
     ]);
     subscribers.clear();

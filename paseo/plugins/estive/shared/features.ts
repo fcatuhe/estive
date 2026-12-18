@@ -9,6 +9,7 @@ export const estiveFeaturesSchema = z.object({
   hostMonitor: z.boolean().default(false),
   agentAirial: z.boolean().default(false),
   telegramBridge: z.boolean().default(false),
+  agentPolicy: z.boolean().default(false),
   autoTabName: z.boolean().default(false),
 });
 
@@ -81,6 +82,12 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     label: "Telegram",
     hint: "Bridge Telegram DMs, groups, and Forum topics to persistent Paseo agents on this host (Settings → Telegram)",
     settingsScreen: { id: "telegram", title: "Telegram", icon: "Send" },
+  },
+  {
+    key: "agentPolicy",
+    group: "platform",
+    label: "Policy",
+    hint: "Append house rules (Writing, Git, Rails, Byline) to each agent's system prompt on open",
   },
   {
     key: "usagePace",
