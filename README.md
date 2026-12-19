@@ -30,7 +30,7 @@ paseo plugin add git:fcatuhe/estive:paseo/plugins/estive
 | --- | --- | --- |
 | [`skills/`](./skills/) | `~/.agents/skills/*` (`symlink-each`) | Shared skills for Antigravity, Claude, Codex, and other agents; preserves Paseo's own `paseo*` skills in `~/.agents/skills`. |
 | [`config/antigravity/skills.json`](./config/antigravity/skills.json) | `~/.gemini/config/skills.json` | Points Antigravity at `~/.agents/skills`. |
-| [`paseo/plugins/estive/`](./paseo/plugins/estive/OVERVIEW.md) | Paseo plugin | Unified companion plugin with per-host live toggles for everyday chat, workstation, and VPS workflows (Token rate, Usage pace, Agent chime, Model lineup, MCP servers, Page scroll, Omarchy theme, Host monitor, Agent airial + Bitwarden blind proxies, Telegram bridge). |
+| [`paseo/plugins/estive/`](./paseo/plugins/estive/OVERVIEW.md) | Paseo plugin | Unified companion plugin with per-host live toggles for everyday chat, workstation, and VPS workflows (Token rate, Usage pace, Agent chime, Model lineup, MCP servers, Agent policy, Page scroll, Omarchy theme, Host monitor, Agent airial + Bitwarden blind proxies, Telegram bridge). |
 | [`paseo/shortcuts/`](./paseo/shortcuts/) | CLI (`--file <path>`) | Diff, dump, and apply Paseo desktop keyboard shortcut overrides against Paseo's Local Storage (personal overrides live in `borde`). |
 
 ## Skills

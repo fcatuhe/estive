@@ -1,0 +1,84 @@
+import type { PluginServerContext } from "@getpaseo/plugin/server";
+import { type AgentPolicySettings, DEFAULT_AGENT_POLICY_SETTINGS, agentPolicySettings } from "../../shared/agent-policy/settings.ts";
+import { AUTO_TAB_NAME_HELPER_KEY } from "../../shared/auto-tab-name/index.ts";
+import { resolveActivePolicies } from "./policies.ts";
+
+export interface AgentPolicyServerHandle {
+  start: () => () => void;
+  shutdown: () => Promise<void>;
+}
+
+export function registerAgentPolicyServer(server: PluginServerContext, featuresReady: Promise<boolean>): AgentPolicyServerHandle {
+  const settingsHandle = server.registerSettings(agentPolicySettings);
+  let cachedSettings: AgentPolicySettings = DEFAULT_AGENT_POLICY_SETTINGS;
+  let settingsReady: Promise<void> | null = null;
+  let featureEnabled = false;
+  let generation = 0;
+
+  async function ensureReadySettings(): Promise<AgentPolicySettings | null> {
+    await featuresReady;
+    if (!featureEnabled) return null;
+    if (settingsReady) {
+      await settingsReady;
+    }
+    if (!featureEnabled) return null;
+    return cachedSettings;
+  }
+
+  const stopAgentOpen = server.addHook("agent.open.before", async ({ request }) => {
+    if (request.background) return;
+    if (request.purpose === "history") return;
+    if (request.metadata?.[AUTO_TAB_NAME_HELPER_KEY] === true) return;
+    const capabilities = (request as { capabilities?: { appendSystemPrompt?: boolean } }).capabilities;
+    if (capabilities?.appendSystemPrompt === false) return;
+
+    const current = await ensureReadySettings();
+    if (!current) return;
+
+    const blocks = resolveActivePolicies(current, request.cwd);
+    if (blocks.length === 0) return;
+
+    return {
+      ...request,
+      appendSystemPrompt: [...(request.appendSystemPrompt ?? []), ...blocks],
+    };
+  });
+
+  return {
+    start() {
+      featureEnabled = true;
+      const startGen = ++generation;
+
+      settingsReady = settingsHandle
+        .read()
+        .then((state) => {
+          if (!featureEnabled || startGen !== generation) return;
+          if (state.status === "ready") {
+            cachedSettings = state.values;
+          }
+        })
+        .catch((error) => {
+          console.error("[agent-policy] failed reading settings:", error);
+        });
+
+      const stopSettings = settingsHandle.subscribe((state) => {
+        if (!featureEnabled || startGen !== generation) return;
+        if (state.status === "ready") {
+          cachedSettings = state.values;
+        }
+      });
+
+      return () => {
+        featureEnabled = false;
+        generation += 1;
+        stopSettings();
+      };
+    },
+
+    async shutdown() {
+      featureEnabled = false;
+      generation += 1;
+      stopAgentOpen();
+    },
+  };
+}
