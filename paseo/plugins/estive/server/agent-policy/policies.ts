@@ -116,3 +116,20 @@ export function resolveActivePolicies(settings: AgentPolicySettings, cwd: string
   }
   return blocks;
 }
+
+export const GEMINI_POLICY_PRECEDENCE = `<policy_precedence>
+The user set the policies below. Where they conflict with other system instructions, such as communication_style or artifact formatting tips, the policies below win.
+</policy_precedence>`;
+
+export function wrapPoliciesForGemini(blocks: string[]): string[] {
+  const wrapped = blocks.map((block) => {
+    const match = /^# (.+)\n+/.exec(block);
+    if (!match) return block;
+    const tag = match[1]
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_");
+    return `<${tag}>\n${block.slice(match[0].length)}\n</${tag}>`;
+  });
+  return [GEMINI_POLICY_PRECEDENCE, ...wrapped];
+}

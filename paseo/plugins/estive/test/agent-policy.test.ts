@@ -10,6 +10,8 @@ import {
   RAILS_POLICY,
   WRITING_POLICY,
   buildBylinePolicy,
+  GEMINI_POLICY_PRECEDENCE,
+  wrapPoliciesForGemini,
   hasGitRepository,
   hasRailsApplication,
   resolveActivePolicies,
@@ -190,7 +192,7 @@ function createFakeServer(initial: AgentPolicySettings) {
         request: {
           agentId: "agt_1",
           workspaceId: "wks_1",
-          provider: "antigravity",
+          provider: "claude",
           cwd: "/tmp",
           reason: "create",
           purpose: "interactive",
@@ -263,5 +265,47 @@ test("registerAgentPolicyServer injects policies on agent.open.before and respec
     // Shutdown removes hook.
     await handle.shutdown();
     assert.equal(fake.isHookRemoved(), true);
+  });
+});
+
+test("registerAgentPolicyServer warns once when byline is on but its config is invalid", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const empty = { agent: "", human: "", emoji: "", url: "" };
+  const fake = createFakeServer({ ...DEFAULT_AGENT_POLICY_SETTINGS, byline: true, bylineConfig: empty });
+  const handle = registerAgentPolicyServer(fake.server, Promise.resolve(true));
+  const stop = handle.start();
+  await fake.invokeOpen({ cwd: "/tmp" });
+  fake.emitSettings({ ...DEFAULT_AGENT_POLICY_SETTINGS, byline: true, bylineConfig: empty });
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /byline is on but skipped: Byline needs both Agent and Human names/);
+
+  fake.emitSettings({ ...DEFAULT_AGENT_POLICY_SETTINGS, byline: true, bylineConfig: { ...empty, agent: "Azade", human: "Francois" } });
+  fake.emitSettings({ ...DEFAULT_AGENT_POLICY_SETTINGS, byline: false, bylineConfig: empty });
+  assert.equal(warn.mock.callCount(), 1);
+
+  stop();
+  await handle.shutdown();
+});
+
+test("wrapPoliciesForGemini tags each policy and puts the precedence note first", () => {
+  const wrapped = wrapPoliciesForGemini([WRITING_POLICY, GIT_POLICY]);
+  assert.equal(wrapped[0], GEMINI_POLICY_PRECEDENCE);
+  assert.ok(wrapped[1]?.startsWith("<writing_policy>\nThis policy covers"));
+  assert.ok(wrapped[1]?.endsWith("\n</writing_policy>"));
+  assert.ok(wrapped[2]?.startsWith("<git_policy>\n- Never"));
+  assert.ok(!wrapped.some((block) => block.includes("# Writing policy")));
+});
+
+test("registerAgentPolicyServer wraps policies only for antigravity agents", async () => {
+  await withTempDir(async (dir) => {
+    const fake = createFakeServer(DEFAULT_AGENT_POLICY_SETTINGS);
+    const handle = registerAgentPolicyServer(fake.server, Promise.resolve(true));
+    const stop = handle.start();
+    const gemini = await fake.invokeOpen({ cwd: dir, provider: "antigravity" });
+    assert.deepEqual(gemini?.appendSystemPrompt, wrapPoliciesForGemini([WRITING_POLICY]));
+    const claude = await fake.invokeOpen({ cwd: dir, provider: "claude" });
+    assert.deepEqual(claude?.appendSystemPrompt, [WRITING_POLICY]);
+    stop();
+    await handle.shutdown();
   });
 });

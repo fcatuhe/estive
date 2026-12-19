@@ -85,6 +85,8 @@ export function AgentPolicySettingsItem({
 
   const dirty = settings.status === "ready" && !bylineEquals(draft, settings.values.bylineConfig);
   const preview = formatBylineFormats(draft);
+  const savedBylineError =
+    settings.status === "ready" && settings.values.byline ? validateBylineConfig(settings.values.bylineConfig) : null;
 
   return (
     <View>
@@ -185,6 +187,11 @@ export function AgentPolicySettingsItem({
                           />
                         </View>
                       </View>
+                      {savedBylineError ? (
+                        <Text style={{ color: theme.colors.statusDanger, fontSize: 12 }}>
+                          Agents get no byline until this is saved. {savedBylineError}
+                        </Text>
+                      ) : null}
                       {preview ? (
                         <Text style={{ color: theme.colors.foregroundMuted, fontSize: 12 }}>
                           Preview: {preview.Markdown}
