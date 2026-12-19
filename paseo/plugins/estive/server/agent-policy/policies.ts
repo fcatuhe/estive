@@ -125,7 +125,10 @@ export function wrapPoliciesForGemini(blocks: string[]): string[] {
   const wrapped = blocks.map((block) => {
     const match = /^# (.+)\n+/.exec(block);
     if (!match) return block;
-    const tag = match[1].trim().toLowerCase().replace(/[^a-z0-9]+/g, "_");
+    const tag = match[1]
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "_");
     return `<${tag}>\n${block.slice(match[0].length)}\n</${tag}>`;
   });
   return [GEMINI_POLICY_PRECEDENCE, ...wrapped];
