@@ -265,3 +265,22 @@ test("registerAgentPolicyServer injects policies on agent.open.before and respec
     assert.equal(fake.isHookRemoved(), true);
   });
 });
+
+test("registerAgentPolicyServer warns once when byline is on but its config is invalid", async (t) => {
+  const warn = t.mock.method(console, "warn", () => {});
+  const empty = { agent: "", human: "", emoji: "", url: "" };
+  const fake = createFakeServer({ ...DEFAULT_AGENT_POLICY_SETTINGS, byline: true, bylineConfig: empty });
+  const handle = registerAgentPolicyServer(fake.server, Promise.resolve(true));
+  const stop = handle.start();
+  await fake.invokeOpen({ cwd: "/tmp" });
+  fake.emitSettings({ ...DEFAULT_AGENT_POLICY_SETTINGS, byline: true, bylineConfig: empty });
+  assert.equal(warn.mock.callCount(), 1);
+  assert.match(String(warn.mock.calls[0]?.arguments[0]), /byline is on but skipped: Byline needs both Agent and Human names/);
+
+  fake.emitSettings({ ...DEFAULT_AGENT_POLICY_SETTINGS, byline: true, bylineConfig: { ...empty, agent: "Azade", human: "Francois" } });
+  fake.emitSettings({ ...DEFAULT_AGENT_POLICY_SETTINGS, byline: false, bylineConfig: empty });
+  assert.equal(warn.mock.callCount(), 1);
+
+  stop();
+  await handle.shutdown();
+});

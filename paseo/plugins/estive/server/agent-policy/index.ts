@@ -1,5 +1,10 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { type AgentPolicySettings, DEFAULT_AGENT_POLICY_SETTINGS, agentPolicySettings } from "../../shared/agent-policy/settings.ts";
+import {
+  type AgentPolicySettings,
+  DEFAULT_AGENT_POLICY_SETTINGS,
+  agentPolicySettings,
+  validateBylineConfig,
+} from "../../shared/agent-policy/settings.ts";
 import { AUTO_TAB_NAME_HELPER_KEY } from "../../shared/auto-tab-name/index.ts";
 import { resolveActivePolicies } from "./policies.ts";
 
@@ -14,6 +19,16 @@ export function registerAgentPolicyServer(server: PluginServerContext, featuresR
   let settingsReady: Promise<void> | null = null;
   let featureEnabled = false;
   let generation = 0;
+  let lastBylineWarning: string | null = null;
+
+  function adoptSettings(values: AgentPolicySettings) {
+    cachedSettings = values;
+    const bylineError = values.byline ? validateBylineConfig(values.bylineConfig) : null;
+    if (bylineError && bylineError !== lastBylineWarning) {
+      console.warn(`[agent-policy] byline is on but skipped: ${bylineError}`);
+    }
+    lastBylineWarning = bylineError;
+  }
 
   async function ensureReadySettings(): Promise<AgentPolicySettings | null> {
     await featuresReady;
@@ -54,7 +69,7 @@ export function registerAgentPolicyServer(server: PluginServerContext, featuresR
         .then((state) => {
           if (!featureEnabled || startGen !== generation) return;
           if (state.status === "ready") {
-            cachedSettings = state.values;
+            adoptSettings(state.values);
           }
         })
         .catch((error) => {
@@ -64,7 +79,7 @@ export function registerAgentPolicyServer(server: PluginServerContext, featuresR
       const stopSettings = settingsHandle.subscribe((state) => {
         if (!featureEnabled || startGen !== generation) return;
         if (state.status === "ready") {
-          cachedSettings = state.values;
+          adoptSettings(state.values);
         }
       });
 
