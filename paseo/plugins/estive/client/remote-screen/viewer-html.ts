@@ -29,6 +29,18 @@ const pasteTrap = document.getElementById("paste-trap");
 const BG = ${JSON.stringify(safeBg)};
 const XK_CONTROL_L = 0xffe3;
 const XK_V = 0x0076;
+const REMOTE_MODIFIER_KEYSYMS = [
+  0xffe1, // Shift_L
+  0xffe2, // Shift_R
+  0xffe3, // Control_L
+  0xffe4, // Control_R
+  0xffe7, // Meta_L
+  0xffe8, // Meta_R
+  0xffe9, // Alt_L
+  0xffea, // Alt_R
+  0xffeb, // Super_L
+  0xffec, // Super_R
+];
 
 function postParent(msg) {
   window.parent.postMessage(msg, "*");
@@ -165,8 +177,16 @@ function charToKeysym(cp) {
   return 0;
 }
 
+function releaseRemoteModifiers() {
+  if (!rfb || rfb.viewOnly) return;
+  for (const sym of REMOTE_MODIFIER_KEYSYMS) {
+    rfb.sendKey(sym, null, false);
+  }
+}
+
 function sendRemoteCtrlV() {
   if (!rfb || rfb.viewOnly) return;
+  releaseRemoteModifiers();
   rfb.sendKey(XK_CONTROL_L, "ControlLeft", true);
   rfb.sendKey(XK_V, "KeyV", true);
   rfb.sendKey(XK_V, "KeyV", false);
@@ -175,6 +195,7 @@ function sendRemoteCtrlV() {
 
 function typeTextIntoRemote(text) {
   if (!rfb || rfb.viewOnly || typeof text !== "string" || text.length === 0) return;
+  releaseRemoteModifiers();
   for (const ch of text) {
     const cp = ch.codePointAt(0);
     if (cp === undefined || cp === 0x0d) continue;
@@ -191,6 +212,9 @@ function pasteIntoRemote(text, triggerShortcut) {
     rfb.clipboardPasteFrom(text);
     if (triggerShortcut) {
       typeTextIntoRemote(text);
+      try {
+        rfb.focus();
+      } catch {}
     }
     return;
   }

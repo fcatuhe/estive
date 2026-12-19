@@ -50,6 +50,7 @@ test("viewer HTML bundles noVNC RFB inline with sanitized background and zero ex
   const html = buildRemoteScreenViewerHtml("#121316");
   assert.match(html, /globalThis\.__ESTIVE_NOVNC_RFB__/);
   assert.match(html, /background: #121316/);
+  assert.match(html, /releaseRemoteModifiers\(\)/);
   assert.doesNotMatch(html, /https?:\/\/cdn/i);
 
   const fallback = buildRemoteScreenViewerHtml("red; } body { display:none");
