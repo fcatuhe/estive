@@ -6,7 +6,7 @@ import {
   validateBylineConfig,
 } from "../../shared/agent-policy/settings.ts";
 import { AUTO_TAB_NAME_HELPER_KEY } from "../../shared/auto-tab-name/index.ts";
-import { resolveActivePolicies } from "./policies.ts";
+import { resolveActivePolicies, wrapPoliciesForGemini } from "./policies.ts";
 
 export interface AgentPolicyServerHandle {
   start: () => () => void;
@@ -50,8 +50,9 @@ export function registerAgentPolicyServer(server: PluginServerContext, featuresR
     const current = await ensureReadySettings();
     if (!current) return;
 
-    const blocks = resolveActivePolicies(current, request.cwd);
-    if (blocks.length === 0) return;
+    const resolved = resolveActivePolicies(current, request.cwd);
+    if (resolved.length === 0) return;
+    const blocks = request.provider === "antigravity" ? wrapPoliciesForGemini(resolved) : resolved;
 
     return {
       ...request,
