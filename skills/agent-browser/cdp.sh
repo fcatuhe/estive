@@ -61,9 +61,31 @@ if port=$(attached_cdp_port); then
       fi
       sleep 0.35
     done
+  elif systemctl --user list-unit-files dev.mise.brave-origin.service >/dev/null 2>&1; then
+    systemctl --user start dev.mise.brave-origin.service >/dev/null 2>&1 || true
+    for _ in $(seq 1 40); do
+      if ws=$(get_ws_url "$port"); then
+        printf '%s\n' "$ws"
+        exit 0
+      fi
+      sleep 0.35
+    done
   fi
   echo "✗ Browser CDP did not come up on 127.0.0.1:${port}" >&2
   exit 1
 fi
 
+if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ] && [ -S /tmp/.X11-unix/X99 ]; then
+  export DISPLAY=:99
+fi
+
+if url=$(agent-browser --session agent-browser get cdp-url 2>/dev/null) && [ -n "$url" ]; then
+  printf '%s\n' "$url"
+  exit 0
+fi
+
+keeper="$HOME/.agent-browser/keeper.html"
+if [ -f "$keeper" ]; then
+  agent-browser --session agent-browser open "file://$keeper" >/dev/null
+fi
 agent-browser --session agent-browser get cdp-url

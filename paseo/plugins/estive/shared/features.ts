@@ -11,6 +11,7 @@ export const estiveFeaturesSchema = z.object({
   telegramBridge: z.boolean().default(false),
   agentPolicy: z.boolean().default(false),
   autoTabName: z.boolean().default(false),
+  remoteScreen: z.boolean().default(false),
 });
 
 export type EstiveFeatures = z.infer<typeof estiveFeaturesSchema>;
@@ -112,6 +113,12 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "interface",
     label: "Auto tab name",
     hint: "Auto-names untitled agent tabs to a compact 2–3 word sentence-case title using Paseo's metadata generation model",
+  },
+  {
+    key: "remoteScreen",
+    group: "interface",
+    label: "Remote screen",
+    hint: "Interactive VNC panel streamed over Paseo's relay for this host's virtual display (:99) and Brave Origin browser",
   },
 ];
 

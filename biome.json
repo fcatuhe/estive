@@ -7,6 +7,7 @@
       "**/*.json",
       "!**/node_modules",
       "!**/package-lock.json",
+      "!**/*.generated.ts",
       "!skills/gog",
       "!skills-available/brave-search",
       "!extensions/handoff/handoff.ts"

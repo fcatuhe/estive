@@ -2,8 +2,9 @@
 experimental = true
 
 [dotfiles]
-# Shared skills for every agent; symlink-each keeps Paseo's own paseo* skills in ~/.agents/skills intact
+# Shared skills for every agent; symlink-each keeps Paseo's own paseo* skills intact
 "~/.agents/skills" = { source = "skills", mode = "symlink-each" }
+"~/.claude/skills" = { source = "skills", mode = "symlink-each" }
 
 # Antigravity
 "~/.gemini/config/skills.json" = { source = "config/antigravity/skills.json" }

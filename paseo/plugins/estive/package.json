@@ -17,16 +17,19 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "test": "node --test test/"
+    "test": "node --test test/",
+    "build:novnc": "node -e 'const {execFileSync}=require(\"node:child_process\"),fs=require(\"node:fs\");const code=execFileSync(\"./node_modules/.bin/esbuild\",[\"--bundle\",\"--minify\",\"--format=esm\",\"--target=es2022\",\"--resolve-extensions=.js\"],{input:\"import RFB from \\\"./node_modules/@novnc/novnc/core/rfb.js\\\"; globalThis.__ESTIVE_NOVNC_RFB__ = RFB;\",encoding:\"utf8\",maxBuffer:10*1024*1024});fs.writeFileSync(\"client/remote-screen/novnc-rfb.generated.ts\",\"// Generated from @novnc/novnc/core/rfb.js via npm run build:novnc. Do not edit by hand.\\nexport const NOVNC_RFB_SCRIPT = \"+JSON.stringify(code)+\";\\n\")'"
   },
   "dependencies": {
     "@getpaseo/client": "^0.20.0"
   },
   "devDependencies": {
     "@getpaseo/plugin": "^0.20.0",
+    "@novnc/novnc": "^1.7.0",
     "@tanstack/react-query": "^5.90.11",
     "@types/node": "^22.20.5",
     "@types/react": "~19.2.0",
+    "esbuild": "^0.28.2",
     "react": "19.1.0",
     "react-native": "0.81.5",
     "typescript": "^5.9.3",
