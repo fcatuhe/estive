@@ -14,6 +14,7 @@ import contributeMcpServers from "./client/mcp-servers/index.ts";
 import contributeModelFallback from "./client/model-fallback/index.ts";
 import contributeOmarchyTheme from "./client/omarchy-theme/index.ts";
 import contributePageScroll from "./client/page-scroll/index.ts";
+import contributeRemoteScreen from "./client/remote-screen/index.tsx";
 import { EstiveSettingsScreen } from "./client/settings.tsx";
 import contributeSidebarShortcuts from "./client/sidebar-shortcuts/index.tsx";
 import contributeTelegramBridge from "./client/telegram-bridge/index.ts";
@@ -47,6 +48,7 @@ export default function contribute(client: PluginClientContext) {
     usagePace: () => contributeUsagePace(client),
     tokenRate: () => contributeTokenRate(client),
     autoTabName: () => contributeAutoTabName(client),
+    remoteScreen: () => contributeRemoteScreen(client),
   });
 
   let latestFeatures: EstiveFeatures = DEFAULT_ESTIVE_FEATURES;

@@ -60,7 +60,13 @@ mkdir -p "$profile/Default"
 if [ "$brave" = 1 ]; then
   cat > "$launcher" <<EOF
 #!/usr/bin/env bash
+if [ -z "\${DISPLAY:-}" ] && [ -z "\${WAYLAND_DISPLAY:-}" ] && [ -S /tmp/.X11-unix/X99 ]; then
+  export DISPLAY=:99
+fi
 args=()
+if [ "\${DISPLAY:-}" = ":99" ]; then
+  args+=(--start-maximized --window-position=0,0 --window-size=1440,900)
+fi
 for arg in "\$@"; do
   case "\$arg" in
     --disable-component-update | --disable-background-networking) ;;

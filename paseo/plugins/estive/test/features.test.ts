@@ -20,6 +20,7 @@ test("General defaults match expectations while opt-in features default to disab
     telegramBridge: false,
     agentPolicy: false,
     autoTabName: false,
+    remoteScreen: false,
   });
 
   // Legacy host configs with former device-moved toggles still parse cleanly.
@@ -73,7 +74,7 @@ test("every Estive feature belongs to one of the Platform or Interface settings 
     ]),
     [
       ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge", "agentPolicy"]],
-      ["interface", ["usagePace", "tokenRate", "hostMonitor", "autoTabName"]],
+      ["interface", ["usagePace", "tokenRate", "hostMonitor", "autoTabName", "remoteScreen"]],
     ],
   );
 

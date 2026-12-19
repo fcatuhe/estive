@@ -6,6 +6,7 @@ import { registerHostMonitorServer } from "./server/host-monitor/index.ts";
 import { registerMcpServersServer } from "./server/mcp-servers/index.ts";
 import { registerModelFallbackServer } from "./server/model-fallback/index.ts";
 import { registerOmarchyThemeServer } from "./server/omarchy-theme/index.ts";
+import { registerRemoteScreenServer } from "./server/remote-screen/index.ts";
 import { registerTelegramBridgeServer } from "./server/telegram-bridge/index.ts";
 import { registerTokenRateServer } from "./server/token-rate/index.ts";
 import { registerUsagePaceServer } from "./server/usage-pace/index.ts";
@@ -66,6 +67,7 @@ export default function contribute(server: PluginServerContext) {
   const usagePace = registerUsagePaceServer(server);
   const agentPolicy = registerAgentPolicyServer(server, featuresReady);
   const autoTabName = registerAutoTabNameServer(server);
+  const remoteScreen = registerRemoteScreenServer(server, featuresReady);
 
   const controller = createFeatureController({
     tokenRate: registerTokenRateServer(server),
@@ -77,6 +79,7 @@ export default function contribute(server: PluginServerContext) {
     telegramBridge: telegramBridge.start,
     agentPolicy: agentPolicy.start,
     autoTabName: autoTabName.start,
+    remoteScreen: remoteScreen.start,
   });
 
   const stopSettings = settings.subscribe((state) => {
@@ -108,6 +111,7 @@ export default function contribute(server: PluginServerContext) {
     stopOmarchyTheme();
     agentAirial.dispose();
     bitwarden.dispose();
+    remoteScreen.shutdown();
     await Promise.all([
       mcpServers.shutdown(),
       modelFallback.shutdown(),
