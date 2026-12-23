@@ -11,6 +11,6 @@
     "classic-level": "^3.0.0"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9"
+    "@biomejs/biome": "^2.6.11"
   }
 }
