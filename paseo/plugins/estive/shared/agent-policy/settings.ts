@@ -46,7 +46,7 @@ export const AGENT_POLICY_ITEMS: readonly AgentPolicyItemMeta[] = [
   {
     key: "git",
     label: "Git",
-    hint: "Commit/push permission, baseline staging, and Conventional Commits (auto when .git exists)",
+    hint: "PR workflow, Conventional Commits, and destructive-op guards (auto when .git exists)",
   },
   {
     key: "rails",
