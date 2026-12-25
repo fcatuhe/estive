@@ -24,11 +24,10 @@ This policy covers everything you write: replies, commits, PR bodies, docs, code
 
 export const GIT_POLICY = `# Git policy
 
-- Never \`commit\` or \`push\` unless the owner tells you to in the current turn. Passing tests, a finished feature or a clean tree do not count as permission. One exception: when fixing CI, push as needed to make the run pass.
-- Stage the files you touched once the first pass is done, and only those. Leave follow-ups and review fixes unstaged so the unstaged diff shows what changed since the baseline. Stage again only after the owner says they have seen the diff.
-- Write Conventional Commits with the types \`feat|fix|ui|content|refactor|test|docs|perf|infra|deps\`. Keep one concern per commit. Write commits, branches, PRs, issues and reviews in English.
-- Never run destructive operations without consent: \`reset --hard\`, \`clean\`, \`rm\`, force push, deleting a branch or rewriting history.
-- For a GitHub issue, PR or CI run URL, use \`gh\`, never a web search. Before opening a PR or creating a branch or worktree, read the \`pull-request\` skill.`;
+- Ship changes as a PR. Never push to \`main\` or merge without consent.
+- Use Conventional Commits (\`feat|fix|ui|content|refactor|test|docs|perf|infra|deps\`), one concern per commit. Keep git and GitHub text in English.
+- Never run destructive git commands without consent (\`reset --hard\`, \`clean\`, \`rm\`, force push, deleting a branch, rewriting history).
+- Use \`gh\` for GitHub URLs, never web search. Read the \`pull-request\` skill before creating a branch, worktree or PR.`;
 
 export const RAILS_POLICY = `# Rails policy
 

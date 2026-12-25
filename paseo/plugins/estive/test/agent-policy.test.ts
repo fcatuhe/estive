@@ -292,7 +292,7 @@ test("wrapPoliciesForGemini tags each policy and puts the precedence note first"
   assert.equal(wrapped[0], GEMINI_POLICY_PRECEDENCE);
   assert.ok(wrapped[1]?.startsWith("<writing_policy>\nThis policy covers"));
   assert.ok(wrapped[1]?.endsWith("\n</writing_policy>"));
-  assert.ok(wrapped[2]?.startsWith("<git_policy>\n- Never"));
+  assert.ok(wrapped[2]?.startsWith("<git_policy>\n- Ship changes as a PR."));
   assert.ok(!wrapped.some((block) => block.includes("# Writing policy")));
 });
 
