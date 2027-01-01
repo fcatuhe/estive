@@ -1,5 +1,6 @@
 import type { UsagePin, UsagePreferences, UsageWindowPin } from "../../shared/usage-pace/preferences.ts";
 import type { UsageEntry } from "../../shared/usage-pace/usage.ts";
+import { formatUsageSourceName } from "./format.ts";
 import { displayPercent, resolveUsageSnapshot } from "./model.ts";
 
 function isWindowPin(pin: UsagePin): pin is UsageWindowPin {
@@ -53,7 +54,9 @@ export function toggleUsagePin({
 /** Reports the user has not arranged: by provider, then account, then ID. */
 function compareByDefaultOrder(a: UsageEntry, b: UsageEntry): number {
   return (
-    a.sourceLabel.localeCompare(b.sourceLabel) || (a.account.label ?? "").localeCompare(b.account.label ?? "") || a.id.localeCompare(b.id)
+    formatUsageSourceName(a).localeCompare(formatUsageSourceName(b)) ||
+    (a.account.label ?? "").localeCompare(b.account.label ?? "") ||
+    a.id.localeCompare(b.id)
   );
 }
 

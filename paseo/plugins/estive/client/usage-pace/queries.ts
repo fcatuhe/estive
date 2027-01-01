@@ -2,12 +2,11 @@ import type { PaseoApi } from "@getpaseo/client";
 import { getPaseoClient, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { skipToken, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect } from "react";
-import { listUsage, readReport, type UsageEntry, usageEntry } from "../../shared/usage-pace/usage.ts";
+import { listUsage, readReport, type UsageEntry, usageEntries, usageEntry } from "../../shared/usage-pace/usage.ts";
 import { useUsageHosts } from "./hosts.ts";
 import {
   acknowledgeDeferredRefresh,
   applyPushedReport,
-  legacyToUsageEntries,
   isHostRouteError,
   markUsageRefreshFailure,
   nextUsagePollDelayMs,
@@ -34,12 +33,10 @@ function settingKey(serverId: string) {
   return ["usage-pace", serverId, "setting"] as const;
 }
 
-/**
- * Reads a peer host's reports over the app's own connection. The SDK only offers the legacy usage
- * list, which reads the host's cache: it has no refresh option, so refreshes there re-read the cache.
- */
-async function listClientUsage(serverId: string): Promise<UsageEntry[]> {
-  return legacyToUsageEntries(await getPaseoClient(serverId).providers.listUsage());
+/** Reads a peer host's reports directly over the app's Paseo 0.23+ SDK connection. */
+async function listClientUsage(serverId: string, options: { forceRefresh?: boolean; reportIds?: string[] } = {}): Promise<UsageEntry[]> {
+  const { reports } = await getPaseoClient(serverId).usage.list(options);
+  return usageEntries.parse(reports);
 }
 
 function useTargetHost(serverId: string | null) {
@@ -164,7 +161,7 @@ function useListHostReports() {
           entries = (await list(isOwnHost ? { refresh } : { refresh, serverId })).entries;
         } catch (error) {
           if (isOwnHost || !isHostRouteError(error)) throw error;
-          return settleReports(queryClient.getQueryData<UsageEntry[]>(key), await listClientUsage(serverId));
+          entries = await listClientUsage(serverId, { forceRefresh: refresh });
         }
         const normalized = refresh ? entries.map(acknowledgeDeferredRefresh) : entries;
         return settleReports(queryClient.getQueryData<UsageEntry[]>(key), normalized);
@@ -211,7 +208,7 @@ export function useUsageHostReports({ serverId, shouldPoll = false }: { serverId
 }
 
 /** The host's usage as the Usage modal shows it, with Refresh all. */
-export function useHostUsage(serverId: string): { view: UsageView; refresh: () => void } {
+export function useHostUsage(serverId: string): { view: UsageView; refresh: () => void; isConnected: boolean } {
   const { isConnected, label: hostLabel } = useTargetHost(serverId);
   const setting = useUsageSetting(serverId);
   const usageOn = isConnected && setting.ready && setting.enabled;
@@ -232,7 +229,7 @@ export function useHostUsage(serverId: string): { view: UsageView; refresh: () =
     query: { data: query.data, error: query.error, isFetching: query.isFetching },
     refreshState: variables === serverId ? resolveUsageRefresh(refreshAll) : "idle",
   });
-  return { view, refresh };
+  return { view, refresh, isConnected };
 }
 
 /** Refreshes one report. The result replaces its card in place. */
@@ -247,8 +244,8 @@ export function useReportRefresh(serverId: string, entry: UsageEntry): { refresh
         return (await read(rpcInput)).entry;
       } catch (error) {
         if (serverId !== ownHost.id && isHostRouteError(error)) {
-          const all = await listClientUsage(serverId);
-          return all.find((item) => item.id === attempted.id) ?? null;
+          const refreshed = await listClientUsage(serverId, { forceRefresh: true, reportIds: [attempted.id] });
+          return refreshed.find((item) => item.id === attempted.id) ?? null;
         }
         throw error;
       }

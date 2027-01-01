@@ -8,7 +8,6 @@ import { registerModelFallbackServer } from "./server/model-fallback/index.ts";
 import { registerOmarchyThemeServer } from "./server/omarchy-theme/index.ts";
 import { registerRemoteScreenServer } from "./server/remote-screen/index.ts";
 import { registerTelegramBridgeServer } from "./server/telegram-bridge/index.ts";
-import { registerTokenRateServer } from "./server/token-rate/index.ts";
 import { registerUsagePaceServer } from "./server/usage-pace/index.ts";
 import { BitwardenVaultManager } from "./server/vault/bitwarden.ts";
 import {
@@ -70,7 +69,6 @@ export default function contribute(server: PluginServerContext) {
   const remoteScreen = registerRemoteScreenServer(server, featuresReady);
 
   const controller = createFeatureController({
-    tokenRate: registerTokenRateServer(server),
     usagePace: usagePace.start,
     modelFallback: modelFallback.start,
     mcpServers: mcpServers.start,

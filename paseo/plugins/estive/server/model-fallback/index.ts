@@ -12,7 +12,7 @@ import {
   getPrimaryFallbackRule,
   resolveFallbackSettings,
 } from "../../shared/model-fallback/settings.ts";
-import { type FallbackExecutor, LocalFallbackExecutor, loadReplayImages } from "./daemon.ts";
+import { type FallbackExecutor, SdkFallbackExecutor, loadReplayImages } from "./daemon.ts";
 import {
   type AliasResolutionResult,
   ExhaustedTargetTracker,
@@ -65,7 +65,7 @@ export function registerModelFallbackServer(
   deps: ModelFallbackDeps = {},
 ): ModelFallbackServerHandle {
   const settingsHandle = server.registerSettings(fallbackSettings);
-  const executor = deps.executor ?? new LocalFallbackExecutor();
+  const executor = deps.executor ?? new SdkFallbackExecutor(server.paseo);
   const now = deps.now ?? (() => Date.now());
   const guard = new SwitchGuard();
   const exhausted = new ExhaustedTargetTracker();

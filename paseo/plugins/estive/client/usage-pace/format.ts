@@ -11,9 +11,17 @@ const STANDARD_LABELS: Record<string, string> = {
   monthly_credits: "Monthly credits",
 };
 
-/** The source, with the account when the report names one: "Claude (work)". */
-export function formatUsageAccountName(entry: Pick<UsageEntry, "sourceLabel" | "account">): string {
-  return entry.account.label ? `${entry.sourceLabel} (${entry.account.label})` : entry.sourceLabel;
+/** What a login's usage is called: the providers that run on it, or its source when none does. */
+export function formatUsageSourceName(entry: Pick<UsageEntry, "sourceLabel" | "providerInstances">): string {
+  const instances = entry.providerInstances ?? [];
+  if (instances.length === 0) return entry.sourceLabel;
+  return instances.map((instance) => instance.label).join(" · ");
+}
+
+/** The source name, with the account when the report names one: "Claude (work)". */
+export function formatUsageAccountName(entry: Pick<UsageEntry, "sourceLabel" | "providerInstances" | "account">): string {
+  const name = formatUsageSourceName(entry);
+  return entry.account.label ? `${name} (${entry.account.label})` : name;
 }
 
 export function formatProviderUsageLabel(id: string, label: string): string {

@@ -1,4 +1,3 @@
-import type { PaseoProviderUsageResult } from "@getpaseo/client";
 import type { UsageDisplayAs } from "../../shared/usage-pace/preferences.ts";
 import type {
   AvailableUsageReport,
@@ -8,7 +7,7 @@ import type {
   UsageReport,
   UsageWindow,
 } from "../../shared/usage-pace/usage.ts";
-import { formatAgo, formatAmount, formatDeferredRetryLabel, formatRetryLabel } from "./format.ts";
+import { formatAgo, formatAmount, formatDeferredRetryLabel, formatRetryLabel, formatUsageSourceName } from "./format.ts";
 
 export function usedPercent(window: UsageWindow): number | null {
   if (window.usedPct != null) return window.usedPct;
@@ -196,7 +195,6 @@ export function resolveUsageView(input: {
   refreshState?: UsageRefresh;
 }): UsageView {
   const { query, refreshState } = input;
-  if (input.isConnected === false) return { kind: "unavailable", message: `Connect to ${input.hostLabel} to see usage` };
   if (input.enabled === false) return { kind: "off", message: `Usage is off on ${input.hostLabel}.` };
   if (query.data) {
     return {
@@ -206,6 +204,7 @@ export function resolveUsageView(input: {
       refreshFailed: refreshState === "failed",
     };
   }
+  if (input.isConnected === false) return { kind: "unavailable", message: `Connect to ${input.hostLabel} to see usage` };
   if (query.error) return { kind: "error", message: errorMessage(query.error) };
   return { kind: "loading" };
 }
@@ -320,7 +319,7 @@ export function resolveUsageReport(entry: UsageEntry, now = Date.now()) {
 
 function usageNotice(entry: UsageEntry, deferredRetryAt: string | null, now: number): string | null {
   if (entry.report.status === "not_fetched") {
-    return `Not checked yet. ${entry.sourceLabel} usage updates only when you refresh it.`;
+    return `Not checked yet. ${formatUsageSourceName(entry)} usage updates only when you refresh it.`;
   }
   if (deferredRetryAt && entry.deferredRefreshAcknowledged) {
     return formatDeferredRetryLabel(deferredRetryAt, now);
@@ -349,39 +348,4 @@ function problemText(problem: UsageProblem, now: number): string {
   const remedy = problem.refreshedBy ? `Run ${problem.refreshedBy} to refresh it.` : "Sign in again.";
   if (problem.kind === "rejected") return `Login rejected (HTTP ${problem.status}). ${remedy}`;
   return `Login expired ${formatAgo(problem.expiresAt, now)}. ${remedy}`;
-}
-
-/** Fallback converter when reading another host via the legacy `providers.listUsage()` SDK call. */
-export function legacyToUsageEntries(payload: PaseoProviderUsageResult): UsageEntry[] {
-  const seen = new Map<string, number>();
-  return payload.providers.map((provider) => {
-    const count = (seen.get(provider.providerId) ?? 0) + 1;
-    seen.set(provider.providerId, count);
-    const match = /^(.*)\s+\((.+)\)$/.exec(provider.displayName);
-    const sourceLabel = match ? match[1] : provider.displayName;
-    const accountLabel = match ? match[2] : undefined;
-    const fetchedAt = provider.fetchedAt ?? payload.fetchedAt;
-    const id = count === 1 ? `${provider.providerId}:${accountLabel ?? "default"}` : `${provider.providerId}:${accountLabel ?? count}`;
-    const report: UsageReport =
-      provider.status === "available"
-        ? {
-            status: "available",
-            planLabel: provider.planLabel ?? undefined,
-            windows: provider.windows,
-            balances: provider.balances,
-            details: provider.details,
-          }
-        : provider.status === "unavailable"
-          ? { status: "unavailable", problem: { kind: "no_quota", detail: provider.error ?? "Unavailable" } }
-          : { status: "error", error: provider.error ?? "Error" };
-    return {
-      id,
-      sourceId: provider.providerId,
-      sourceLabel,
-      account: accountLabel ? { label: accountLabel } : {},
-      fetchedAt,
-      successfulAt: provider.status === "available" ? fetchedAt : undefined,
-      report,
-    };
-  });
 }

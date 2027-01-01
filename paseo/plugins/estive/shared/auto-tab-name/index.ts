@@ -8,6 +8,7 @@ export type AutoTabNameState = "pending" | "done" | "skipped";
 
 export const autoTabNameRenameRpc = defineRpc({
   name: "auto-tab-name.rename",
+  permissions: ["workspace.write"],
   input: z.object({
     agentId: z.string().min(1),
   }),

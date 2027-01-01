@@ -10,7 +10,7 @@ import {
 } from "../../shared/telegram-bridge/settings.ts";
 import type { BitwardenVaultManager } from "../vault/bitwarden.ts";
 import type { FallbackChainBridge } from "../model-fallback/index.ts";
-import { TelegramBridgeManager } from "./bridge.ts";
+import { TelegramBridgeManager, type TelegramDaemonActions } from "./bridge.ts";
 import { FilePendingReplyStore, defaultPendingRepliesPath } from "./pending-store.ts";
 import { FileTopicNameStore, defaultTopicNamesPath } from "./topic-store.ts";
 import { type LocalDaemonConnection, connectLocalPaseo } from "../local-paseo.ts";
@@ -79,9 +79,38 @@ export function registerTelegramBridgeServer(
     return conn.paseo;
   };
 
-  const getDaemonActions = async () => {
+  const getDaemonActions = async (): Promise<TelegramDaemonActions> => {
     const conn = await ensureLocalConnection();
-    return conn.daemonClient;
+    return {
+      startDictationStream: (dictationId, format) => conn.daemonClient.startDictationStream(dictationId, format),
+      sendDictationStreamChunk: (dictationId, seq, audio, format) =>
+        conn.daemonClient.sendDictationStreamChunk(dictationId, seq, audio, format),
+      finishDictationStream: (dictationId, finalSeq) => conn.daemonClient.finishDictationStream(dictationId, finalSeq),
+      cancelDictationStream: (dictationId) => conn.daemonClient.cancelDictationStream(dictationId),
+      cancelAgent: (agentId) => conn.paseo.agents.ref(agentId).cancel(),
+      closeItems: (input) => conn.daemonClient.closeItems(input),
+      setAgentModel: (agentId, modelId, opts) =>
+        conn.paseo.agents
+          .ref(agentId)
+          .applyConfig({ model: modelId }, opts)
+          .then(() => undefined),
+      setAgentThinkingOption: (agentId, thinkingOptionId, opts) => conn.paseo.agents.ref(agentId).applyConfig({ thinkingOptionId }, opts),
+      setAgentMode: (agentId, modeId, opts) => conn.paseo.agents.ref(agentId).applyConfig({ modeId }, opts),
+      switchAgentProvider: (agentId, opts) =>
+        conn.paseo.agents.ref(agentId).send(opts.text, {
+          providerSwitch: {
+            provider: opts.provider,
+            model: opts.model ?? null,
+            ...(opts.modeId ? { modeId: opts.modeId } : {}),
+            ...(opts.thinkingOptionId ? { thinkingOptionId: opts.thinkingOptionId } : {}),
+          },
+          ...(opts.images && opts.images.length > 0 ? { images: opts.images } : {}),
+          ...(opts.attachments && opts.attachments.length > 0 ? { attachments: opts.attachments } : {}),
+          activeTurnBehavior: opts.activeTurnBehavior ?? "queue",
+        }),
+      updateAgent: (agentId, updates) =>
+        updates.name ? conn.paseo.agents.ref(agentId).update({ title: updates.name }) : Promise.resolve(),
+    };
   };
 
   const manager = new TelegramBridgeManager(getPaseo, getDaemonActions, {

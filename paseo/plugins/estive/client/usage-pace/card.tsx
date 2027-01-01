@@ -4,7 +4,7 @@ import type { UsageBalance, UsageEntry, UsageReport, UsageWindow } from "../../s
 import { UsageBalanceBar } from "./balance-bar.tsx";
 import { Badge, ToolbarButton, TooltipText, UsageSourceIcon } from "./chrome.tsx";
 import type { UsageDisplay } from "./display.ts";
-import { formatAgo, formatProviderUsageLabel, formatRetryLabel } from "./format.ts";
+import { formatAgo, formatProviderUsageLabel, formatRetryLabel, formatUsageSourceName } from "./format.ts";
 import { resolveUsageReport } from "./model.ts";
 import { canPinBalance } from "./pinned.ts";
 import { useReportRefresh } from "./queries.ts";
@@ -20,16 +20,19 @@ export function UsageCard({
   serverId,
   entry,
   display,
+  isConnected = true,
 }: {
   serverId: string;
   entry: UsageEntry;
   display: UsageDisplay;
+  isConnected?: boolean;
 }) {
   const { colors, compact, native } = useSurface();
   const { refresh, refreshState } = useReportRefresh(serverId, entry);
   const showsFreshnessInline = (native || compact) && entry.report.status !== "not_fetched";
   const usage = entry.report;
   const status = statusText(usage);
+  const sourceName = formatUsageSourceName(entry);
   const now = useRelativeTimeTick({
     enabled:
       usage.status === "error" ||
@@ -46,8 +49,8 @@ export function UsageCard({
     <View style={styles.container}>
       <View style={styles.header}>
         <UsageSourceIcon svg={entry.icon ?? null} size={14} />
-        <Text style={styles.name} numberOfLines={1}>
-          {entry.sourceLabel}
+        <Text style={styles.name} numberOfLines={(entry.providerInstances?.length ?? 0) > 1 ? 2 : 1}>
+          {sourceName}
         </Text>
         {planLabel ? <Badge label={planLabel} /> : null}
         <View style={{ flex: 1 }} />
@@ -58,9 +61,10 @@ export function UsageCard({
           </View>
         ) : null}
         <ToolbarButton
-          label={`Refresh ${entry.sourceLabel}`}
+          label={`Refresh ${sourceName}`}
           icon="RotateCw"
           busy={refreshState === "pending"}
+          disabled={!isConnected}
           tooltip={<UsageFreshness successfulAt={successfulAt} retained={retained} deferredRetryAt={deferredRetryAt} />}
           tooltipSide="top"
           onPress={refresh}
@@ -151,7 +155,7 @@ function CardWindowBar({
       pinnable
       pinned={display.isPinned(pin)}
       onTogglePin={toggle}
-      pinLabel={`Pin ${entry.sourceLabel} ${formatProviderUsageLabel(window.id, window.label)}`}
+      pinLabel={`Pin ${formatUsageSourceName(entry)} ${formatProviderUsageLabel(window.id, window.label)}`}
     />
   );
 }
@@ -177,7 +181,7 @@ function CardBalanceBar({
       pinnable={canPinBalance(balance)}
       pinned={display.isPinned(pin)}
       onTogglePin={toggle}
-      pinLabel={`Pin ${entry.sourceLabel} ${formatProviderUsageLabel(balance.id, balance.label)}`}
+      pinLabel={`Pin ${formatUsageSourceName(entry)} ${formatProviderUsageLabel(balance.id, balance.label)}`}
     />
   );
 }

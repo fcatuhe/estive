@@ -11,7 +11,6 @@ import {
 
 test("General defaults match expectations while opt-in features default to disabled", () => {
   assert.deepEqual(estiveFeaturesSchema.parse({}), {
-    tokenRate: true,
     usagePace: true,
     modelFallback: false,
     mcpServers: false,
@@ -23,9 +22,9 @@ test("General defaults match expectations while opt-in features default to disab
     remoteScreen: false,
   });
 
-  // Legacy host configs with former device-moved toggles still parse cleanly.
+  // Legacy host configs with former device-moved or removed toggles still parse cleanly.
   assert.deepEqual(
-    estiveFeaturesSchema.parse({ agentChime: true, omarchyTheme: true, pageScroll: true, sidebarShortcuts: true }),
+    estiveFeaturesSchema.parse({ tokenRate: true, agentChime: true, omarchyTheme: true, pageScroll: true, sidebarShortcuts: true }),
     DEFAULT_ESTIVE_FEATURES,
   );
 });
@@ -74,7 +73,7 @@ test("every Estive feature belongs to one of the Platform or Interface settings 
     ]),
     [
       ["platform", ["modelFallback", "mcpServers", "agentAirial", "telegramBridge", "agentPolicy"]],
-      ["interface", ["usagePace", "tokenRate", "hostMonitor", "autoTabName", "remoteScreen"]],
+      ["interface", ["usagePace", "hostMonitor", "autoTabName", "remoteScreen"]],
     ],
   );
 

@@ -4,6 +4,7 @@ import { formatDisplayPct, formatPct, formatProviderUsageLabel, formatShortAmoun
 import { displayPercent, resolveBalance, resolveBalanceAmount, resolveUsageReport, resolveUsageSnapshot } from "./model.ts";
 import { type Pace, windowDurationMs, windowPace } from "./pace.ts";
 import { effectiveUsagePins, sameUsagePin, usageReportsOn } from "./preferences.ts";
+import { usageSourceTags } from "./source-tags.ts";
 import { windowTone } from "./tone.ts";
 
 /** One pinned window or balance of one account, as the sidebar Usage item shows it. */
@@ -25,6 +26,8 @@ export interface PinnedUsageValue {
 export interface PinnedUsageSource {
   key: string;
   icon: string | null;
+  /** Tells this account from its source's others; null when the source's icon is enough. */
+  tag: string | null;
   /** The displayed values are retained from before a failed refresh. */
   hasError: boolean;
   values: PinnedUsageValue[];
@@ -57,6 +60,7 @@ export function pinnedUsageMeasureKey(sources: readonly PinnedUsageSource[]): st
     .map((source) =>
       [
         source.key,
+        source.tag ?? "",
         source.hasError ? "error" : "",
         ...source.values.map((value) => [value.valueText, value.shortLabel, value.compactLabel].join(" ")),
       ].join("\u0000"),
@@ -233,7 +237,9 @@ function shortenLabels(values: PinnedUsageValue[], reportLabels: ReadonlySet<str
  */
 export function resolvePinnedUsage(reports: readonly UsageEntry[], preferences: UsagePreferences, now: number): PinnedUsageSource[] {
   const pins = effectiveUsagePins(preferences, reports);
-  return usageReportsOn(reports, preferences).flatMap((entry) => {
+  const shown = usageReportsOn(reports, preferences);
+  const tags = usageSourceTags(shown);
+  return shown.flatMap((entry) => {
     const snapshot = resolveUsageSnapshot(entry);
     if (!snapshot) return [];
     const { forecastAt } = resolveUsageReport(entry, now);
@@ -254,7 +260,13 @@ export function resolvePinnedUsage(reports: readonly UsageEntry[], preferences: 
       [...reportWindows, ...reportBalances].map((item) => barePeriod(item.shortLabel ?? formatProviderUsageLabel(item.id, item.label))),
     );
     return [
-      { key: entry.id, icon: entry.icon ?? null, hasError: entry.report.status === "error", values: shortenLabels(values, reportLabels) },
+      {
+        key: entry.id,
+        icon: entry.icon ?? null,
+        tag: tags.get(entry.id) ?? null,
+        hasError: entry.report.status === "error",
+        values: shortenLabels(values, reportLabels),
+      },
     ];
   });
 }

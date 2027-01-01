@@ -2,7 +2,6 @@ import { defineSettings, defineSubscription } from "@getpaseo/plugin";
 import { z } from "zod";
 
 export const estiveFeaturesSchema = z.object({
-  tokenRate: z.boolean().default(true),
   usagePace: z.boolean().default(true),
   modelFallback: z.boolean().default(false),
   mcpServers: z.boolean().default(false),
@@ -28,6 +27,7 @@ export const estiveSettings = defineSettings({
 
 export const estiveFeatureEvents = defineSubscription({
   name: "estive.features",
+  permissions: ["daemon.read"],
   input: z.object({}),
   event: estiveFeaturesSchema,
 });
@@ -95,12 +95,6 @@ export const ESTIVE_FEATURE_ITEMS: readonly {
     group: "interface",
     label: "Usage pace",
     hint: "Sidebar usage panel with pace markers and a host picker when multiple hosts are connected",
-  },
-  {
-    key: "tokenRate",
-    group: "interface",
-    label: "Token rate",
-    hint: "Live TTFT and decoding speed beside Paseo's turn timer, plus per-response summaries on this host",
   },
   {
     key: "hostMonitor",

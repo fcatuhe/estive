@@ -7,7 +7,9 @@ import {
   resolveUsageHostId,
   resolveUsageModalHostId,
   resolveUsageReport,
+  resolveUsageView,
 } from "../client/usage-pace/model.ts";
+import { formatUsageAccountName, formatUsageSourceName } from "../client/usage-pace/format.ts";
 import { blend } from "../client/usage-pace/palette.ts";
 import {
   choosePinnedUsageLayout,
@@ -17,6 +19,7 @@ import {
   usageSummaryRowLines,
 } from "../client/usage-pace/pinned.ts";
 import { moveUsageCard, setUsageCardOn, toggleUsagePin } from "../client/usage-pace/preferences.ts";
+import { usageSourceTags } from "../client/usage-pace/source-tags.ts";
 import { ANTIGRAVITY_REFRESH_TTL_MS, shouldAutoRefreshAntigravity } from "../server/usage-pace/usage.ts";
 import { DEFAULT_USAGE_PREFERENCES, type UsagePreferences } from "../shared/usage-pace/preferences.ts";
 import { type UsageEntry, type UsageWindow, usageEntries } from "../shared/usage-pace/usage.ts";
@@ -330,4 +333,53 @@ test("auto-refreshes Antigravity safely at most once every 15 minutes", () => {
 test("blends the surfaces Paseo keeps from plugins out of the ones it shares", () => {
   assert.equal(blend("#272A29", "#A1A5A4", 0.23), "#434645");
   assert.equal(blend("rgb(0, 0, 0)", "#A1A5A4", 0.23), null);
+});
+
+test("attributes multi-account provider instances and disambiguates sidebar source tags", () => {
+  const personal: UsageEntry = {
+    ...claude,
+    id: "claude:personal",
+    providerInstances: [{ id: "claude", label: "Claude" }],
+    account: { label: "home@example.com" },
+  };
+  const work: UsageEntry = {
+    ...claude,
+    id: "claude:work",
+    providerInstances: [{ id: "claude-work", label: "Claude (Work)" }],
+    account: { label: "work@example.com" },
+  };
+  assert.equal(formatUsageSourceName(personal), "Claude");
+  assert.equal(formatUsageSourceName(work), "Claude (Work)");
+  assert.equal(formatUsageAccountName(work), "Claude (Work) (work@example.com)");
+
+  const tags = usageSourceTags([personal, work]);
+  assert.equal(tags.get("claude:personal"), undefined);
+  assert.equal(tags.get("claude:work"), "Work");
+
+  const pinned = resolvePinnedUsage([personal, work], preferences(null), now);
+  assert.deepEqual(
+    pinned.map((source) => [source.key, source.tag]),
+    [
+      ["claude:personal", null],
+      ["claude:work", "Work"],
+    ],
+  );
+});
+
+test("keeps cached usage reports visible across brief host disconnects", () => {
+  const ready = resolveUsageView({
+    hostLabel: "fc-vps",
+    isConnected: false,
+    enabled: true,
+    query: { data: [claude], error: null, isFetching: false },
+  });
+  assert.equal(ready.kind, "ready");
+
+  const offline = resolveUsageView({
+    hostLabel: "fc-vps",
+    isConnected: false,
+    enabled: true,
+    query: { data: undefined, error: null, isFetching: false },
+  });
+  assert.equal(offline.kind, "unavailable");
 });

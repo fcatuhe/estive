@@ -9,7 +9,6 @@ import {
   autoTabNameRenameRpc,
   type AutoTabNameState,
 } from "../../shared/auto-tab-name/index.ts";
-import { type LocalDaemonConnection, connectLocalPaseo } from "../local-paseo.ts";
 import {
   buildTabNamePrompt,
   extractConversationExcerpt,
@@ -32,7 +31,6 @@ export interface AutoTabNameServerHandle {
 }
 
 export interface AutoTabNameServerDeps {
-  connectLocal?: () => Promise<LocalDaemonConnection>;
   perCandidateTimeoutMs?: number;
   totalDeadlineMs?: number;
 }
@@ -54,47 +52,15 @@ function ensureHelperCwd(): string {
 }
 
 export function registerAutoTabNameServer(server: PluginServerContext, deps: AutoTabNameServerDeps = {}): AutoTabNameServerHandle {
-  const connectLocal = deps.connectLocal ?? (() => connectLocalPaseo({ clientId: "paseo-plugin-estive-tab-name" }));
   const perCandidateTimeoutMs = deps.perCandidateTimeoutMs ?? PER_CANDIDATE_TIMEOUT_MS;
   const totalDeadlineMs = deps.totalDeadlineMs ?? TOTAL_DEADLINE_MS;
 
   let enabled = false;
-  let localConn: LocalDaemonConnection | null = null;
-  let connectingLocal: Promise<LocalDaemonConnection> | null = null;
 
   const inFlight = new Set<string>();
   const deferredToTurnAfter = new Set<string>();
   const turnCompletedWhileInFlight = new Map<string, { paseo: PaseoApi; provider: string; cwd: string }>();
   const aborted = { value: false };
-
-  async function ensureLocalConnection(): Promise<LocalDaemonConnection> {
-    if (localConn) return localConn;
-    if (!connectingLocal) {
-      connectingLocal = connectLocal()
-        .then((conn) => {
-          if (aborted.value) {
-            void conn.close().catch(() => {});
-            throw new Error("auto-tab-name shutting down");
-          }
-          localConn = conn;
-          return conn;
-        })
-        .catch((error) => {
-          connectingLocal = null;
-          throw error;
-        });
-    }
-    return connectingLocal;
-  }
-
-  async function closeLocalConnection(): Promise<void> {
-    const conn = localConn;
-    localConn = null;
-    connectingLocal = null;
-    if (conn) {
-      await conn.close().catch(() => {});
-    }
-  }
 
   async function generateTitleWithCandidate(
     paseo: PaseoApi,
@@ -142,8 +108,7 @@ export function registerAutoTabNameServer(server: PluginServerContext, deps: Aut
       return null;
     } finally {
       try {
-        const conn = await ensureLocalConnection();
-        await conn.daemonClient.deleteAgent(helper.id);
+        await helper.delete();
       } catch {
         await helper.archive().catch(() => {});
       }
@@ -197,9 +162,8 @@ export function registerAutoTabNameServer(server: PluginServerContext, deps: Aut
       .catch(() => {});
   }
 
-  async function renameAgentTab(agentId: string, title: string): Promise<void> {
-    const conn = await ensureLocalConnection();
-    await conn.daemonClient.updateAgent(agentId, { name: title });
+  async function renameAgentTab(paseo: PaseoApi, agentId: string, title: string): Promise<void> {
+    await paseo.agents.ref(agentId).update({ title });
   }
 
   async function runAutoRename(options: {
@@ -288,7 +252,7 @@ export function registerAutoTabNameServer(server: PluginServerContext, deps: Aut
         }
       }
 
-      await renameAgentTab(agentId, generated);
+      await renameAgentTab(paseo, agentId, generated);
       deferredToTurnAfter.delete(agentId);
       await markAgentState(paseo, agentId, "done");
       return { status: "renamed", title: generated };
@@ -426,7 +390,6 @@ export function registerAutoTabNameServer(server: PluginServerContext, deps: Aut
         for (const stop of cleanups) stop();
         deferredToTurnAfter.clear();
         turnCompletedWhileInFlight.clear();
-        void closeLocalConnection();
       };
     },
 
@@ -435,7 +398,6 @@ export function registerAutoTabNameServer(server: PluginServerContext, deps: Aut
       aborted.value = true;
       deferredToTurnAfter.clear();
       turnCompletedWhileInFlight.clear();
-      await closeLocalConnection();
     },
   };
 }
