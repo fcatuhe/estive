@@ -29,6 +29,7 @@ import { UsageModal } from "./usage-modal.tsx";
 const SUMMARY_LINE_HEIGHT = 16;
 const SUMMARY_ROW_GAP = 4;
 const SOURCE_ICON_SIZE = 14;
+const SOURCE_TAG_MAX_WIDTH = 72;
 const SUFFIX_GAP = 3;
 /** Reference width for two-digit percentages so 1-digit and 2-digit rows keep aligned bars. */
 const PCT_TEMPLATE = formatPct(99);
@@ -305,6 +306,11 @@ function PinnedUsageLine({
     <>
       <View style={styles.source}>
         <UsageSourceIcon svg={source.icon} size={SOURCE_ICON_SIZE} />
+        {source.tag ? (
+          <Text style={[styles.sourceTag, { color: colors.foregroundMuted }]} numberOfLines={1}>
+            {source.tag}
+          </Text>
+        ) : null}
         {source.hasError ? <Icon name="TriangleAlert" size={12} color={colors.statusDanger} /> : null}
       </View>
       {source.values.map((value, valueIndex) => {
@@ -372,6 +378,7 @@ const styles = {
     fontVariant: ["tabular-nums" as const],
   },
   source: { flexDirection: "row" as const, alignItems: "center" as const, gap: 4 },
+  sourceTag: { maxWidth: SOURCE_TAG_MAX_WIDTH, fontSize: 12, lineHeight: SUMMARY_LINE_HEIGHT },
   iconGap: { marginLeft: 6 },
   valueGap: { marginLeft: 8 },
   suffix: { marginLeft: SUFFIX_GAP },

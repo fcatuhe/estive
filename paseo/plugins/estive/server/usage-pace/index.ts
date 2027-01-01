@@ -1,6 +1,6 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
 import { listUsage, readReport } from "../../shared/usage-pace/usage.ts";
-import { closeUsageLocalConnection, listReports, refreshReport } from "./usage.ts";
+import { clearUsageCaches, listReports, refreshReport } from "./usage.ts";
 
 export interface UsagePaceServerHandle {
   start: () => () => void;
@@ -25,12 +25,12 @@ export function registerUsagePaceServer(server: PluginServerContext): UsagePaceS
       enabled = true;
       return () => {
         enabled = false;
-        void closeUsageLocalConnection();
+        clearUsageCaches();
       };
     },
     async shutdown() {
       enabled = false;
-      await closeUsageLocalConnection();
+      clearUsageCaches();
     },
   };
 }

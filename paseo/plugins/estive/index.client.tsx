@@ -18,7 +18,6 @@ import contributeRemoteScreen from "./client/remote-screen/index.tsx";
 import { EstiveSettingsScreen } from "./client/settings.tsx";
 import contributeSidebarShortcuts from "./client/sidebar-shortcuts/index.tsx";
 import contributeTelegramBridge from "./client/telegram-bridge/index.ts";
-import contributeTokenRate from "./client/token-rate/index.tsx";
 import contributeUsagePace from "./client/usage-pace/index.tsx";
 import {
   createFeatureController,
@@ -46,7 +45,6 @@ export default function contribute(client: PluginClientContext) {
     telegramBridge: () => contributeTelegramBridge(client),
     hostMonitor: () => contributeHostMonitor(client),
     usagePace: () => contributeUsagePace(client),
-    tokenRate: () => contributeTokenRate(client),
     autoTabName: () => contributeAutoTabName(client),
     remoteScreen: () => contributeRemoteScreen(client),
   });

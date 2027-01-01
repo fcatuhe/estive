@@ -4,7 +4,7 @@ import {
   type PluginSidebarItemProps,
   useSettings,
 } from "@getpaseo/plugin/client";
-import { Icon, SidebarRow } from "@getpaseo/plugin/client/ui";
+import { Icon, SidebarFooterIcon } from "@getpaseo/plugin/client/ui";
 import { useMemo, useState, useSyncExternalStore } from "react";
 import { Pressable, Text, View } from "react-native";
 import {
@@ -152,7 +152,7 @@ export default function contributeSidebarShortcuts(client: PluginClientContext, 
 
   function EstiveSidebarItem({ openPopover }: PluginSidebarItemProps) {
     return (
-      <SidebarRow
+      <SidebarFooterIcon
         icon="SlidersHorizontal"
         label="Estive"
         onPress={() => openPopover(EstiveShortcutsPopover)}
@@ -160,7 +160,7 @@ export default function contributeSidebarShortcuts(client: PluginClientContext, 
     );
   }
 
-  const stopSidebar = client.addSidebarFooterItem({
+  const stopSidebar = client.addSidebarFooterIcon({
     id: "estive-shortcuts",
     title: "Estive",
     Component: EstiveSidebarItem,

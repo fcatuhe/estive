@@ -54,6 +54,7 @@ export const hostStatsSchema = z.object({
 
 export const hostMonitorStatsRpc = defineRpc({
   name: "estive.host-monitor.stats",
+  permissions: ["daemon.read"],
   input: z.object({}),
   output: hostStatsSchema.nullable(),
 });

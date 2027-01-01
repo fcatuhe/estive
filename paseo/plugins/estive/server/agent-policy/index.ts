@@ -6,7 +6,7 @@ import {
   validateBylineConfig,
 } from "../../shared/agent-policy/settings.ts";
 import { AUTO_TAB_NAME_HELPER_KEY } from "../../shared/auto-tab-name/index.ts";
-import { resolveActivePolicies, wrapPoliciesForGemini } from "./policies.ts";
+import { isAntigravityProvider, resolveActivePolicies, wrapPoliciesForGemini } from "./policies.ts";
 
 export interface AgentPolicyServerHandle {
   start: () => () => void;
@@ -44,15 +44,17 @@ export function registerAgentPolicyServer(server: PluginServerContext, featuresR
     if (request.background) return;
     if (request.purpose === "history") return;
     if (request.metadata?.[AUTO_TAB_NAME_HELPER_KEY] === true) return;
-    const capabilities = (request as { capabilities?: { appendSystemPrompt?: boolean } }).capabilities;
-    if (capabilities?.appendSystemPrompt === false) return;
+    if (request.capabilities.appendSystemPrompt === false) return;
+    const isAntigravity = isAntigravityProvider(request.provider);
+    // agy persists the creation-time system prompt across session/load, so re-appending on resume stacks duplicates.
+    if (isAntigravity && request.reason !== "create") return;
 
     const current = await ensureReadySettings();
     if (!current) return;
 
     const resolved = resolveActivePolicies(current, request.cwd);
     if (resolved.length === 0) return;
-    const blocks = request.provider === "antigravity" ? wrapPoliciesForGemini(resolved) : resolved;
+    const blocks = isAntigravity ? wrapPoliciesForGemini(resolved) : resolved;
 
     return {
       ...request,

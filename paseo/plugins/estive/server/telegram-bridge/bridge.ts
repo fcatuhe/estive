@@ -2547,35 +2547,15 @@ export class TelegramBridgeManager {
           ? agent.metadata["agent-sandbox.rule"]
           : null;
 
-    let contextUsedTokens: number | null = rt.lastUsage?.contextWindowUsedTokens ?? rt.lastUsage?.inputTokens ?? null;
+    const contextUsedTokens: number | null = rt.lastUsage?.contextWindowUsedTokens ?? rt.lastUsage?.inputTokens ?? null;
     let contextMaxTokens: number | null = rt.lastUsage?.contextWindowMaxTokens ?? null;
 
-    // Fetch timeline fallback, model catalog (if needed), and provider usage in parallel.
-    const needTimeline = Boolean(agentId && contextUsedTokens === null);
+    // Fetch model catalog (if needed) and provider usage in parallel.
     const needCatalog = Boolean(contextMaxTokens === null && model);
-    const [tl, catalog, usageResult] = await Promise.all([
-      needTimeline && agentId
-        ? paseo.agents
-            .ref(agentId)
-            .timeline.refetch({ direction: "tail", limit: 20 })
-            .catch(() => null)
-        : Promise.resolve(null),
+    const [catalog, usageResult] = await Promise.all([
       needCatalog ? paseo.providers.listModels(provider).catch(() => null) : Promise.resolve(null),
       paseo.providers.listUsage().catch(() => null),
     ]);
-
-    if (tl) {
-      for (let i = tl.entries.length - 1; i >= 0; i--) {
-        const item = tl.entries[i].item as Record<string, unknown>;
-        if (item.type === "plugin" && item.kind === "token-rate" && item.data && typeof item.data === "object") {
-          const data = item.data as Record<string, unknown>;
-          if (typeof data.inputTokens === "number" && data.inputTokens > 0) {
-            contextUsedTokens = data.inputTokens;
-            break;
-          }
-        }
-      }
-    }
 
     if (contextUsedTokens !== null && contextMaxTokens === null && model) {
       const entry = catalog?.models?.find((m) => m.id === model);

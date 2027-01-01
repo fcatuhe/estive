@@ -39,6 +39,7 @@ export type OmarchyThemeSnapshot = z.infer<typeof omarchyThemeSnapshot>;
 
 export const omarchyThemeEvents = defineSubscription({
   name: "omarchy.theme",
+  permissions: ["daemon.read"],
   input: z.object({}),
   event: omarchyThemeSnapshot,
 });

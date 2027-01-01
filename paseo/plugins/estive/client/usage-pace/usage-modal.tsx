@@ -6,6 +6,7 @@ import type { UsageEntry } from "../../shared/usage-pace/usage.ts";
 import { UsageCard } from "./card.tsx";
 import { Card, CloseButton, OutlineButton, SegmentedControl, ToolbarButton, UsageSourceIcon } from "./chrome.tsx";
 import { type UsageDisplay, useUsageDisplay } from "./display.ts";
+import { formatUsageSourceName } from "./format.ts";
 import { hasHostChoice, hostLabelOf, type UsageHost, type UsageHostSelection, useUsageHostSelection } from "./hosts.ts";
 import { errorMessage, type UsageView } from "./model.ts";
 import { useHostUsage, useUsageSetting } from "./queries.ts";
@@ -186,7 +187,7 @@ function HostUsageSheetBody({
 type ModalUsage = ReturnType<typeof useModalUsage>;
 
 function useModalUsage(serverId: string) {
-  const { view, refresh } = useHostUsage(serverId);
+  const { view, refresh, isConnected } = useHostUsage(serverId);
   const reports = view.kind === "ready" ? view.reports : [];
   const { display } = useUsageDisplay(reports);
   const [optionsPage, setOptionsPage] = useState<OptionsPage | null>(null);
@@ -194,7 +195,7 @@ function useModalUsage(serverId: string) {
   const toggleOptions = useCallback(() => setOptionsPage((page) => (page === null ? "root" : null)), []);
   const closeOptions = useCallback(() => setOptionsPage(null), []);
   const openSources = useCallback(() => setOptionsPage("sources"), []);
-  return { view, reports, refresh, display, optionsOpen, optionsPage, setOptionsPage, toggleOptions, closeOptions, openSources };
+  return { view, reports, refresh, isConnected, display, optionsOpen, optionsPage, setOptionsPage, toggleOptions, closeOptions, openSources };
 }
 
 /** Refresh all and the Settings cog, whose options drop down under it. */
@@ -207,12 +208,12 @@ function UsageControls({
   usage: ModalUsage;
   hostSelection: UsageHostSelection;
 }) {
-  const { view, reports, refresh, display, optionsOpen, optionsPage, setOptionsPage, toggleOptions, closeOptions } = usage;
+  const { view, reports, refresh, isConnected, display, optionsOpen, optionsPage, setOptionsPage, toggleOptions, closeOptions } = usage;
   const busy = view.kind === "loading" || (view.kind === "ready" && view.isRefreshing);
   return (
     <View style={{ flexShrink: 1, flexDirection: "row", alignItems: "center", gap: 8 }}>
       {view.kind === "off" || view.kind === "unavailable" ? null : (
-        <ToolbarButton label="Refresh all" icon="RotateCw" busy={busy} onPress={refresh} />
+        <ToolbarButton label="Refresh all" icon="RotateCw" busy={busy} disabled={!isConnected} onPress={refresh} />
       )}
       <View>
         <ToolbarButton label="Settings" icon="Settings" selected={optionsOpen} onPress={toggleOptions} />
@@ -471,6 +472,7 @@ function SourceRow({
   onMoveDown: () => void;
 }) {
   const { colors } = useSurface();
+  const sourceName = formatUsageSourceName(entry);
   return (
     <View style={{ flexDirection: "row", alignItems: "center", paddingRight: 8 }}>
       <Pressable
@@ -505,7 +507,7 @@ function SourceRow({
         <UsageSourceIcon svg={entry.icon ?? null} size={14} />
         <View style={{ flex: 1, minWidth: 0 }}>
           <Text style={{ color: colors.foreground, fontSize: 13 }} numberOfLines={1}>
-            {entry.sourceLabel}
+            {sourceName}
           </Text>
           {description ? (
             <Text style={{ color: colors.foregroundMuted, fontSize: 11 }} numberOfLines={1}>
@@ -515,8 +517,8 @@ function SourceRow({
         </View>
       </Pressable>
       <View style={{ flexDirection: "row", alignItems: "center", gap: 2 }}>
-        <ToolbarButton label={`Move ${entry.sourceLabel} up`} icon="ChevronUp" disabled={!canMoveUp} onPress={onMoveUp} />
-        <ToolbarButton label={`Move ${entry.sourceLabel} down`} icon="ChevronDown" disabled={!canMoveDown} onPress={onMoveDown} />
+        <ToolbarButton label={`Move ${sourceName} up`} icon="ChevronUp" disabled={!canMoveUp} onPress={onMoveUp} />
+        <ToolbarButton label={`Move ${sourceName} down`} icon="ChevronDown" disabled={!canMoveDown} onPress={onMoveDown} />
       </View>
     </View>
   );
@@ -524,11 +526,11 @@ function SourceRow({
 
 function UsageModalBody({ serverId, usage }: { serverId: string; usage: ModalUsage }) {
   const { colors } = useSurface();
-  const { view, display, refresh, openSources } = usage;
+  const { view, display, refresh, isConnected, openSources } = usage;
   return (
     <>
       {display.error ? <Text style={{ color: colors.statusDanger, fontSize: 12 }}>{display.error}</Text> : null}
-      <UsageBody serverId={serverId} view={view} display={display} onRefresh={refresh} onOpenSources={openSources} />
+      <UsageBody serverId={serverId} view={view} display={display} isConnected={isConnected} onRefresh={refresh} onOpenSources={openSources} />
     </>
   );
 }
@@ -538,12 +540,14 @@ function UsageBody({
   serverId,
   view,
   display,
+  isConnected,
   onRefresh,
   onOpenSources,
 }: {
   serverId: string;
   view: UsageView;
   display: UsageDisplay;
+  isConnected: boolean;
   onRefresh: () => void;
   onOpenSources: () => void;
 }) {
@@ -588,7 +592,7 @@ function UsageBody({
       {view.refreshFailed ? <Text style={{ color: colors.statusDanger, fontSize: 12 }}>Unable to refresh usage</Text> : null}
       {visibleReports.map((entry) => (
         <Card key={entry.id}>
-          <UsageCard serverId={serverId} entry={entry} display={display} />
+          <UsageCard serverId={serverId} entry={entry} display={display} isConnected={isConnected} />
         </Card>
       ))}
     </View>

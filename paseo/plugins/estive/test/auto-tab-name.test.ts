@@ -14,7 +14,6 @@ import {
   parseTabNameResponse,
   resolveTabNameProviders,
 } from "../server/auto-tab-name/naming.ts";
-import type { LocalDaemonConnection } from "../server/local-paseo.ts";
 import { AUTO_TAB_NAME_HELPER_KEY, AUTO_TAB_NAME_METADATA_KEY, autoTabNameRenameRpc } from "../shared/auto-tab-name/index.ts";
 
 test("deriveProvisionalAgentTitle mirrors Paseo's first-line 60-char slice", () => {
@@ -262,6 +261,13 @@ function createHarness(
               else agent.metadata[key] = value;
             }
           },
+          async update(patch: { title?: string }) {
+            if (typeof patch.title === "string") {
+              renamed.push({ agentId, name: patch.title });
+              const agent = agents.get(agentId);
+              if (agent) agent.title = patch.title;
+            }
+          },
           timeline: {
             async refetch() {
               await options.onTimelineRefetch?.();
@@ -281,6 +287,9 @@ function createHarness(
           async waitForFinish() {
             return { status: "idle", final: null, error: null, lastMessage: reply };
           },
+          async delete() {
+            deletedHelpers.push(helperId);
+          },
           async archive() {
             return { archivedAt: new Date().toISOString() };
           },
@@ -294,26 +303,7 @@ function createHarness(
     },
   } as unknown as PaseoApi;
 
-  const localConn = {
-    paseo,
-    daemonClient: {
-      async updateAgent(agentId: string, updates: { name?: string }) {
-        if (typeof updates.name === "string") {
-          renamed.push({ agentId, name: updates.name });
-          const agent = agents.get(agentId);
-          if (agent) agent.title = updates.name;
-        }
-      },
-      async deleteAgent(agentId: string) {
-        deletedHelpers.push(agentId);
-      },
-    },
-    async close() {},
-  } as unknown as LocalDaemonConnection;
-
-  const handle = registerAutoTabNameServer(server, {
-    connectLocal: async () => localConn,
-  });
+  const handle = registerAutoTabNameServer(server);
 
   async function emitHook(name: string, payload: unknown) {
     let result: unknown;

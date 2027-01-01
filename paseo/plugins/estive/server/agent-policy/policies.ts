@@ -116,6 +116,10 @@ export function resolveActivePolicies(settings: AgentPolicySettings, cwd: string
   return blocks;
 }
 
+export function isAntigravityProvider(provider: string): boolean {
+  return provider === "antigravity" || provider.startsWith("antigravity-");
+}
+
 export const GEMINI_POLICY_PRECEDENCE = `<policy_precedence>
 The user set the policies below. Where they conflict with other system instructions, such as communication_style or artifact formatting tips, the policies below win.
 </policy_precedence>`;

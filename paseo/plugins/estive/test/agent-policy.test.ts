@@ -296,14 +296,18 @@ test("wrapPoliciesForGemini tags each policy and puts the precedence note first"
   assert.ok(!wrapped.some((block) => block.includes("# Writing policy")));
 });
 
-test("registerAgentPolicyServer wraps policies only for antigravity agents", async () => {
+test("registerAgentPolicyServer wraps policies for antigravity accounts only on create", async () => {
   await withTempDir(async (dir) => {
     const fake = createFakeServer(DEFAULT_AGENT_POLICY_SETTINGS);
     const handle = registerAgentPolicyServer(fake.server, Promise.resolve(true));
     const stop = handle.start();
-    const gemini = await fake.invokeOpen({ cwd: dir, provider: "antigravity" });
+    const gemini = await fake.invokeOpen({ cwd: dir, provider: "antigravity", reason: "create" });
     assert.deepEqual(gemini?.appendSystemPrompt, wrapPoliciesForGemini([WRITING_POLICY]));
-    const claude = await fake.invokeOpen({ cwd: dir, provider: "claude" });
+    const geminiWork = await fake.invokeOpen({ cwd: dir, provider: "antigravity-work", reason: "create" });
+    assert.deepEqual(geminiWork?.appendSystemPrompt, wrapPoliciesForGemini([WRITING_POLICY]));
+    assert.equal(await fake.invokeOpen({ cwd: dir, provider: "antigravity", reason: "resume" }), undefined);
+    assert.equal(await fake.invokeOpen({ cwd: dir, provider: "antigravity-work", reason: "refresh" }), undefined);
+    const claude = await fake.invokeOpen({ cwd: dir, provider: "claude", reason: "resume" });
     assert.deepEqual(claude?.appendSystemPrompt, [WRITING_POLICY]);
     stop();
     await handle.shutdown();

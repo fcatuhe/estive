@@ -68,10 +68,16 @@ const refreshDeferred = z.object({
   retryAt: z.string(),
 });
 
+const providerInstanceRef = z.object({
+  id: z.string(),
+  label: z.string(),
+});
+
 export const usageEntry = z.object({
   id: z.string(),
   sourceId: z.string(),
   sourceLabel: z.string(),
+  providerInstances: z.array(providerInstanceRef).optional(),
   icon: z.string().optional(),
   account: z.object({ label: z.string().optional() }),
   fetchedAt: z.string(),
@@ -102,12 +108,14 @@ export type UsageProblem = z.infer<typeof problem>;
 
 export const listUsage = defineRpc({
   name: "usage.list",
+  permissions: ["workspace.read"],
   input: z.object({ refresh: z.boolean(), serverId: z.string().optional() }),
   output: z.object({ entries: usageEntries }),
 });
 
 export const readReport = defineRpc({
   name: "usage.report",
+  permissions: ["workspace.read"],
   input: z.object({ id: z.string(), serverId: z.string().optional() }),
   output: z.object({ entry: usageEntry.nullable() }),
 });

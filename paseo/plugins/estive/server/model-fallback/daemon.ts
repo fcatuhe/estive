@@ -1,7 +1,7 @@
 import { readFile, stat } from "node:fs/promises";
+import type { PaseoApi } from "@getpaseo/client";
 import type { UploadedImage } from "@getpaseo/protocol/agent-types";
 import type { ResolvedFallbackTarget } from "../../shared/model-fallback/settings.ts";
-import { type LocalDaemonClient, type LocalDaemonConnection, connectLocalPaseo } from "../local-paseo.ts";
 
 const MAX_REPLAY_IMAGE_BYTES = 20 * 1024 * 1024;
 
@@ -35,78 +35,22 @@ export async function loadReplayImages(images: readonly UploadedImage[] | undefi
   return loaded.length > 0 ? loaded : undefined;
 }
 
-function isReconnectableTransportError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return /closed|disconnect|not connected|socket|econn|broken pipe|transport|timed out/i.test(message);
-}
+export class SdkFallbackExecutor implements FallbackExecutor {
+  private readonly paseo: PaseoApi;
 
-export class LocalFallbackExecutor implements FallbackExecutor {
-  private readonly paseoHome?: string;
-  private connPromise: Promise<LocalDaemonConnection> | null = null;
-  private conn: LocalDaemonConnection | null = null;
-
-  constructor(paseoHome?: string) {
-    this.paseoHome = paseoHome;
-  }
-
-  private async getClient(): Promise<LocalDaemonClient> {
-    if (this.conn) return this.conn.daemonClient;
-    if (!this.connPromise) {
-      this.connPromise = connectLocalPaseo({
-        ...(this.paseoHome ? { paseoHome: this.paseoHome } : {}),
-        clientId: "paseo-plugin-estive-fallback",
-      }).then((conn) => {
-        this.conn = conn;
-        return conn;
-      });
-    }
-    try {
-      const conn = await this.connPromise;
-      return conn.daemonClient;
-    } catch (error) {
-      this.connPromise = null;
-      throw error;
-    }
-  }
-
-  private async resetConnection(): Promise<void> {
-    const inflight = this.connPromise;
-    this.connPromise = null;
-    if (inflight) {
-      const conn = await inflight.catch(() => null);
-      if (conn && conn !== this.conn) {
-        await conn.close().catch(() => {});
-      }
-    }
-    if (this.conn) {
-      const current = this.conn;
-      this.conn = null;
-      await current.close().catch(() => {});
-    }
-  }
-
-  private async withClient<T>(fn: (client: LocalDaemonClient) => Promise<T>): Promise<T> {
-    try {
-      const client = await this.getClient();
-      return await fn(client);
-    } catch (error) {
-      if (!isReconnectableTransportError(error)) throw error;
-      await this.resetConnection();
-      const client = await this.getClient();
-      return await fn(client);
-    }
+  constructor(paseo: PaseoApi) {
+    this.paseo = paseo;
   }
 
   async switchModelSameProvider(agentId: string, target: ResolvedFallbackTarget): Promise<void> {
-    await this.withClient(async (client) => {
-      await client.setAgentModel(agentId, target.model ?? null, { expectedProvider: target.provider });
-      if (target.thinkingOptionId) {
-        await client.setAgentThinkingOption(agentId, target.thinkingOptionId, { expectedProvider: target.provider });
-      }
-      if (target.modeId) {
-        await client.setAgentMode(agentId, target.modeId, { expectedProvider: target.provider });
-      }
-    });
+    await this.paseo.agents.ref(agentId).applyConfig(
+      {
+        model: target.model ?? null,
+        ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
+        ...(target.modeId ? { modeId: target.modeId } : {}),
+      },
+      { expectedProvider: target.provider },
+    );
   }
 
   async switchProviderInSession(
@@ -115,20 +59,17 @@ export class LocalFallbackExecutor implements FallbackExecutor {
     prompt: string,
     images?: ReplayImagePayload[],
   ): Promise<void> {
-    await this.withClient(async (client) => {
-      await client.switchAgentProvider(agentId, {
+    await this.paseo.agents.ref(agentId).send(prompt, {
+      providerSwitch: {
         provider: target.provider,
         model: target.model ?? null,
         ...(target.modeId ? { modeId: target.modeId } : {}),
         ...(target.thinkingOptionId ? { thinkingOptionId: target.thinkingOptionId } : {}),
-        text: prompt,
-        ...(images && images.length > 0 ? { images } : {}),
-        activeTurnBehavior: "queue",
-      });
+      },
+      ...(images && images.length > 0 ? { images } : {}),
+      activeTurnBehavior: "queue",
     });
   }
 
-  async close(): Promise<void> {
-    await this.resetConnection();
-  }
+  async close(): Promise<void> {}
 }

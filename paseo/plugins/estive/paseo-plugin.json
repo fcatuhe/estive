@@ -1,7 +1,7 @@
 {
   "id": "estive",
   "requirements": {
-    "paseo": ">=0.20.0"
+    "paseo": ">=0.23.0"
   },
   "name": "Estive",
   "description": "Companion plugin for Paseo with per-host live toggles for everyday chat, workstation, and VPS workflows",
